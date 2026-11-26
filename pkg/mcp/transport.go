@@ -10,6 +10,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
@@ -195,6 +196,128 @@ func ssrfHTTPClient() *http.Client {
 	}
 }
 
+// mcpUserAgent is the User-Agent every remote MCP transport sends by default.
+// Source: client.ts:637, :745, :832 — getMCPUserAgent()
+const mcpUserAgent = "gbot-mcp/1.0"
+
+// remoteRequestHeaders returns the headers every request to a remote server
+// carries: the default User-Agent first, then the config's static + dynamic
+// headers, so a configured header always wins (dynamic over static).
+//
+// Source: client.ts:635-640 (SSE), :744-750 (WS), :831-838 (HTTP) —
+// { 'User-Agent': getMCPUserAgent(), ...combinedHeaders }
+//
+// NewTransport has no ctx to honour; executeHeadersHelper enforces its own
+// timeout.
+func remoteRequestHeaders(name string, cfg McpServerConfig, scope ConfigScope, trusted bool) map[string]string {
+	headers := map[string]string{"User-Agent": mcpUserAgent}
+	maps.Copy(headers, GetMcpServerHeaders(context.Background(), name, cfg, scope, trusted))
+	return headers
+}
+
+// originOf is the scheme://host a request goes to. Go's URL.Host carries the
+// port, so two ports on one host are two origins, as in fetch.
+func originOf(u *url.URL) string {
+	return u.Scheme + "://" + u.Host
+}
+
+// headerRoundTripper sets fixed headers on every request before handing it to
+// base. Neither StreamableClientTransport nor SSEClientTransport has a
+// request-header field, so this is the one hook that covers every channel
+// (POST, standalone GET stream, session DELETE).
+//
+// Every request gets every configured header, whatever its origin: an SSE
+// server names its message endpoint in the endpoint event, and that may well
+// be another origin than the configured URL, yet the POSTs there have to
+// authenticate just the same.
+//
+// The one exception is a redirected request whose chain has left the
+// configured origin (scheme://host, port included): http.Client sends the
+// requests it re-issues for a redirect through here too, with Response set,
+// and those must not carry the headers net/http withholds once a redirect
+// leaves its host. Its own stripping (Client.makeHeadersCopier) cannot do it:
+// it decides from the initial request's headers, and these are injected here;
+// and it reacts to a hostname change only, so a port change would otherwise
+// hand the configured token to the redirect target. Custom headers (X-Api-Key)
+// still follow the redirect, as fetch lets everything but Authorization.
+//
+// Leaving is sticky for the rest of the chain: net/http's stripSensitiveHeaders
+// is set by the first hop off the initial host and never cleared (Client.do),
+// and fetch deletes Authorization from the header list rather than restoring
+// it. So a chain that goes A to B and back to A does not get the token on its
+// last hop, and the check walks back through every Response.Request instead of
+// judging this hop alone.
+//
+// Source: WHATWG Fetch, HTTP-redirect fetch — the "CORS non-wildcard
+// request-header name" (Authorization) is deleted when the target origin
+// differs. The TS client spreads the same headers into every fetch (client.ts
+// :635-640, :831-838) and inherited that rule from the runtime; this is its
+// counterpart for net/http.
+type headerRoundTripper struct {
+	base    http.RoundTripper
+	headers map[string]string
+	// origin of the configured endpoint; "" when the URL did not parse,
+	// which matches nothing and so makes every redirect cross-origin.
+	origin string
+}
+
+func (t *headerRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	// Clone so the caller's request is left untouched; Set so a configured
+	// value replaces whatever the SDK already put on it (e.g. Authorization).
+	req = req.Clone(req.Context())
+	// net/http sets Response only on the requests it builds to follow a
+	// redirect, and points each response at the request that produced it; the
+	// caller's own request never carries one, so it ends the walk and always
+	// gets every header.
+	crossOriginRedirect := false
+	for hop := req; hop != nil && hop.Response != nil; hop = hop.Response.Request {
+		if t.origin != originOf(hop.URL) {
+			crossOriginRedirect = true
+			break
+		}
+	}
+	for k, v := range t.headers {
+		// Canonical key: Set lands a config spelled "authorization" on
+		// Authorization, so that is what has to be recognised here.
+		if crossOriginRedirect && sensitiveOnRedirect(http.CanonicalHeaderKey(k)) {
+			continue
+		}
+		req.Header.Set(k, v)
+	}
+	return t.base.RoundTrip(req)
+}
+
+// sensitiveOnRedirect reports whether net/http withholds name from a
+// redirected request once the target leaves the initial host. Kept in step
+// with Client.makeHeadersCopier in $GOROOT/src/net/http/client.go.
+func sensitiveOnRedirect(name string) bool {
+	switch name {
+	case "Authorization", "Www-Authenticate", "Cookie", "Cookie2",
+		"Proxy-Authorization", "Proxy-Authenticate":
+		return true
+	}
+	return false
+}
+
+// remoteHTTPClient is ssrfHTTPClient with the server's configured headers
+// injected on every request. endpoint is the server's URL: the one origin a
+// redirect chain may stay on and keep the sensitive headers; one that leaves
+// it loses them for the rest of the chain. An endpoint that does not parse
+// matches no origin, so every redirect drops them.
+func remoteHTTPClient(name string, cfg McpServerConfig, endpoint string, scope ConfigScope, trusted bool) *http.Client {
+	client := ssrfHTTPClient()
+	var origin string
+	if u, err := url.Parse(endpoint); err == nil {
+		origin = originOf(u)
+	}
+	client.Transport = &headerRoundTripper{
+		base:    client.Transport,
+		headers: remoteRequestHeaders(name, cfg, scope, trusted),
+		origin:  origin,
+	}
+	return client
+}
+
 // ---------------------------------------------------------------------------
 // URL Validation
 // ---------------------------------------------------------------------------
@@ -257,7 +380,8 @@ func isTrustRequired(scope ConfigScope) bool {
 //
 // TransportFactory creates MCP SDK transports from MCP server configs.
 // Each config type maps to the appropriate SDK transport with SSRF protection
-// for remote URLs and trust gates for local subprocess execution.
+// and configured request headers for remote URLs, and trust gates for local
+// subprocess execution.
 // ---------------------------------------------------------------------------
 
 // TransportFactory creates MCP SDK transports from MCP server configs.
@@ -270,20 +394,21 @@ type TransportFactory struct{}
 // Parameters:
 //   - name: server name (for error messages)
 //   - cfg: server configuration (StdioConfig, SSEConfig, HTTPConfig, etc.)
-//   - scope: configuration scope (affects trust requirements for stdio)
-//   - trusted: whether the workspace is trusted (affects stdio gate)
+//   - scope: configuration scope (affects trust requirements for stdio and
+//     for running a remote server's headersHelper)
+//   - trusted: whether the workspace is trusted (gates the same two)
 func (TransportFactory) NewTransport(name string, cfg McpServerConfig, scope ConfigScope, trusted bool) (mcp.Transport, error) {
 	switch c := cfg.(type) {
 	case *StdioConfig:
 		return newStdioTransport(name, c, scope, trusted)
 	case *SSEConfig:
-		return newSSETransport(name, c)
+		return newSSETransport(name, c, scope, trusted)
 	case *SSEIDEConfig:
 		return newSSEIDETransport(name, c)
 	case *HTTPConfig:
-		return newHTTPTransport(name, c)
+		return newHTTPTransport(name, c, scope, trusted)
 	case *WSConfig:
-		return newWSTransport(name, c)
+		return newWSTransport(name, c, scope, trusted)
 	case *WSIDEConfig:
 		return newWSIDETransport(name, c)
 	case *SDKConfig:
@@ -361,14 +486,17 @@ func newStdioTransport(name string, cfg *StdioConfig, scope ConfigScope, trusted
 
 // newSSETransport creates an SSEClientTransport for SSE servers.
 // Source: client.ts:620-677
-func newSSETransport(name string, cfg *SSEConfig) (mcp.Transport, error) {
+func newSSETransport(name string, cfg *SSEConfig, scope ConfigScope, trusted bool) (mcp.Transport, error) {
 	if err := validateRemoteURL(cfg.URL); err != nil {
 		return nil, fmt.Errorf("mcp: server %q: %w", name, err)
 	}
 
+	// Source: client.ts:624 — combined headers. The SDK transport has no
+	// header field, so the GET event stream and the POST messages both get
+	// them through the shared HTTPClient.
 	return &mcp.SSEClientTransport{
 		Endpoint:   cfg.URL,
-		HTTPClient: ssrfHTTPClient(),
+		HTTPClient: remoteHTTPClient(name, cfg, cfg.URL, scope, trusted),
 	}, nil
 }
 
@@ -387,13 +515,16 @@ func newSSEIDETransport(name string, cfg *SSEIDEConfig) (mcp.Transport, error) {
 
 // newHTTPTransport creates a StreamableClientTransport for HTTP servers.
 // Source: client.ts:784-865
-func newHTTPTransport(name string, cfg *HTTPConfig) (mcp.Transport, error) {
+func newHTTPTransport(name string, cfg *HTTPConfig, scope ConfigScope, trusted bool) (mcp.Transport, error) {
 	if err := validateRemoteURL(cfg.URL); err != nil {
 		return nil, fmt.Errorf("mcp: server %q: %w", name, err)
 	}
 
+	// Source: client.ts:805 — combined headers. The SDK transport has no
+	// header field, so every channel (POST, standalone GET stream, session
+	// DELETE) gets them through the HTTPClient.
 	return &mcp.StreamableClientTransport{
 		Endpoint:   cfg.URL,
-		HTTPClient: ssrfHTTPClient(),
+		HTTPClient: remoteHTTPClient(name, cfg, cfg.URL, scope, trusted),
 	}, nil
 }

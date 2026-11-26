@@ -37,14 +37,14 @@ type wsTransport struct {
 
 // newWSTransport creates a wsTransport for the given URL and config headers.
 // Source: client.ts:735-783 — WS transport creation
-func newWSTransport(name string, cfg *WSConfig) (mcp.Transport, error) {
+func newWSTransport(name string, cfg *WSConfig, scope ConfigScope, trusted bool) (mcp.Transport, error) {
 	if err := validateRemoteURL(cfg.URL); err != nil {
 		return nil, fmt.Errorf("mcp: server %q: %w", name, err)
 	}
 
+	// Source: client.ts:741 — combined static + dynamic headers
 	headers := http.Header{}
-	headers.Set("User-Agent", "gbot-mcp/1.0")
-	for k, v := range cfg.Headers {
+	for k, v := range remoteRequestHeaders(name, cfg, scope, trusted) {
 		headers.Set(k, v)
 	}
 

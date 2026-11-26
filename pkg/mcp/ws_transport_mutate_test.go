@@ -292,8 +292,8 @@ func drainIncoming(c *wsConn) {
 // newWSTransport / newWSIDETransport — handshake headers, URL, error wrapping
 // ---------------------------------------------------------------------------
 
-// ws_transport.go:46 statement/remove (headers.Set("User-Agent", …) dropped):
-// the handshake must carry the client User-Agent alongside config headers.
+// remoteRequestHeaders (transport.go) statement/remove (default User-Agent
+// dropped): the handshake must carry the client User-Agent alongside config headers.
 func TestNewWSTransport_SendsUserAgentAndConfigHeaders(t *testing.T) {
 	handshake := &wsHandshakeCapture{}
 	srv := mutationWSServer(t, handshake, func(*websocket.Conn) {})
@@ -301,7 +301,7 @@ func TestNewWSTransport_SendsUserAgentAndConfigHeaders(t *testing.T) {
 	tr, err := newWSTransport("named", &WSConfig{
 		URL:     mutationWSURL(srv),
 		Headers: map[string]string{"X-Api-Key": "k1"},
-	})
+	}, ScopeUser, false)
 	if err != nil {
 		t.Fatalf("newWSTransport: %v", err)
 	}
@@ -361,7 +361,10 @@ func TestNewWSTransport_InvalidURLKeepsParseError(t *testing.T) {
 		name string
 		run  func() error
 	}{
-		{"ws", func() error { _, err := newWSTransport("named", &WSConfig{URL: "ws://[::1"}); return err }},
+		{"ws", func() error {
+			_, err := newWSTransport("named", &WSConfig{URL: "ws://[::1"}, ScopeUser, false)
+			return err
+		}},
 		{"ws-ide", func() error { _, err := newWSIDETransport("ide", &WSIDEConfig{URL: "ws://[::1"}); return err }},
 	}
 	for _, tc := range cases {
@@ -411,7 +414,7 @@ const proxyChildEnv = "GBOT_MCP2_PROXY_CHILD"
 
 func TestWSTransport_DialHonorsProxyFromEnvironment(t *testing.T) {
 	if os.Getenv(proxyChildEnv) == "1" {
-		tr, err := newWSTransport("named", &WSConfig{URL: os.Getenv("GBOT_MCP2_PROXY_TARGET")})
+		tr, err := newWSTransport("named", &WSConfig{URL: os.Getenv("GBOT_MCP2_PROXY_TARGET")}, ScopeUser, false)
 		if err != nil {
 			t.Fatalf("newWSTransport: %v", err)
 		}

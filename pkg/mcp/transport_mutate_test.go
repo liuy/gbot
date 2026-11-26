@@ -324,12 +324,18 @@ func TestTransportErrorsKeepURLErrorWrap(t *testing.T) {
 		name string
 		run  func() error
 	}{
-		{"sse-srv", func() error { _, err := newSSETransport("sse-srv", &SSEConfig{URL: badURL}); return err }},
+		{"sse-srv", func() error {
+			_, err := newSSETransport("sse-srv", &SSEConfig{URL: badURL}, ScopeUser, false)
+			return err
+		}},
 		{"ide-srv", func() error {
 			_, err := newSSEIDETransport("ide-srv", &SSEIDEConfig{URL: badURL, IDEName: "vscode"})
 			return err
 		}},
-		{"http-srv", func() error { _, err := newHTTPTransport("http-srv", &HTTPConfig{URL: badURL}); return err }},
+		{"http-srv", func() error {
+			_, err := newHTTPTransport("http-srv", &HTTPConfig{URL: badURL}, ScopeUser, false)
+			return err
+		}},
 	}
 	for _, srv := range servers {
 		t.Run(srv.name, func(t *testing.T) {
