@@ -86,7 +86,7 @@ func LoadAndInitialize(ctx context.Context, cwd string, cfg *config.Config) (*Lo
 		result.Agents = append(result.Agents, loadAgents(plugin)...)
 
 		// Collect declared protocol modules (loaded by the transport wiring)
-		if pm := protocolModule(plugin); pm != nil {
+		if pm := bootProtocolModule(plugin); pm != nil {
 			result.Protocols = append(result.Protocols, *pm)
 		}
 	}
@@ -417,19 +417,50 @@ type ProtocolModule struct {
 	Plugin   string
 	RootPath string
 	Path     string // absolute path of the .js file
+	// Config is the plugin's private config (data-dir config.json), filled
+	// by the pieces loader; the host injects it as host.config, nil as JS
+	// null.
+	Config map[string]any
 }
 
-// protocolModule resolves the manifest's protocol declaration; nil when the
-// plugin declares none.
-func protocolModule(plugin *ResolvedPlugin) *ProtocolModule {
-	if plugin.Manifest == nil || plugin.Manifest.Protocol == "" {
+// declaresProtocol is the single declaration check: protocolModule refuses
+// undeclared plugins and bootProtocolModule skips their config read.
+func declaresProtocol(plugin *ResolvedPlugin) bool {
+	return plugin.Manifest != nil && plugin.Manifest.Protocol != ""
+}
+
+// protocolModule resolves the manifest's protocol declaration into a module
+// carrying the already-read plugin config; nil when the plugin declares no
+// protocol. Pure assembler — no I/O, both loading paths read config once
+// and pass it in.
+func protocolModule(plugin *ResolvedPlugin, cfg map[string]any) *ProtocolModule {
+	if !declaresProtocol(plugin) {
 		return nil
 	}
 	return &ProtocolModule{
 		Plugin:   plugin.Name,
 		RootPath: plugin.RootPath,
 		Path:     resolvePluginPath(plugin.RootPath, plugin.Manifest.Protocol),
+		Config:   cfg,
 	}
+}
+
+// bootProtocolModule is the daemon-start twin of the pieces path's config
+// handling: a broken config.json degrades to "unconfigured" with a warning
+// (the boot path is warn-and-continue — the daemon must start), where the
+// reload path surfaces the same error as a FileError row. loadPluginConfig
+// returns a nil cfg alongside its error, so the warning IS the degradation.
+// The declaration guard also keeps protocol-less plugins from paying a
+// config read on the boot path.
+func bootProtocolModule(plugin *ResolvedPlugin) *ProtocolModule {
+	if !declaresProtocol(plugin) {
+		return nil
+	}
+	cfg, err := loadPluginConfig(plugin.Name)
+	if err != nil {
+		slog.Warn("plugins: config unreadable, protocol runs unconfigured", "plugin", plugin.Name, "error", err)
+	}
+	return protocolModule(plugin, cfg)
 }
 
 // ---------------------------------------------------------------------------

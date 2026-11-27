@@ -1,6 +1,7 @@
 package plugins
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -26,7 +27,12 @@ type PluginPieces struct {
 	Agents      []types.AgentDefinition
 	ReplScripts []ReplScript
 	EnvVars     []string
-	Protocol    *ProtocolModule
+	// Config is the plugin's private config parsed from its data dir
+	// (PluginDataDir/config.json). Reading it here — at plugin load, not in
+	// the protocol host — makes the reload rescan the single refresh point;
+	// the protocol host is its only consumer for now.
+	Config   map[string]any
+	Protocol *ProtocolModule
 }
 
 // FileError names the plugin file a strict parse failed on; the reload
@@ -78,6 +84,15 @@ func LoadPluginPieces(pluginsDir string, cfg *config.Config) ([]*PluginPieces, e
 }
 
 func loadPiecesOne(plugin *ResolvedPlugin) (*PluginPieces, error) {
+	// Strict config.json: content that cannot produce a parse fails the load
+	// naming the file (same contract as the manifest — a bad config must be
+	// visible, not silently treated as "unconfigured"); a missing or blank
+	// file is the normal no-config state. Read once here and shared by the
+	// pieces and the protocol module — the reload path never re-reads.
+	cfg, err := loadPluginConfig(plugin.Name)
+	if err != nil {
+		return nil, err
+	}
 	p := &PluginPieces{
 		Name:        plugin.Name,
 		RootPath:    plugin.RootPath,
@@ -87,7 +102,8 @@ func loadPiecesOne(plugin *ResolvedPlugin) (*PluginPieces, error) {
 		Skills:      loadSkills(plugin),
 		Agents:      loadAgents(plugin),
 		ReplScripts: loadReplScripts(plugin),
-		Protocol:    protocolModule(plugin),
+		Config:      cfg,
+		Protocol:    protocolModule(plugin, cfg),
 	}
 
 	// Strict inline mcpServers: the tolerant path (loadMcpServers) warns and
@@ -134,4 +150,42 @@ func loadPiecesOne(plugin *ResolvedPlugin) (*PluginPieces, error) {
 	}
 
 	return p, nil
+}
+
+// maxPluginConfigBytes bounds config.json. The protocol host has no file
+// access by design and this file is the plugin's only private-data channel,
+// so its content is handed to the daemon's JS host wholesale — a runaway
+// file must be stopped at the system boundary, not inside the VM.
+const maxPluginConfigBytes = 1 << 20
+
+// loadPluginConfig reads the plugin's private config from
+// PluginDataDir(name)/config.json. A missing or blank file means "no
+// config" (nil) — most plugins have none. A present file that cannot be
+// parsed is a *FileError: the strict loader's contract requires naming the
+// file instead of warn-and-skip, so a bad config is visible to the user.
+func loadPluginConfig(pluginName string) (map[string]any, error) {
+	path := filepath.Join(PluginDataDir(pluginName), "config.json")
+	info, err := os.Stat(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, &FileError{Path: path, Err: fmt.Errorf("read config.json: %w", err)}
+	}
+	if info.Size() > maxPluginConfigBytes {
+		return nil, &FileError{Path: path, Err: fmt.Errorf("config.json is %d bytes, exceeds the %d-byte limit", info.Size(), maxPluginConfigBytes)}
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, &FileError{Path: path, Err: fmt.Errorf("read config.json: %w", err)}
+	}
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 {
+		return nil, nil
+	}
+	var cfg map[string]any
+	if err := json.Unmarshal(trimmed, &cfg); err != nil {
+		return nil, &FileError{Path: path, Err: fmt.Errorf("invalid config.json: %w", err)}
+	}
+	return cfg, nil
 }

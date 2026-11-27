@@ -70,7 +70,7 @@ func LoadProtocol(mod ProtocolModule, hub *transport.Hub) (*ProtocolRunner, erro
 	r.loop.Run(func(vm *goja.Runtime) {
 		r.vm = vm
 		require.NewRegistry().Enable(vm)
-		loadErr = r.registerGlobals(vm)
+		loadErr = r.registerGlobals(vm, mod.Config)
 		if loadErr == nil {
 			_, loadErr = vm.RunString(src)
 		}
@@ -233,7 +233,7 @@ func fetchWith(c *http.Client, url string, headers map[string]string) (int, stri
 }
 
 // registerGlobals builds the host API on the VM.
-func (r *ProtocolRunner) registerGlobals(vm *goja.Runtime) error {
+func (r *ProtocolRunner) registerGlobals(vm *goja.Runtime, config map[string]any) error {
 	hostObj := vm.NewObject()
 
 	// log(...args)
@@ -327,6 +327,13 @@ func (r *ProtocolRunner) registerGlobals(vm *goja.Runtime) error {
 	}); err != nil {
 		return err
 	}
+
+	// config: the plugin's private config. goja's ToValue maps a nil
+	// map[string]any to JS null (its map case tests i == nil before
+	// wrapping), so an absent config reads as host.config === null — never
+	// undefined. Set cannot fail here (fresh object, wrapping a map never
+	// panics), hence the discard like the channel/conn setters above.
+	_ = hostObj.Set("config", vm.ToValue(config))
 
 	if err := vm.Set("host", hostObj); err != nil {
 		return err

@@ -3,6 +3,7 @@ package plugins
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"syscall"
@@ -11,6 +12,26 @@ import (
 	"github.com/liuy/gbot/pkg/config"
 	"github.com/liuy/gbot/pkg/mcp"
 )
+
+// TestMain pins HOME to a scratch directory for the whole package: the
+// loaders stat PluginDataDir on every scan, so a test that forgets to
+// isolate HOME must never touch a real ~/.gbot/plugins/data. Tests may
+// still t.Setenv("HOME", …) on top for their own fixtures.
+func TestMain(m *testing.M) {
+	dir, err := os.MkdirTemp("", "plugins-test-home-*")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "plugins test home:", err)
+		os.Exit(1)
+	}
+	if err := os.Setenv("HOME", dir); err != nil {
+		fmt.Fprintln(os.Stderr, "plugins test home:", err)
+		os.Exit(1)
+	}
+	code := m.Run()
+	// Cleanup happens before Exit — defers would be skipped by os.Exit.
+	_ = os.RemoveAll(dir)
+	os.Exit(code)
+}
 
 // Every PluginPieces field is consumed by the reload report; a zeroed field
 // silently misreports the plugin.

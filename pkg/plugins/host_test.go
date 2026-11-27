@@ -18,6 +18,7 @@ import (
 
 	"github.com/gorilla/websocket"
 
+	"github.com/liuy/gbot/pkg/config"
 	"github.com/liuy/gbot/pkg/transport"
 )
 
@@ -75,7 +76,13 @@ type hostEnv struct {
 // loadWith runs the module against a fresh hub and opens one client channel.
 func loadWith(t *testing.T, body string) *hostEnv {
 	t.Helper()
-	mod := writeMod(t, body)
+	return loadMod(t, writeMod(t, body))
+}
+
+// loadMod is loadWith for an already-built module (tests that populate
+// ProtocolModule fields beyond the script path).
+func loadMod(t *testing.T, mod ProtocolModule) *hostEnv {
+	t.Helper()
 	hub := transport.New()
 	runner, err := LoadProtocol(mod, hub)
 	if err != nil {
@@ -83,7 +90,7 @@ func loadWith(t *testing.T, body string) *hostEnv {
 		t.Fatal(err)
 	}
 	sink := &testSink{}
-	id, err := hub.OpenChannel(sink, "plug")
+	id, err := hub.OpenChannel(sink, mod.Plugin)
 	if err != nil {
 		runner.Close()
 		hub.Close()
@@ -122,6 +129,67 @@ ch.onMessage(function(m) { ch.send('back:' + m) })
 `)
 	e.send("ping")
 	e.want(t, "back:ping")
+}
+
+// The config global exists even for a plugin with no config: modules must be
+// able to branch on host.config === null without also guarding undefined.
+func TestHostConfigIsNullWhenAbsent(t *testing.T) {
+	e := loadWith(t, `
+var ch = host.channel('plug')
+ch.onMessage(function(m) { ch.send(String(host.config === null) + '|' + String(host.config === undefined)) })
+`)
+	e.send("x")
+	e.want(t, "true|false")
+}
+
+// Config fields must be directly reachable (host.config.adminToken) with
+// their JSON types intact: strings stay strings, nested objects stay
+// traversable objects, numbers and booleans keep their typeof.
+func TestHostConfigFieldsReachable(t *testing.T) {
+	mod := writeMod(t, `
+var ch = host.channel('plug')
+ch.onMessage(function(m) {
+  ch.send(typeof host.config + '|' + host.config.adminToken + '|' +
+          host.config.nested.port + '|' + host.config.nested.host + '|' +
+          host.config.enabled)
+})
+`)
+	mod.Config = map[string]any{
+		"adminToken": "tok-9",
+		"nested":     map[string]any{"port": 8443, "host": "127.0.0.1"},
+		"enabled":    true,
+	}
+	e := loadMod(t, mod)
+	e.send("go")
+	e.want(t, "object|tok-9|8443|127.0.0.1|true")
+}
+
+// The full load path: LoadPluginPieces reads the data-dir config.json,
+// carries it on the ProtocolModule, and the host serves it as host.config —
+// the same route a reload rescan takes.
+func TestHostConfigFromPiecesChain(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home) // config.json lives under PluginDataDir, which is HOME-based
+	dir := t.TempDir()
+	writePluginFixture(t, dir, "cfgplug", map[string]string{
+		"plugin.json": `{"name":"cfgplug","version":"1.0.0","protocol":"./protocol.js"}`,
+		"protocol.js": `
+var ch = host.channel('cfgplug')
+ch.onMessage(function(m) { ch.send(host.config.adminToken) })
+`,
+	})
+	writePluginConfig(t, "cfgplug", `{"adminToken":"secret-1"}`)
+
+	pieces, err := LoadPluginPieces(dir, &config.Config{})
+	if err != nil {
+		t.Fatalf("LoadPluginPieces: %v", err)
+	}
+	if len(pieces) != 1 || pieces[0].Protocol == nil {
+		t.Fatalf("pieces = %+v, want one cfgplug carrying a protocol module", pieces)
+	}
+	e := loadMod(t, *pieces[0].Protocol)
+	e.send("go")
+	e.want(t, "secret-1")
 }
 
 func TestHostFetchResolvesStatusAndBody(t *testing.T) {

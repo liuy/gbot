@@ -92,6 +92,128 @@ func TestLoadPluginPieces_HooksJSONUnreadable(t *testing.T) {
 	}
 }
 
+// config.json present but unparseable is an error naming the file: silently
+// running the plugin unconfigured would hide the bad file from its author.
+func TestLoadPluginPieces_InvalidConfigJSON(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	dir := t.TempDir()
+	writePluginFixture(t, dir, "plug", map[string]string{
+		"plugin.json": `{"name":"plug","version":"1.0.0"}`,
+	})
+	cfgPath := writePluginConfig(t, "plug", `{"adminToken":`)
+
+	err := LoadPluginPiecesOnly(dir)
+	fe := fileErrorOf(t, err)
+	if fe.Path != cfgPath {
+		t.Errorf("FileError.Path = %q, want %q", fe.Path, cfgPath)
+	}
+	if fe.Err == nil || !strings.HasPrefix(fe.Err.Error(), "invalid config.json: ") {
+		t.Errorf("FileError.Err = %v, want it to start with %q", fe.Err, "invalid config.json: ")
+	}
+	if _, ok := errors.AsType[*json.SyntaxError](err); !ok {
+		t.Errorf("error %v must keep the JSON syntax error reachable via errors.As", err)
+	}
+}
+
+// The oversize guard stops a runaway config.json at the load boundary; a
+// file exactly at the limit still loads (the bound is "exceeds").
+func TestLoadPluginPieces_ConfigOversize(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	dir := t.TempDir()
+	writePluginFixture(t, dir, "plug", map[string]string{
+		"plugin.json": `{"name":"plug","version":"1.0.0"}`,
+	})
+	cfgPath := writePluginConfig(t, "plug", strings.Repeat("a", (1<<20)+1))
+
+	err := LoadPluginPiecesOnly(dir)
+	fe := fileErrorOf(t, err)
+	if fe.Path != cfgPath {
+		t.Errorf("FileError.Path = %q, want %q", fe.Path, cfgPath)
+	}
+	if fe.Err == nil || !strings.Contains(fe.Err.Error(), "exceeds the 1048576-byte limit") {
+		t.Errorf("FileError.Err = %v, want it to name the 1 MiB limit", fe.Err)
+	}
+}
+
+func TestLoadPluginPieces_ConfigAtExactLimitLoads(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	dir := t.TempDir()
+	writePluginFixture(t, dir, "plug", map[string]string{
+		"plugin.json": `{"name":"plug","version":"1.0.0"}`,
+	})
+	// `{"a":"...<pad>..."}` sized to exactly 1<<20 bytes.
+	pad := strings.Repeat("a", (1<<20)-len(`{"a":""}`))
+	writePluginConfig(t, "plug", `{"a":"`+pad+`"}`)
+
+	pieces, err := LoadPluginPieces(dir, &config.Config{})
+	if err != nil {
+		t.Fatalf("LoadPluginPieces: %v", err)
+	}
+	if len(pieces) != 1 {
+		t.Fatalf("pieces = %d, want 1", len(pieces))
+	}
+	if got, _ := pieces[0].Config["a"].(string); got != pad {
+		t.Errorf("Config[a] length = %d, want the full %d-byte value", len(got), len(pad))
+	}
+}
+
+// A stat failure that is not "missing" (a file where the data dir should
+// be, ENOTDIR for everything under it) is an error, not silently no config.
+func TestLoadPluginPieces_ConfigStatError(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	dir := t.TempDir()
+	writePluginFixture(t, dir, "plug", map[string]string{
+		"plugin.json": `{"name":"plug","version":"1.0.0"}`,
+	})
+	dataPath := filepath.Join(home, ".gbot", "plugins", "data")
+	if err := os.MkdirAll(filepath.Dir(dataPath), 0o755); err != nil {
+		t.Fatalf("mkdir %s: %v", filepath.Dir(dataPath), err)
+	}
+	if err := os.WriteFile(dataPath, []byte("x"), 0o644); err != nil {
+		t.Fatalf("write %s: %v", dataPath, err)
+	}
+
+	err := LoadPluginPiecesOnly(dir)
+	fe := fileErrorOf(t, err)
+	if fe.Path != filepath.Join(dataPath, "plug", "config.json") {
+		t.Errorf("FileError.Path = %q, want the config.json path under the blocked data dir", fe.Path)
+	}
+	if !errors.Is(err, syscall.ENOTDIR) {
+		t.Errorf("error %v must keep the OS error reachable via errors.Is", err)
+	}
+}
+
+// config.json present but unreadable (a directory sits at its path) is an
+// error, mirroring the hooks.json contract.
+func TestLoadPluginPieces_ConfigUnreadable(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	dir := t.TempDir()
+	writePluginFixture(t, dir, "plug", map[string]string{
+		"plugin.json": `{"name":"plug","version":"1.0.0"}`,
+	})
+	cfgPath := filepath.Join(home, ".gbot", "plugins", "data", "plug", "config.json")
+	if err := os.MkdirAll(cfgPath, 0o755); err != nil {
+		t.Fatalf("mkdir %s: %v", cfgPath, err)
+	}
+
+	err := LoadPluginPiecesOnly(dir)
+	fe := fileErrorOf(t, err)
+	if fe.Path != cfgPath {
+		t.Errorf("FileError.Path = %q, want %q", fe.Path, cfgPath)
+	}
+	if fe.Err == nil || !strings.HasPrefix(fe.Err.Error(), "read config.json: ") {
+		t.Errorf("FileError.Err = %v, want it to start with %q", fe.Err, "read config.json: ")
+	}
+	if !errors.Is(err, syscall.EISDIR) {
+		t.Errorf("the OS error must stay reachable through the wrap chain")
+	}
+}
+
 // Discovery failure must be reported wrapped, not swallowed or unwrapped.
 func TestLoadPluginPieces_DiscoverError(t *testing.T) {
 	dir := t.TempDir()

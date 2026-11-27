@@ -1512,7 +1512,8 @@ func TestProtocolModuleFieldMapping(t *testing.T) {
 		RootPath: "/root/browser",
 		Manifest: &PluginManifest{Name: "browser", Protocol: "./protocol.js"},
 	}
-	pm := protocolModule(p)
+	cfg := map[string]any{"adminToken": "tok"}
+	pm := protocolModule(p, cfg)
 	if pm == nil {
 		t.Fatal("declared protocol must produce a module")
 	}
@@ -1525,10 +1526,13 @@ func TestProtocolModuleFieldMapping(t *testing.T) {
 	if pm.Path != filepath.Join("/root/browser", "protocol.js") {
 		t.Errorf("Path = %q, want resolved under root", pm.Path)
 	}
-	if got := protocolModule(&ResolvedPlugin{Manifest: &PluginManifest{}}); got != nil {
+	if pm.Config["adminToken"] != "tok" {
+		t.Errorf("Config = %#v, want the cfg passed through", pm.Config)
+	}
+	if got := protocolModule(&ResolvedPlugin{Manifest: &PluginManifest{}}, nil); got != nil {
 		t.Errorf("undeclared protocol must produce nil, got %+v", got)
 	}
-	if got := protocolModule(&ResolvedPlugin{}); got != nil {
+	if got := protocolModule(&ResolvedPlugin{}, nil); got != nil {
 		t.Errorf("nil manifest must produce nil, got %+v", got)
 	}
 }
@@ -1536,6 +1540,7 @@ func TestProtocolModuleFieldMapping(t *testing.T) {
 func TestLoadProtocolsBranch(t *testing.T) {
 	// A plugin declaring protocol surfaces it in LoadedPlugins.Protocols;
 	// one declaring none adds nothing.
+	t.Setenv("HOME", t.TempDir())
 	base := t.TempDir()
 	pluginsDir := filepath.Join(base, "plugins")
 	root := filepath.Join(pluginsDir, "withproto")
@@ -1571,6 +1576,117 @@ func TestLoadProtocolsBranch(t *testing.T) {
 	}
 	if !strings.HasSuffix(loaded.Protocols[0].Path, "protocol.js") {
 		t.Errorf("Protocols[0].Path = %q, want it to end in protocol.js", loaded.Protocols[0].Path)
+	}
+}
+
+// The boot path (LoadAndInitialize → protocolModule) must carry the plugin
+// config into the protocol module too, not just the reload path
+// (LoadPluginPieces): a daemon started cold reads host.config at protocol
+// load time. A broken config degrades to unconfigured (boot is
+// warn-and-continue), never an error.
+func TestLoadProtocolsBranchCarriesConfig(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	base := t.TempDir()
+	pluginsDir := filepath.Join(base, "plugins")
+	root := filepath.Join(pluginsDir, "withproto")
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "plugin.json"),
+		[]byte(`{"name":"withproto","version":"1.0.0","protocol":"./protocol.js"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "protocol.js"), []byte("// noop"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	dataDir := filepath.Join(home, ".gbot", "plugins", "data", "withproto")
+	if err := os.MkdirAll(dataDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	pluginsDirOverride = pluginsDir
+	defer func() { pluginsDirOverride = "" }()
+
+	loaded, err := LoadAndInitialize(context.Background(), base, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(loaded.Protocols) != 1 {
+		t.Fatalf("Protocols = %d, want 1", len(loaded.Protocols))
+	}
+	if loaded.Protocols[0].Config != nil {
+		t.Fatalf("Config = %v before any file exists, want nil", loaded.Protocols[0].Config)
+	}
+
+	if err := os.WriteFile(filepath.Join(dataDir, "config.json"),
+		[]byte(`{"adminToken":"boot-secret"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err = LoadAndInitialize(context.Background(), base, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := loaded.Protocols[0].Config
+	if cfg == nil {
+		t.Fatal("Config = nil after config.json written, want populated map")
+	}
+	if cfg["adminToken"] != "boot-secret" {
+		t.Errorf("Config[adminToken] = %v, want boot-secret", cfg["adminToken"])
+	}
+
+	// A broken config on the boot path: degrade, do not fail the daemon.
+	// The warning is the only visible half of the degradation — assert it.
+	buf := captureSlog(t)
+	if err := os.WriteFile(filepath.Join(dataDir, "config.json"), []byte(`{nope`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err = LoadAndInitialize(context.Background(), base, nil)
+	if err != nil {
+		t.Fatalf("broken config must not fail the boot path: %v", err)
+	}
+	if loaded == nil || loaded.Protocols[0].Config != nil {
+		t.Errorf("broken config must degrade to nil, got %+v", loaded)
+	}
+	if !strings.Contains(buf.String(), "config unreadable") {
+		t.Errorf("degradation must warn, log = %q", buf.String())
+	}
+}
+
+// The boot declaration guard is load-bearing: a protocol-less plugin with a
+// broken config must neither warn nor fail — it never reads the file.
+func TestBootProtocolSkipsConfigForProtocolless(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	base := t.TempDir()
+	pluginsDir := filepath.Join(base, "plugins")
+	root := filepath.Join(pluginsDir, "noproto")
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "plugin.json"),
+		[]byte(`{"name":"noproto","version":"1.0.0"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	dataDir := filepath.Join(home, ".gbot", "plugins", "data", "noproto")
+	if err := os.MkdirAll(dataDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dataDir, "config.json"), []byte(`{nope`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	pluginsDirOverride = pluginsDir
+	defer func() { pluginsDirOverride = "" }()
+
+	buf := captureSlog(t)
+	loaded, err := LoadAndInitialize(context.Background(), base, nil)
+	if err != nil {
+		t.Fatalf("protocol-less plugin with broken config must not fail boot: %v", err)
+	}
+	if loaded == nil || len(loaded.Protocols) != 0 {
+		t.Fatalf("Protocols = %v, want none", loaded)
+	}
+	if strings.Contains(buf.String(), "config unreadable") {
+		t.Errorf("protocol-less plugin must not read config, log = %q", buf.String())
 	}
 }
 
