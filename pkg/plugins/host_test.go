@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -156,7 +157,7 @@ func TestHostFetchTimesOutOnHangingServer(t *testing.T) {
 	defer close(release) // LIFO: release the handler before srv.Close waits on it
 
 	client := &http.Client{Timeout: 250 * time.Millisecond}
-	status, body, err := fetchWith(client, srv.URL+"/hang")
+	status, body, err := fetchWith(client, srv.URL+"/hang", nil)
 	if err == nil {
 		t.Fatal("hanging server fetch must time out")
 	}
@@ -177,7 +178,7 @@ func TestHostFetchBodyReadErrorReturnsError(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	status, body, err := fetchWith(&http.Client{}, srv.URL+"/short")
+	status, body, err := fetchWith(&http.Client{}, srv.URL+"/short", nil)
 	if err == nil {
 		t.Fatal("short body must fail the read, not resolve truncated")
 	}
@@ -230,6 +231,246 @@ ch.onMessage(function(m) {
 `)
 	e.send(url)
 	e.want(t, "rejected")
+}
+
+func TestHostFetchSendsHeaders(t *testing.T) {
+	// Bearer-style admin endpoints need headers on host.fetch; the mutex is
+	// for the race detector (handler runs on the server's goroutine).
+	var mu sync.Mutex
+	auth, ver := "", ""
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		auth = r.Header.Get("Authorization")
+		ver = r.Header.Get("X-Api-Version")
+		mu.Unlock()
+		_, _ = w.Write([]byte("ok"))
+	}))
+	defer srv.Close()
+	e := loadWith(t, `
+var ch = host.channel('plug')
+ch.onMessage(function(m) {
+  host.fetch(m, { headers: { "Authorization": "Bearer test-token", "X-Api-Version": "2" } })
+    .then(function(r) { ch.send(r.status + '|' + r.body) },
+         function(err) { ch.send('reject:' + err) })
+})
+`)
+	e.send(srv.URL + "/info")
+	e.want(t, "200|ok")
+	mu.Lock()
+	defer mu.Unlock()
+	if auth != "Bearer test-token" {
+		t.Fatalf("Authorization header = %q, want %q", auth, "Bearer test-token")
+	}
+	if ver != "2" {
+		t.Fatalf("X-Api-Version header = %q, want 2", ver)
+	}
+}
+
+func TestHostFetchWithoutOptsSendsNoHeaders(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "" {
+			w.WriteHeader(http.StatusTeapot)
+			_, _ = w.Write([]byte("unexpected-header"))
+			return
+		}
+		_, _ = w.Write([]byte("anon"))
+	}))
+	defer srv.Close()
+	e := loadWith(t, `
+var ch = host.channel('plug')
+ch.onMessage(function(m) {
+  host.fetch(m).then(function(r) { ch.send(r.status + '|' + r.body) },
+                        function(e) { ch.send('reject:' + e) })
+})
+`)
+	e.send(srv.URL + "/info")
+	e.want(t, "200|anon")
+}
+
+func TestHostFetchOptsWithoutHeadersIgnoresOpts(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "" {
+			w.WriteHeader(http.StatusTeapot)
+			_, _ = w.Write([]byte("unexpected-header"))
+			return
+		}
+		_, _ = w.Write([]byte("plain"))
+	}))
+	defer srv.Close()
+	e := loadWith(t, `
+var ch = host.channel('plug')
+ch.onMessage(function(m) {
+  host.fetch(m, { method: 'GET' }).then(function(r) { ch.send(r.status + '|' + r.body) },
+                                        function(e) { ch.send('reject:' + e) })
+})
+`)
+	e.send(srv.URL + "/info")
+	e.want(t, "200|plain")
+}
+
+// The server is live on purpose: silent coercion of the bad value would
+// resolve the promise and show up as the wrong prefix here.
+func TestHostFetchRejectsNonStringHeaderValue(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("coerced"))
+	}))
+	defer srv.Close()
+	e := loadWith(t, `
+var ch = host.channel('plug')
+ch.onMessage(function(m) {
+  host.fetch(m, { headers: { "Authorization": 123 } })
+    .then(function(r) { ch.send('resolved:' + r.status) },
+         function(err) { ch.send('rejected:' + err) })
+})
+`)
+	e.send(srv.URL + "/info")
+	e.want(t, `rejected:TypeError: fetch: header "Authorization" value must be a string, got number`)
+}
+
+// A Symbol is a primitive whose Export() yields its description string, so
+// the value check must classify it before that coercion can slip through.
+// The server counts hits: a rejected call must never leave the VM.
+func TestHostFetchRejectsSymbolHeaderValue(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		_, _ = w.Write([]byte("coerced"))
+	}))
+	defer srv.Close()
+	e := loadWith(t, `
+var ch = host.channel('plug')
+ch.onMessage(function(m) {
+  host.fetch(m, { headers: { "Authorization": Symbol("Bearer x") } })
+    .then(function(r) { ch.send('resolved:' + r.status) },
+         function(err) { ch.send('rejected:' + err) })
+})
+`)
+	e.send(srv.URL + "/info")
+	e.want(t, `rejected:TypeError: fetch: header "Authorization" value must be a string, got symbol`)
+	if hits.Load() != 0 {
+		t.Fatalf("rejected call reached the server %d times, want 0", hits.Load())
+	}
+}
+
+func TestHostFetchRejectsNonObjectHeaders(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("coerced"))
+	}))
+	defer srv.Close()
+	e := loadWith(t, `
+var ch = host.channel('plug')
+ch.onMessage(function(m) {
+  host.fetch(m, { headers: "Authorization: Bearer x" })
+    .then(function(r) { ch.send('resolved:' + r.status) },
+         function(err) { ch.send('rejected:' + err) })
+})
+`)
+	e.send(srv.URL + "/info")
+	e.want(t, "rejected:TypeError: fetch: opts.headers must be an object, got string")
+}
+
+func TestHostFetchRejectsNonObjectOpts(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("coerced"))
+	}))
+	defer srv.Close()
+	e := loadWith(t, `
+var ch = host.channel('plug')
+ch.onMessage(function(m) {
+  host.fetch(m, "GET")
+    .then(function(r) { ch.send('resolved:' + r.status) },
+         function(err) { ch.send('rejected:' + err) })
+})
+`)
+	e.send(srv.URL + "/info")
+	e.want(t, "rejected:TypeError: fetch: opts must be an object, got string")
+}
+
+// Nullish opts follow WHATWG fetch semantics: null init or null/undefined
+// headers mean "none" — same wire behavior as a one-arg call.
+func TestHostFetchNullishOptsResolve(t *testing.T) {
+	variants := []string{`null`, `{ headers: null }`, `{ headers: undefined }`}
+	for _, v := range variants {
+		t.Run(v, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Header.Get("Authorization") != "" {
+					w.WriteHeader(http.StatusTeapot)
+					_, _ = w.Write([]byte("unexpected-header"))
+					return
+				}
+				_, _ = w.Write([]byte("plain"))
+			}))
+			defer srv.Close()
+			e := loadWith(t, `
+var ch = host.channel('plug')
+ch.onMessage(function(m) {
+  host.fetch(m, `+v+`).then(function(r) { ch.send(r.status + '|' + r.body) },
+                              function(err) { ch.send('reject:' + err) })
+})
+`)
+			e.send(srv.URL + "/info")
+			e.want(t, "200|plain")
+		})
+	}
+}
+
+// The reject message must name the value's JS type — each row pins one arm
+// of jsTypeOf. The server is live: silent coercion would resolve instead.
+func TestHostFetchHeaderValueTypeNames(t *testing.T) {
+	cases := []struct{ name, value, typeName string }{
+		{"undefined", `undefined`, "undefined"},
+		{"null", `null`, "null"},
+		{"object", `{x: 1}`, "object"},
+		{"boolean", `true`, "boolean"},
+		{"bigint", `10n`, "value"}, // exotics fall back to a generic name
+		{"function", `function(){}`, "function"},
+		{"symbol", `Symbol("x")`, "symbol"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = w.Write([]byte("coerced"))
+			}))
+			defer srv.Close()
+			e := loadWith(t, `
+var ch = host.channel('plug')
+ch.onMessage(function(m) {
+  host.fetch(m, { headers: { a: `+tc.value+` } })
+    .then(function(r) { ch.send('resolved:' + r.status) },
+         function(err) { ch.send('rejected:' + err) })
+})
+`)
+			e.send(srv.URL + "/info")
+			e.want(t, `rejected:TypeError: fetch: header "a" value must be a string, got `+tc.typeName)
+		})
+	}
+}
+
+// A NewRequest failure (url.Parse rejects control characters) must return
+// the same zero status/body shape as every other fetch error.
+func TestHostFetchBadURLReturnsZeroValues(t *testing.T) {
+	status, body, err := fetchWith(&http.Client{}, "http://127.0.0.1:1/\x7f", nil)
+	if err == nil {
+		t.Fatal("control-char URL must fail the request build")
+	}
+	if !strings.Contains(err.Error(), "invalid control character") {
+		t.Fatalf("error = %v, want the url.Parse control-character error", err)
+	}
+	if status != 0 || body != "" {
+		t.Fatalf("error return = (%d, %q), want zero values", status, body)
+	}
+}
+
+// Go-nil means "absent" for both helpers — goja's Object.Get returns nil for
+// a missing key, so the callers' contract is nil tolerance, not panic.
+func TestFetchHeadersNilValues(t *testing.T) {
+	h, err := fetchHeaders(nil)
+	if h != nil || err != nil {
+		t.Fatalf("fetchHeaders(nil) = (%v, %v), want (nil, nil)", h, err)
+	}
+	if got := jsTypeOf(nil); got != "undefined" {
+		t.Fatalf("jsTypeOf(nil) = %q, want undefined", got)
+	}
 }
 
 func TestHostDialWSPump(t *testing.T) {

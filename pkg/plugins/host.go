@@ -140,10 +140,87 @@ func (r *ProtocolRunner) closeConns() {
 // is safe for concurrent use.
 var fetchClient = &http.Client{Timeout: 10 * time.Second}
 
+// jsTypeOf names a value's JS type for fetch error messages — this goja
+// version exports no TypeOf of its own, and a type name beats a Go
+// %T in a message the module author reads from JS. It is also the single
+// classification source for header-value validation: Symbol must land here
+// before the Export() switch, because a Symbol's Export() is its description
+// string and would otherwise pass for a JS string primitive.
+func jsTypeOf(v goja.Value) string {
+	if v == nil || goja.IsUndefined(v) {
+		return "undefined"
+	}
+	if goja.IsNull(v) {
+		return "null"
+	}
+	if _, ok := v.(*goja.Symbol); ok {
+		return "symbol"
+	}
+	if _, ok := v.(*goja.Object); ok {
+		if _, callable := goja.AssertFunction(v); callable {
+			return "function"
+		}
+		return "object"
+	}
+	switch v.Export().(type) {
+	case string:
+		return "string"
+	case int64, float64:
+		return "number"
+	case bool:
+		return "boolean"
+	default:
+		return "value"
+	}
+}
+
+// fetchHeaders pulls opts.headers into a Go map. Other opts fields are
+// ignored (unknown keys must not break modules). Non-string values reject
+// instead of coercing — a plugin passing 123 for a header has a bug its
+// author should see, and silent coercion would send a wrong header.
+func fetchHeaders(v goja.Value) (map[string]string, error) {
+	if v == nil || goja.IsUndefined(v) || goja.IsNull(v) {
+		return nil, nil
+	}
+	opts, ok := v.(*goja.Object)
+	if !ok {
+		return nil, fmt.Errorf("fetch: opts must be an object, got %s", jsTypeOf(v))
+	}
+	hv := opts.Get("headers")
+	if hv == nil || goja.IsUndefined(hv) || goja.IsNull(hv) {
+		return nil, nil
+	}
+	headers, ok := hv.(*goja.Object)
+	if !ok {
+		return nil, fmt.Errorf("fetch: opts.headers must be an object, got %s", jsTypeOf(hv))
+	}
+	out := make(map[string]string)
+	for _, k := range headers.Keys() {
+		val := headers.Get(k)
+		// jsTypeOf is the gate, not Export().(string): Symbol and String
+		// objects both fail the primitive-string classification here even
+		// though their Export() shapes could be mistaken for one.
+		if t := jsTypeOf(val); t != "string" {
+			return nil, fmt.Errorf("fetch: header %q value must be a string, got %s", k, t)
+		}
+		out[k] = val.Export().(string)
+	}
+	return out, nil
+}
+
 // fetchWith is the fetch body with the client injected so tests can exercise
 // their own timeout without touching the package-level default.
-func fetchWith(c *http.Client, url string) (int, string, error) {
-	resp, err := c.Get(url)
+func fetchWith(c *http.Client, url string, headers map[string]string) (int, string, error) {
+	req, err := http.NewRequest(http.MethodGet, url, nil)
+	if err != nil {
+		return 0, "", err
+	}
+	// Set, not Add: one value per key — the JS object model cannot carry
+	// duplicates, so the map mirrors it exactly.
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	resp, err := c.Do(req)
 	if err != nil {
 		return 0, "", err
 	}
@@ -191,14 +268,22 @@ func (r *ProtocolRunner) registerGlobals(vm *goja.Runtime) error {
 		return err
 	}
 
-	// fetch(url) → Promise<{status, body}>. Plain GET — protocol modules
-	// need it for endpoint discovery (e.g. CDP's /json/version before the
-	// WS URL is known).
+	// fetch(url, opts?) → Promise<{status, body}>. Plain GET — protocol modules
+	// need it for endpoint discovery (e.g. CDP's /json/version before the WS
+	// URL is known). opts.headers sets request headers for admin APIs behind
+	// Bearer auth; any other opts field is ignored.
 	if err := hostObj.Set("fetch", func(call goja.FunctionCall) goja.Value {
 		url := call.Argument(0).String()
 		promise, resolve, reject := vm.NewPromise()
+		// Already on the loop here, so rejecting directly is safe — and a
+		// malformed opts must fail before any network attempt starts.
+		headers, herr := fetchHeaders(call.Argument(1))
+		if herr != nil {
+			_ = reject(vm.NewTypeError(herr.Error()))
+			return vm.ToValue(promise)
+		}
 		go func() {
-			status, body, err := fetchWith(fetchClient, url)
+			status, body, err := fetchWith(fetchClient, url, headers)
 			if err != nil {
 				r.loop.RunOnLoop(func(vm *goja.Runtime) {
 					_ = reject(vm.NewTypeError(err.Error()))
