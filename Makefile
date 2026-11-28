@@ -236,10 +236,16 @@ agent-start: build
 agent-stop:
 	./gbot-agent stop
 
+# Mirrored, not overlaid: a renamed or removed plugin file must not linger in
+# the installed copy (plugin data lives under plugins/data, never here).
 install-plugin:
-	@mkdir -p $(GBOT_HOME)/plugins/browser
-	@cp -r plugins/browser/. $(GBOT_HOME)/plugins/browser/
+	@mkdir -p $(GBOT_HOME)/plugins
+	@rm -rf $(GBOT_HOME)/plugins/browser
+	@cp -r plugins/browser $(GBOT_HOME)/plugins/browser
 	@echo "Installed browser plugin to $(GBOT_HOME)/plugins/browser"
+	@rm -rf $(GBOT_HOME)/plugins/apps
+	@cp -r plugins/apps $(GBOT_HOME)/plugins/apps
+	@echo "Installed apps plugin to $(GBOT_HOME)/plugins/apps"
 
 install: build install-plugin
 	@mkdir -p $(GBOT_HOME)/bin $(GBOT_HOME)/agents $(GBOT_HOME)/skills

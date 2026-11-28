@@ -1,0 +1,44 @@
+{
+  "name": "apps",
+  "version": "0.2.0",
+  "description": "Open Connector app gateway: search, inspect and run connected SaaS actions",
+  "skills": "./skills/",
+  "repls": "./repls/",
+  "ui": "./ui.js",
+  "protocol": "./protocol.js",
+  "services": {
+    "oc": {
+      "image": "ghcr.io/oomol-lab/open-connector:v1.11.0",
+      "volume": {
+        "from": "${GBOT_PLUGIN_DATA}/oc-data",
+        "to": "/app/data"
+      },
+      "env": {
+        "OOMOL_CONNECT_ADMIN_TOKEN": "${secret:adminToken}",
+        "OOMOL_CONNECT_RUNTIME_TOKEN": "${secret:runtimeToken}",
+        "OOMOL_CONNECT_ORIGIN": "${service.oc.proxyOrigin}"
+      },
+      "ports": [
+        {
+          "container": 3000,
+          "hostIp": "127.0.0.1"
+        }
+      ],
+      "console": {
+        "port": 3000,
+        "token": "adminToken"
+      },
+      "keepData": true
+    }
+  },
+  "mcpServers": {
+    "oc": {
+      "type": "http",
+      "mode": "code",
+      "url": "http://127.0.0.1:${service.oc.hostPort}/mcp",
+      "headers": {
+        "Authorization": "Bearer ${secret:runtimeToken}"
+      }
+    }
+  }
+}

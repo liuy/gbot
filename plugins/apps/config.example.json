@@ -1,0 +1,5 @@
+{
+  "_hint": "Zero config by default: gbot runs Open Connector as a managed service and fills in the token and URL itself. Copy this file to ~/.gbot/plugins/data/apps/config.json only to pin the public app catalog or the icon wait.",
+  "catalogUrl": "https://connector.oomol.com/public/v1/apps",
+  "iconWaitMs": 1500
+}

@@ -1840,3 +1840,61 @@ func TestLoadMcpServers_ScopeAndEnv(t *testing.T) {
 		t.Errorf("servers without a manifest = %d, want 0", n)
 	}
 }
+
+// The shipped apps manifest must survive the same production path the daemon
+// uses (manifest → substitute → placeholders → mcp.UnmarshalServerConfig): an
+// http server in code mode. A field-name typo here would silently drop the
+// server, so the real file is parsed, not a fixture copy.
+func TestLoadMcpServers_AppsManifest(t *testing.T) {
+	logs := captureSlog(t)
+	t.Setenv("HOME", t.TempDir())
+	appsRoot := filepath.Join("..", "..", "plugins", "apps")
+	data, err := os.ReadFile(filepath.Join(appsRoot, "plugin.json"))
+	if err != nil {
+		t.Fatalf("read apps plugin.json: %v", err)
+	}
+	var manifest PluginManifest
+	if err := json.Unmarshal(data, &manifest); err != nil {
+		t.Fatalf("unmarshal apps manifest: %v", err)
+	}
+	if manifest.Name != "apps" {
+		t.Fatalf("manifest name = %q, want apps", manifest.Name)
+	}
+	plugin := &ResolvedPlugin{Name: manifest.Name, RootPath: appsRoot, Manifest: &manifest}
+
+	// First install: no secrets and no state.json yet, so the managed server
+	// waits for the service instead of registering a dead URL.
+	if servers := loadMcpServers(plugin); len(servers) != 0 {
+		t.Fatalf("servers before the service is ready = %v, want none", servers)
+	}
+	if !strings.Contains(logs.String(), "waits for service/secret") {
+		t.Errorf("logs = %q, want the waits-for-service warning", logs.String())
+	}
+
+	writeSecret(t, "apps", "runtimeToken", "R")
+	writeServiceStateFile(t, "apps", "oc", `{"hostPort":34567}`)
+	servers := loadMcpServers(plugin)
+	if len(servers) != 1 {
+		t.Fatalf("servers count = %d, want 1 (%v)", len(servers), servers)
+	}
+	scoped, ok := servers["plugin:apps:oc"]
+	if !ok {
+		t.Fatalf("servers = %v, want the plugin:apps:oc key", servers)
+	}
+	httpCfg, ok := scoped.Config.(*mcp.HTTPConfig)
+	if !ok {
+		t.Fatalf("config type = %T, want *mcp.HTTPConfig", scoped.Config)
+	}
+	if httpCfg.URL != "http://127.0.0.1:34567/mcp" {
+		t.Errorf("URL = %q, want the state.json host port", httpCfg.URL)
+	}
+	if httpCfg.Mode != mcp.ModeCode {
+		t.Errorf("Mode = %q, want %q (hidden from the LLM, REPL-only)", httpCfg.Mode, mcp.ModeCode)
+	}
+	if len(httpCfg.Headers) != 1 || httpCfg.Headers["Authorization"] != "Bearer R" {
+		t.Errorf("Headers = %v, want exactly Bearer R from secrets/runtimeToken", httpCfg.Headers)
+	}
+	if httpCfg.HeadersHelper != "" {
+		t.Errorf("HeadersHelper = %q, want none", httpCfg.HeadersHelper)
+	}
+}

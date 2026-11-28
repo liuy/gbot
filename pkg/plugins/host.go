@@ -225,11 +225,10 @@ func fetchWith(c *http.Client, url string, headers map[string]string) (int, stri
 		return 0, "", err
 	}
 	defer resp.Body.Close()
-	// 32MiB: the apps plugin's /api/providers catalog is ~11.7MB and grows
-	// with the catalog — the 1MiB bound truncated it mid-JSON, which surfaced
-	// as a bogus "gateway unreachable". Still bounded so a runaway endpoint
-	// cannot pin unbounded memory. Measured at this size: 845ms cold fetch
-	// and parse, ~147MB peak RSS, 9ms cached — revisit before raising.
+	// 32MiB is a ceiling, not a cost: the apps plugin's largest fetch is the
+	// public icon catalog (~1.6MB measured at connector.oomol.com/public/v1/
+	// apps) and /api/connections answers ~8KB. Bounded so a runaway endpoint
+	// cannot pin unbounded memory.
 	b, err := io.ReadAll(io.LimitReader(resp.Body, 1<<25))
 	if err != nil {
 		return 0, "", err

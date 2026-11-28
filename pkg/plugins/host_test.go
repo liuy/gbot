@@ -5,11 +5,13 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -119,6 +121,23 @@ func (e *hostEnv) want(t *testing.T, want string) {
 	}
 	if got := f[1:]; got != want {
 		t.Fatalf("payload = %q, want %q", got, want)
+	}
+}
+
+// wantNth asserts the n-th (1-based) reply of a chain that produces several
+// — want() is single-shot because it counts every accumulated frame.
+func (e *hostEnv) wantNth(t *testing.T, n int, want string) {
+	t.Helper()
+	frames := e.sink.waitFrames(n, 3*time.Second)
+	if len(frames) != n {
+		t.Fatalf("frames = %q, want exactly %d", frames, n)
+	}
+	f := frames[n-1]
+	if len(f) < 1 || f[0] != e.id {
+		t.Fatalf("frame %q must carry channel id %d", f, e.id)
+	}
+	if got := f[1:]; got != want {
+		t.Fatalf("reply %d = %q, want %q", n, got, want)
 	}
 }
 
@@ -818,7 +837,7 @@ ch.onMessage(function(m) { ch.send(m) })
 }
 
 func TestHostFetchTruncatesLargeBody(t *testing.T) {
-	big := strings.Repeat("a", (1<<20)+100)
+	big := strings.Repeat("a", (1<<25)+100)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.WriteString(w, big)
 	}))
@@ -826,11 +845,25 @@ func TestHostFetchTruncatesLargeBody(t *testing.T) {
 	e := loadWith(t, `
 var ch = host.channel('plug')
 ch.onMessage(function(m) {
-  host.fetch(m).then(function(r) { ch.send(String(r.body.length)) })
+  host.fetch(m).then(function(r) { ch.send(String(r.body.length)) },
+                     function(err) { ch.send('reject:' + err) })
 })
 `)
 	e.send(srv.URL + "/big")
-	e.want(t, "1048576")
+	// The 32MiB transfer can outrun want()'s 3s REAL-TIME window when the
+	// race detector and the rest of the suite run in parallel; 15s still
+	// bounds the dead path (fetchClient's own timeout is 10s).
+	frames := e.sink.waitFrames(1, 15*time.Second)
+	if len(frames) != 1 {
+		t.Fatalf("frames = %q, want exactly 1", frames)
+	}
+	f := frames[0]
+	if len(f) < 1 || f[0] != e.id {
+		t.Fatalf("frame %q must carry channel id %d", f, e.id)
+	}
+	if got := f[1:]; got != "33554432" {
+		t.Fatalf("payload = %q, want %q", got, "33554432")
+	}
 }
 
 func TestHostChannelNameDefaultAndExplicit(t *testing.T) {
@@ -983,5 +1016,414 @@ ch.onMessage(function(m) {
 	}
 	if frames[0][1:] != "line:abc" || frames[1][1:] != "line:d" {
 		t.Fatalf("split-line reassembly wrong: %q", frames)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// apps plugin protocol: the REAL plugins/apps/protocol.js through the full
+// host chain (channel frame → goja module → host.fetch → gateway → reply
+// frame), against a fake Open Connector admin API.
+
+// appsGateway doubles the admin endpoint plus the public icon catalog:
+// bearer-checked on the admin route, with per-path counters so the
+// per-status connections read and the daemon-lifetime icon cache are
+// assertable. The catalog route is bearer-less like the real one and reports
+// a leaked token as a failure. Any other admin path is a 404, so a stray
+// fetch of the retired providers catalog fails the status loudly.
+func appsGateway(t *testing.T) (url string, connectionsHits *atomic.Int32) {
+	t.Helper()
+	var conn atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/public/v1/apps" {
+			if r.Header.Get("Authorization") != "" {
+				t.Errorf("catalog request carried an Authorization header")
+			}
+			_, _ = w.Write([]byte(appsCatalogBody))
+			return
+		}
+		if r.Header.Get("Authorization") != "Bearer tok-9" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		switch r.URL.Path {
+		case "/api/connections":
+			conn.Add(1)
+			_, _ = w.Write([]byte(`[
+{"id":"github:d","service":"github","authType":"oauth2","configured":true,"status":"active","virtual":false,"profile":{"accountId":"o","displayName":"octo","grantedScopes":[]}},
+{"id":"gmail:d","service":"gmail","authType":"oauth2","configured":true,"status":"reauth_required","virtual":false,"profile":{"accountId":"g","displayName":"gm","grantedScopes":[]}},
+{"id":"arxiv:d","service":"arxiv","authType":"no_auth","configured":true,"virtual":true,"profile":{"accountId":"a:public","displayName":"arXiv Public","grantedScopes":[]}},
+{"id":"wikipedia:d","service":"wikipedia","authType":"no_auth","configured":true,"virtual":true}
+]`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL, &conn
+}
+
+// appsCatalogBody is the fake public catalog: an icon for github and arxiv
+// (one connected, one no-login row), none for gmail or the profile-less
+// wikipedia row, plus the malformed entries the real catalog has (no
+// iconUrl, non-string iconUrl, no service).
+const appsCatalogBody = `{"data":[
+	{"service":"github","iconUrl":"https://static.oomol.com/logo/third-party/github.svg"},
+	{"service":"gmail"},
+	{"service":"arxiv","iconUrl":"https://static.oomol.com/logo/third-party/arxiv.svg"},
+	{"service":"hackernews","iconUrl":42},
+	{"iconUrl":"https://static.oomol.com/logo/third-party/orphan.svg"}
+]}`
+
+const (
+	appsGitHubIcon = `,"iconUrl":"https://static.oomol.com/logo/third-party/github.svg"`
+	appsArxivIcon  = `,"iconUrl":"https://static.oomol.com/logo/third-party/arxiv.svg"`
+)
+
+func loadApps(t *testing.T, cfg map[string]any) *hostEnv {
+	t.Helper()
+	root := filepath.Join("..", "..", "plugins", "apps")
+	mod := ProtocolModule{Plugin: "apps", RootPath: root, Path: filepath.Join(root, "protocol.js"), Config: cfg}
+	return loadMod(t, mod)
+}
+
+// appsConfig is cfg plus the catalog override pointing at url's catalog
+// route: every test must pin catalogUrl to its fake, never the real host.
+func appsConfig(url string, cfg map[string]any) map[string]any {
+	out := map[string]any{"catalogUrl": url + "/public/v1/apps"}
+	maps.Copy(out, cfg)
+	return out
+}
+
+// appsPort is the fake gateway's port as the service's published port: the
+// module builds the admin address from it.
+func appsPort(t *testing.T, url string) (portStr string, port int) {
+	t.Helper()
+	_, portStr, err := net.SplitHostPort(strings.TrimPrefix(url, "http://"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	port, err = strconv.Atoi(portStr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return portStr, port
+}
+
+// appsReady loads the real module managed and wires host.serviceState to a
+// ready oc: the given published port, the console proxy on 41001 and the
+// bearer the fake gateway wants in its env. host.config is the catalog pin
+// alone — the address and token are the service's, never config's.
+func appsReady(t *testing.T, url string, hostPort int) *hostEnv {
+	t.Helper()
+	e := loadApps(t, appsConfig(url, nil))
+	e.runner.SetServiceStateFn(func(plugin, id string) (ServiceState, bool) {
+		if plugin != "apps" || id != "oc" {
+			t.Errorf("serviceState(%q, %q), want (apps, oc)", plugin, id)
+		}
+		return ServiceState{ID: "oc", State: "ready", HostPort: hostPort, ProxyPort: 41001, Env: map[string]string{"OOMOL_CONNECT_ADMIN_TOKEN": "tok-9"}}, true
+	})
+	return e
+}
+
+// appsStatusHead is the placing fields every ready status opens with: the
+// service as the card may see it (env stripped). No character of the token
+// appears anywhere in a frame.
+func appsStatusHead(port string) string {
+	return `{"type":"status","service":{"id":"oc","state":"ready","hostPort":` + port + `,"proxyPort":41001}`
+}
+
+// The happy path pins the full normalization: the one connections list split
+// on the virtual flag (credential rows connected, "reauth" on
+// reauth_required; virtual rows the no-login group, in list order), names
+// from profile.displayName with the service id as the fallback, and iconUrl
+// carried exactly on the rows the public catalog has an icon for. The list
+// is read once per status frame; the icon catalog once per daemon lifetime.
+func TestAppsProtocolStatusChain(t *testing.T) {
+	url, connHits := appsGateway(t)
+	port, portNum := appsPort(t, url)
+	e := appsReady(t, url, portNum)
+	wantReply := appsStatusHead(port) + `,"connected":[{"service":"github","name":"octo","state":"ok"` + appsGitHubIcon + `},{"service":"gmail","name":"gm","state":"reauth"}],"noauth":[{"service":"arxiv","name":"arXiv"` + appsArxivIcon + `},{"service":"wikipedia","name":"wikipedia"}]}`
+	e.send(`{"type":"status"}`)
+	e.want(t, wantReply)
+	e.send(`{"type":"status"}`)
+	frames := e.sink.waitFrames(2, 3*time.Second)
+	if len(frames) != 2 {
+		t.Fatalf("frames = %q, want two status replies", frames)
+	}
+	if got := frames[1][1:]; got != wantReply {
+		t.Fatalf("second reply = %q, want %q", got, wantReply)
+	}
+	if got := connHits.Load(); got != 2 {
+		t.Fatalf("connections hits = %d, want 2 (one per status)", got)
+	}
+}
+
+// A dead published port surfaces as the honest gateway_unreachable frame,
+// with the placing fields kept so the card keeps its console.
+func TestAppsProtocolGatewayUnreachable(t *testing.T) {
+	url, connHits := appsGateway(t)
+	dead, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadPort := dead.Addr().(*net.TCPAddr).Port
+	_ = dead.Close()
+	e := appsReady(t, url, deadPort)
+	e.send(`{"type":"status"}`)
+	e.want(t, appsStatusHead(strconv.Itoa(deadPort))+`,"error":"gateway_unreachable"}`)
+	if connHits.Load() != 0 {
+		t.Fatalf("live gateway hits = %d, want 0: the module must address the service's port", connHits.Load())
+	}
+}
+
+// Non-status frames (and unparseable ones) get no reply — the module's
+// onMessage filter, not just the status path, is part of the contract.
+func TestAppsProtocolIgnoresNonStatusFrames(t *testing.T) {
+	url, connHits := appsGateway(t)
+	_, portNum := appsPort(t, url)
+	e := appsReady(t, url, portNum)
+	e.send("not json at all")
+	e.send(`{"type":"refresh"}`)
+	// waitFrames' REAL-TIME window doubles as the no-reply observation: a
+	// wrongly sent reply would land on the event loop within it.
+	if frames := e.sink.waitFrames(1, 150*time.Millisecond); len(frames) != 0 {
+		t.Fatalf("frames = %q, want none", frames)
+	}
+	if connHits.Load() != 0 {
+		t.Fatalf("gateway hits = %d, want 0", connHits.Load())
+	}
+}
+
+// appsRefusalGateway answers the admin route with a valid body except on
+// path, which answers a bare status. The list is the only admin call, so a
+// refusal there is the only failure to exercise.
+func appsRefusalGateway(t *testing.T, path string, code int) (url string, hits *atomic.Int32) {
+	t.Helper()
+	var hit atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == path {
+			hit.Add(1)
+			w.WriteHeader(code)
+			return
+		}
+		switch r.URL.Path {
+		case "/api/connections":
+			_, _ = w.Write([]byte(`[{"id":"github:d","service":"github","authType":"oauth2","configured":true,"status":"active","virtual":false,"profile":{"accountId":"o","displayName":"octo","grantedScopes":[]}}]`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL, &hit
+}
+
+// A refused admin call is an outage like any other code: the answer is
+// gateway_unreachable with the placing fields kept, and since the list is
+// read on every status nothing is cached — the next status retries it.
+func TestAppsProtocolRefusedCallChain(t *testing.T) {
+	cases := []struct {
+		name, path string
+		code       int
+	}{
+		{"connections 401", "/api/connections", http.StatusUnauthorized},
+		{"connections 403", "/api/connections", http.StatusForbidden},
+		{"connections 503", "/api/connections", http.StatusServiceUnavailable},
+		{"connections 500", "/api/connections", http.StatusInternalServerError},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			url, hits := appsRefusalGateway(t, tc.path, tc.code)
+			port, portNum := appsPort(t, url)
+			e := appsReady(t, url, portNum)
+			want := appsStatusHead(port) + `,"error":"gateway_unreachable"}`
+			e.send(`{"type":"status"}`)
+			e.want(t, want)
+			e.send(`{"type":"status"}`)
+			e.wantNth(t, 2, want)
+			if got := hits.Load(); got != 2 {
+				t.Fatalf("%s hits = %d, want 2 (refusal never cached, retried each status)", tc.path, got)
+			}
+		})
+	}
+}
+
+// The service lifecycle through the real module and the real
+// host.serviceState: the module reads the service from the host on every
+// status, takes the bearer from its env and the gateway address from its
+// published port, and never puts env on the wire. A daemon push (Notify) for
+// a pending state answers service_pending at once; one saying ready is
+// answered like a status request, with the sticky tools flag the push carried.
+func TestAppsProtocolManagedChain(t *testing.T) {
+	url, connHits := appsGateway(t)
+	portStr, port := appsPort(t, url)
+	// The catalog pin is the whole config: nothing names a mode or an address.
+	e := loadApps(t, appsConfig(url, nil))
+	state := ServiceState{ID: "oc", State: "pulling"}
+	e.runner.SetServiceStateFn(func(plugin, id string) (ServiceState, bool) {
+		if plugin != "apps" || id != "oc" {
+			t.Errorf("serviceState(%q, %q), want (apps, oc)", plugin, id)
+		}
+		return state, true
+	})
+	const pending = `{"type":"status","service":{"id":"oc","state":"pulling"},"error":"service_pending"}`
+	e.runner.Notify(`{"type":"service","service":{"id":"oc","state":"pulling"}}`)
+	e.want(t, pending)
+	e.send(`{"type":"status"}`)
+	e.wantNth(t, 2, pending)
+	if got := connHits.Load(); got != 0 {
+		t.Fatalf("gateway hits while pending = %d, want 0", got)
+	}
+	state = ServiceState{ID: "oc", State: "ready", HostPort: port, ProxyPort: 41001, Env: map[string]string{"OOMOL_CONNECT_ADMIN_TOKEN": "tok-9"}}
+	e.runner.Notify(`{"type":"service","service":{"id":"oc","state":"ready"},"toolsNewEnginesOnly":true}`)
+	e.wantNth(t, 3, appsStatusHead(portStr)+`,"connected":[{"service":"github","name":"octo","state":"ok"`+appsGitHubIcon+`},{"service":"gmail","name":"gm","state":"reauth"}],"noauth":[{"service":"arxiv","name":"arXiv"`+appsArxivIcon+`},{"service":"wikipedia","name":"wikipedia"}],"toolsNewEnginesOnly":true}`)
+	if got := connHits.Load(); got != 1 {
+		t.Fatalf("connections hits = %d, want 1 (the ready push fetched the gateway on the service port)", got)
+	}
+	// A push without the flag, for a crash: still echoed, and the error
+	// verbatim.
+	state = ServiceState{ID: "oc", State: "crashed", Error: "exit 137"}
+	e.runner.Notify(`{"type":"service","service":{"id":"oc","state":"crashed","error":"exit 137"}}`)
+	e.wantNth(t, 4, `{"type":"status","service":{"id":"oc","state":"crashed","error":"exit 137"},"error":"service_unavailable","toolsNewEnginesOnly":true}`)
+	for _, f := range e.sink.waitFrames(4, time.Second) {
+		if strings.Contains(f, "tok-9") || strings.Contains(f, "env") {
+			t.Fatalf("frame leaks the managed token: %q", f)
+		}
+	}
+}
+
+// appsCatalogGateway serves the admin route like appsGateway (minus the
+// bearer check) and hands the catalog route to the test with its 1-based
+// hit number: the catalog failure/retry tests need per-call control of
+// that one route.
+func appsCatalogGateway(t *testing.T, catalog func(w http.ResponseWriter, r *http.Request, hit int)) (url string, catalogHits *atomic.Int32) {
+	t.Helper()
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/connections":
+			_, _ = w.Write([]byte(`[{"id":"github:d","service":"github","authType":"oauth2","configured":true,"status":"active","virtual":false,"profile":{"accountId":"o","displayName":"octo","grantedScopes":[]}}]`))
+		case "/public/v1/apps":
+			catalog(w, r, int(hits.Add(1)))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL, &hits
+}
+
+// The one-row status bodies (the catalog gateways serve a single github
+// connection), with and without its icon.
+func appsStatusGitHub(port string) string {
+	return appsStatusHead(port) + `,"connected":[{"service":"github","name":"octo","state":"ok"` + appsGitHubIcon + `}],"noauth":[]}`
+}
+
+func appsStatusNoIcons(port string) string {
+	return appsStatusHead(port) + `,"connected":[{"service":"github","name":"octo","state":"ok"}],"noauth":[]}`
+}
+
+// The public catalog is a second fetch on the first status, cached for the
+// daemon lifetime, and never sees the bearer.
+func TestAppsProtocolIconCatalogChain(t *testing.T) {
+	url, hits := appsCatalogGateway(t, func(w http.ResponseWriter, r *http.Request, _ int) {
+		if r.Header.Get("Authorization") != "" {
+			t.Errorf("catalog request carried an Authorization header")
+		}
+		_, _ = w.Write([]byte(appsCatalogBody))
+	})
+	port, portNum := appsPort(t, url)
+	e := appsReady(t, url, portNum)
+	for i := 1; i <= 2; i++ {
+		e.send(`{"type":"status"}`)
+		e.wantNth(t, i, appsStatusGitHub(port))
+	}
+	if got := hits.Load(); got != 1 {
+		t.Fatalf("catalog hits = %d, want 1 (daemon-lifetime cache)", got)
+	}
+}
+
+// A failed catalog fetch is decoration failing, not the status: the reply
+// still lands (rows without iconUrl) and the cache stays empty, so the
+// next status retries and heals.
+func TestAppsProtocolIconCatalogFailureChain(t *testing.T) {
+	cases := []struct {
+		name   string
+		answer func(w http.ResponseWriter)
+	}{
+		{"non-200", func(w http.ResponseWriter) { w.WriteHeader(http.StatusServiceUnavailable) }},
+		{"unparseable", func(w http.ResponseWriter) { _, _ = w.Write([]byte(`{"trunc`)) }},
+		{"wrong shape", func(w http.ResponseWriter) { _, _ = w.Write([]byte(`{"data":"nope"}`)) }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			url, hits := appsCatalogGateway(t, func(w http.ResponseWriter, _ *http.Request, hit int) {
+				if hit == 1 {
+					tc.answer(w)
+					return
+				}
+				_, _ = w.Write([]byte(appsCatalogBody))
+			})
+			port, portNum := appsPort(t, url)
+			e := appsReady(t, url, portNum)
+			e.send(`{"type":"status"}`)
+			e.wantNth(t, 1, appsStatusNoIcons(port))
+			if got := hits.Load(); got != 1 {
+				t.Fatalf("catalog hits after the first status = %d, want 1", got)
+			}
+			e.send(`{"type":"status"}`)
+			e.wantNth(t, 2, appsStatusGitHub(port))
+			if got := hits.Load(); got != 2 {
+				t.Fatalf("catalog hits after the second status = %d, want 2 (failure not cached)", got)
+			}
+			// The second request itself consumed the landing: no push on top.
+			if frames := e.sink.waitFrames(3, 150*time.Millisecond); len(frames) != 2 {
+				t.Fatalf("frames = %d, want exactly 2 (the healing status consumed the catalog, no push)", len(frames))
+			}
+		})
+	}
+}
+
+// A slow catalog must not hold the status: the first reply goes out without
+// icons, and when the catalog lands the module pushes one status with them
+// — exactly one, verified in the real goja runtime (the vitest suite fakes
+// the timers).
+func TestAppsProtocolIconLatePushChain(t *testing.T) {
+	release := make(chan struct{})
+	url, hits := appsCatalogGateway(t, func(w http.ResponseWriter, _ *http.Request, hit int) {
+		if hit == 1 {
+			<-release
+		}
+		_, _ = w.Write([]byte(appsCatalogBody))
+	})
+	port, portNum := appsPort(t, url)
+	e := loadApps(t, appsConfig(url, map[string]any{"iconWaitMs": 20}))
+	e.runner.SetServiceStateFn(func(plugin, id string) (ServiceState, bool) {
+		return ServiceState{ID: "oc", State: "ready", HostPort: portNum, ProxyPort: 41001, Env: map[string]string{"OOMOL_CONNECT_ADMIN_TOKEN": "tok-9"}}, true
+	})
+	e.send(`{"type":"status"}`)
+	e.wantNth(t, 1, appsStatusNoIcons(port))
+	close(release)
+	e.wantNth(t, 2, appsStatusGitHub(port))
+	if got := hits.Load(); got != 1 {
+		t.Fatalf("catalog hits = %d, want 1 (the push read the cache)", got)
+	}
+	if frames := e.sink.waitFrames(3, 150*time.Millisecond); len(frames) != 2 {
+		t.Fatalf("frames after the push = %d, want exactly 2 (one push per landing)", len(frames))
+	}
+}
+
+// An empty but well-formed catalog is a success: cached, not refetched.
+func TestAppsProtocolIconCatalogEmptyChain(t *testing.T) {
+	url, hits := appsCatalogGateway(t, func(w http.ResponseWriter, _ *http.Request, _ int) {
+		_, _ = w.Write([]byte(`{"data":[]}`))
+	})
+	port, portNum := appsPort(t, url)
+	e := appsReady(t, url, portNum)
+	e.send(`{"type":"status"}`)
+	e.wantNth(t, 1, appsStatusNoIcons(port))
+	e.send(`{"type":"status"}`)
+	e.wantNth(t, 2, appsStatusNoIcons(port))
+	if got := hits.Load(); got != 1 {
+		t.Fatalf("catalog hits = %d, want 1 (empty catalog cached)", got)
 	}
 }
