@@ -46,6 +46,10 @@ type ProtocolRunner struct {
 	// RunOnLoop — loop-serialized on both ends.
 	frameCB func(string)
 
+	// serviceStateFn backs host.serviceState. Set after load by the app
+	// wiring (it needs the runners first) and read on the loop, hence under mu.
+	serviceStateFn func(plugin, id string) (ServiceState, bool)
+
 	mu    sync.Mutex
 	conns map[*hostConn]struct{}
 	dead  bool
@@ -82,11 +86,7 @@ func LoadProtocol(mod ProtocolModule, hub *transport.Hub) (*ProtocolRunner, erro
 	// The channel exists before the module runs so its top-level code can
 	// grab it. Client frames arrive as JS calls via RunOnLoop.
 	r.handle = hub.RegisterInproc(mod.Plugin, func(payload []byte) {
-		r.loop.RunOnLoop(func(vm *goja.Runtime) {
-			if r.frameCB != nil {
-				r.frameCB(string(payload))
-			}
-		})
+		r.Notify(string(payload))
 	}, func() {
 		// Replaced or hub-closed: stop timers and conns so the loop can
 		// wind down. StopNoWait because this fires on hub goroutines that
@@ -225,7 +225,12 @@ func fetchWith(c *http.Client, url string, headers map[string]string) (int, stri
 		return 0, "", err
 	}
 	defer resp.Body.Close()
-	b, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	// 32MiB: the apps plugin's /api/providers catalog is ~11.7MB and grows
+	// with the catalog — the 1MiB bound truncated it mid-JSON, which surfaced
+	// as a bogus "gateway unreachable". Still bounded so a runaway endpoint
+	// cannot pin unbounded memory. Measured at this size: 845ms cold fetch
+	// and parse, ~147MB peak RSS, 9ms cached — revisit before raising.
+	b, err := io.ReadAll(io.LimitReader(resp.Body, 1<<25))
 	if err != nil {
 		return 0, "", err
 	}
@@ -334,6 +339,15 @@ func (r *ProtocolRunner) registerGlobals(vm *goja.Runtime, config map[string]any
 	// undefined. Set cannot fail here (fresh object, wrapping a map never
 	// panics), hence the discard like the channel/conn setters above.
 	_ = hostObj.Set("config", vm.ToValue(config))
+
+	// serviceState(id) → the managed service's last reported state as a
+	// plain object (json tag names), or null when unwired or unknown. The
+	// module re-reads it on every status instead of a load-time snapshot:
+	// the port and token only exist once the container is up. Set cannot
+	// fail on the fresh host object (same as config above).
+	_ = hostObj.Set("serviceState", func(call goja.FunctionCall) goja.Value {
+		return r.serviceState(call.Argument(0).String())
+	})
 
 	if err := vm.Set("host", hostObj); err != nil {
 		return err
