@@ -829,7 +829,9 @@ describe('device and plugin row structure pins', () => {
     )
     expect(standby.className).toBe('flex items-center gap-2 px-3 py-2 rounded-lg text-t3 opacity-50')
     expect(standby.getAttribute('data-plugin-standby')).toBe('')
-    expect((online.children[0] as HTMLElement).className).toBe('text-[13px] truncate flex-1')
+    // capitalize is visual only: the row text above is still the raw id.
+    expect((online.children[0] as HTMLElement).className).toBe('text-[13px] truncate flex-1 capitalize')
+    expect((standby.children[0] as HTMLElement).className).toBe('text-[13px] truncate flex-1 capitalize')
   })
 })
 

@@ -457,7 +457,8 @@ export function createSidebar(opts: { mainContent: HTMLElement }): SidebarHandle
       )
       row.setAttribute('data-plugin-row', card.name)
       if (!card.running) row.setAttribute('data-plugin-standby', '')
-      const nameSpan = createElement('span', 'text-[13px] truncate flex-1')
+      // capitalize is visual only: the id stays the DOM text.
+      const nameSpan = createElement('span', 'text-[13px] truncate flex-1 capitalize')
       nameSpan.textContent = card.name
       row.append(nameSpan)
       if (card.running) {

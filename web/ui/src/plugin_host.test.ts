@@ -53,7 +53,13 @@ describe('plugin host', () => {
     expect(typeof ctx.close).toBe('function')
     const sheet = document.querySelector('.vnc-sheet')
     expect(sheet).not.toBeNull()
-    expect(document.querySelector('.plugin-card-body')).not.toBeNull()
+    const body = document.querySelector('.plugin-card-body')
+    expect(body).not.toBeNull()
+    // The body is bare and transparent (no vnc-screen bezel, no background
+    // of its own): the sheet's themed surface shows through.
+    expect(body!.className).toBe('flex-1 min-h-0 relative overflow-hidden plugin-card-body')
+    expect(body!.className.split(' ').some((c) => c.startsWith('bg-'))).toBe(false)
+    expect(document.querySelector('.vnc-screen')).toBeNull()
     // Title row carries the plugin name.
     expect(sheet!.textContent).toContain('browser')
   })
@@ -79,7 +85,11 @@ describe('plugin host', () => {
     // Slot sits right after the separator dot: name · dot · slot · ✕.
     const dot = slotA!.previousElementSibling as HTMLElement
     expect(dot.className).toBe('h-[4px] w-[4px] shrink-0 rounded-full bg-t3')
-    expect(dot.previousElementSibling!.textContent).toBe('browser')
+    // The title is the raw plugin id (browser, apps): capitalized in CSS
+    // only, so the DOM text stays the identifier.
+    const title = dot.previousElementSibling as HTMLElement
+    expect(title.textContent).toBe('browser')
+    expect(title.className).toBe('min-w-0 truncate text-[13px] font-semibold text-t1 capitalize')
     // Host ships a bare flex+items-center default so a plain append lines up
     // with the title; the module may override its interior layout.
     expect(slotA!.className).toBe('flex items-center')
