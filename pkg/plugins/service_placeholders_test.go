@@ -1,0 +1,501 @@
+package plugins
+
+import (
+	"encoding/json"
+	"errors"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/liuy/gbot/pkg/config"
+	"github.com/liuy/gbot/pkg/mcp"
+)
+
+// appsServiceManifestJSON is the apps manifest as it ships on disk: the managed
+// URL and Authorization carry placeholders that only resolve once the
+// secrets exist and state.json records the host port.
+const appsServiceManifestJSON = `{
+  "name":"apps","version":"0.2.0",
+  "services":{
+    "oc":{
+      "image":"ghcr.io/oomol-lab/open-connector:v1.11.0",
+      "volume":{"from":"${GBOT_PLUGIN_DATA}/oc-data","to":"/app/data"},
+      "env":{
+        "OOMOL_CONNECT_ADMIN_TOKEN":"${secret:adminToken}",
+        "OOMOL_CONNECT_RUNTIME_TOKEN":"${secret:runtimeToken}",
+        "OOMOL_CONNECT_ORIGIN":"${service.oc.proxyOrigin}"
+      },
+      "ports":[{"container":3000,"hostIp":"127.0.0.1"}],
+      "console":{"port":3000,"token":"adminToken"},
+      "keepData":true
+    }
+  },
+  "mcpServers":{
+    "oc":{"type":"http","mode":"code","url":"http://127.0.0.1:${service.oc.hostPort}/mcp","headers":{"Authorization":"Bearer ${secret:runtimeToken}"}}
+  }
+}`
+
+func writeSecret(t *testing.T, plugin, name, value string) {
+	t.Helper()
+	path := secretPath(plugin, name)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatalf("mkdir secrets: %v", err)
+	}
+	if err := os.WriteFile(path, []byte(value), 0o600); err != nil {
+		t.Fatalf("write %s: %v", path, err)
+	}
+}
+
+func writeServiceStateFile(t *testing.T, plugin, id, body string) string {
+	t.Helper()
+	path := serviceStatePath(plugin, id)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatalf("mkdir service state dir: %v", err)
+	}
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatalf("write %s: %v", path, err)
+	}
+	return path
+}
+
+func pieceByName(t *testing.T, pieces []*PluginPieces, name string) *PluginPieces {
+	t.Helper()
+	for _, p := range pieces {
+		if p.Name == name {
+			return p
+		}
+	}
+	t.Fatalf("plugin %q not in pieces %v", name, pieceNames(pieces))
+	return nil
+}
+
+func httpServerOf(t *testing.T, servers map[string]mcp.ScopedMcpServerConfig, key string) *mcp.HTTPConfig {
+	t.Helper()
+	sc, ok := servers[key]
+	if !ok {
+		t.Fatalf("servers = %v, want key %q", servers, key)
+	}
+	cfg, ok := sc.Config.(*mcp.HTTPConfig)
+	if !ok {
+		t.Fatalf("config type = %T, want *mcp.HTTPConfig", sc.Config)
+	}
+	return cfg
+}
+
+func TestPlaceholders_ResolveFromDisk(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	dir := t.TempDir()
+	writePluginFixture(t, dir, "apps", map[string]string{"plugin.json": appsServiceManifestJSON})
+	writeSecret(t, "apps", "runtimeToken", "R")
+	statePath := writeServiceStateFile(t, "apps", "oc", `{"hostPort":34567}`)
+
+	pieces, err := LoadPluginPieces(dir, &config.Config{})
+	if err != nil {
+		t.Fatalf("LoadPluginPieces: %v", err)
+	}
+	if len(pieces) != 1 {
+		t.Fatalf("pieces = %d, want 1", len(pieces))
+	}
+	piece := pieces[0]
+	srv := httpServerOf(t, piece.McpServers, "plugin:apps:oc")
+	if srv.URL != "http://127.0.0.1:34567/mcp" {
+		t.Errorf("URL = %q, want the state.json host port", srv.URL)
+	}
+	if len(srv.Headers) != 1 || srv.Headers["Authorization"] != "Bearer R" {
+		t.Errorf("Headers = %v, want exactly Bearer R from secrets/runtimeToken", srv.Headers)
+	}
+
+	// ResolveMcpServers re-reads disk on every call: ready (state.json
+	// present) resolves, a removed state.json does not, restoring it does.
+	if err := os.Remove(statePath); err != nil {
+		t.Fatalf("remove state.json: %v", err)
+	}
+	if got := piece.ResolveMcpServers(); len(got) != 0 {
+		t.Errorf("ResolveMcpServers without state.json = %v, want empty", got)
+	}
+	writeServiceStateFile(t, "apps", "oc", `{"hostPort":34568}`)
+	if got := httpServerOf(t, piece.ResolveMcpServers(), "plugin:apps:oc"); got.URL != "http://127.0.0.1:34568/mcp" {
+		t.Errorf("ResolveMcpServers URL = %q, want the re-read host port", got.URL)
+	}
+	if err := os.Remove(statePath); err != nil {
+		t.Fatalf("remove state.json: %v", err)
+	}
+
+	buf := captureSlog(t)
+	pieces, err = LoadPluginPieces(dir, &config.Config{})
+	if err != nil {
+		t.Fatalf("LoadPluginPieces without state.json: %v", err)
+	}
+	if _, ok := pieces[0].McpServers["plugin:apps:oc"]; ok {
+		t.Errorf("McpServers = %v, want the server omitted while the service is not up", pieces[0].McpServers)
+	}
+	logged := buf.String()
+	for _, want := range []string{`msg="plugins: mcp server waits for service/secret"`, `plugin=apps`, `server=oc`, `[${service.oc.hostPort}]`} {
+		if !strings.Contains(logged, want) {
+			t.Errorf("log missing %q; got:\n%s", want, logged)
+		}
+	}
+}
+
+// A header that resolves to "" is dropped on every header-bearing transport,
+// so a manifest declaring an empty Authorization sends no header at all
+// rather than an empty bearer.
+func TestPlaceholders_DropEmptyHeaders(t *testing.T) {
+	dir := t.TempDir()
+	for _, typ := range []string{"http", "sse", "ws"} {
+		writePluginFixture(t, dir, "plug", map[string]string{
+			"plugin.json": `{"name":"plug","version":"1.0.0","mcpServers":{"oc":{"type":"` + typ + `","url":"http://127.0.0.1:1/mcp","headers":{"Authorization":"","X-Keep":"v"}}}}`,
+		})
+		pieces, err := LoadPluginPieces(dir, &config.Config{})
+		if err != nil {
+			t.Fatalf("LoadPluginPieces(%s): %v", typ, err)
+		}
+		sc := pieces[0].McpServers["plugin:plug:oc"]
+		var headers map[string]string
+		switch c := sc.Config.(type) {
+		case *mcp.HTTPConfig:
+			headers = c.Headers
+		case *mcp.SSEConfig:
+			headers = c.Headers
+		case *mcp.WSConfig:
+			headers = c.Headers
+		default:
+			t.Fatalf("%s: config type = %T", typ, sc.Config)
+		}
+		if len(headers) != 1 || headers["X-Keep"] != "v" {
+			t.Errorf("%s: Headers = %v, want exactly X-Keep", typ, headers)
+		}
+	}
+}
+
+func TestResolveManifestVars(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	writeSecret(t, "apps", "runtimeToken", "R")
+	writeServiceStateFile(t, "apps", "oc", `{"hostPort":34567,"proxyPort":41001}`)
+
+	cases := []struct {
+		name       string
+		raw        string
+		want       string
+		unresolved []string
+	}{
+		{"resolves all", "h=${service.oc.hostPort} p=${service.oc.proxyPort} o=${service.oc.proxyOrigin} s=${secret:runtimeToken} e=${HOME}",
+			"h=34567 p=41001 o=http://127.0.0.1:41001 s=R e=${HOME}", nil},
+		{"same placeholder listed once", "${service.nope.hostPort} ${service.nope.hostPort}",
+			"${service.nope.hostPort} ${service.nope.hostPort}", []string{"${service.nope.hostPort}"}},
+		{"missing secret", "${secret:gone}", "${secret:gone}", []string{"${secret:gone}"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, unresolved := resolveManifestVars(tc.raw, "apps")
+			if got != tc.want {
+				t.Errorf("resolved = %q, want %q", got, tc.want)
+			}
+			if !reflect.DeepEqual(unresolved, tc.unresolved) {
+				t.Errorf("unresolved = %v, want %v", unresolved, tc.unresolved)
+			}
+		})
+	}
+
+	// Zero is "unknown": a port that was never assigned must not resolve.
+	for _, tc := range []struct{ field, one string }{{"hostPort", "1"}, {"proxyPort", "1"}, {"proxyOrigin", "http://127.0.0.1:1"}} {
+		t.Run(tc.field+" zero and one", func(t *testing.T) {
+			ph := "${service.oc." + tc.field + "}"
+			writeServiceStateFile(t, "apps", "oc", `{"hostPort":0,"proxyPort":0}`)
+			got, unresolved := resolveManifestVars(ph, "apps")
+			if got != ph || !reflect.DeepEqual(unresolved, []string{ph}) {
+				t.Errorf("zero %s: resolved = %q unresolved = %v; want the placeholder unresolved", tc.field, got, unresolved)
+			}
+			writeServiceStateFile(t, "apps", "oc", `{"hostPort":1,"proxyPort":1}`)
+			if got, ok := serviceVar("apps", "oc", tc.field); !ok || got != tc.one {
+				t.Errorf("serviceVar(%s) = %q, %v; want %q, true", tc.field, got, ok, tc.one)
+			}
+		})
+	}
+	if _, ok := serviceVar("apps", "gone", "hostPort"); ok {
+		t.Errorf("serviceVar without state.json ok = true, want false")
+	}
+	if _, ok := serviceVar("apps", "oc", "image"); ok {
+		t.Errorf("serviceVar(unknown field) ok = true, want false")
+	}
+	if _, unresolved := resolveManifestVars("${service.gone.hostPort}", "apps"); !reflect.DeepEqual(unresolved, []string{"${service.gone.hostPort}"}) {
+		t.Errorf("unresolved = %v, want the service-less placeholder listed", unresolved)
+	}
+}
+
+// A RawMessage that is not valid JSON cannot be re-marshalled. Only an
+// in-memory manifest can carry one (the parser rejects such a file), so the
+// strict and tolerant contracts are exercised directly.
+func TestParseMcpServers_MarshalFailure(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	root := filepath.Join(t.TempDir(), "plug")
+	m := &PluginManifest{Name: "plug", McpServers: map[string]json.RawMessage{
+		"bad":  json.RawMessage(`{`),
+		"good": json.RawMessage(`{"type":"http","url":"http://127.0.0.1:1/mcp"}`),
+	}}
+	_, err := parseMcpServers("plug", root, m, true)
+	fe := fileErrorOf(t, err)
+	if fe.Path != filepath.Join(root, "plugin.json") || !strings.Contains(fe.Err.Error(), `re-marshal server "bad"`) {
+		t.Errorf("strict error = %v (%v), want a FileError on plugin.json naming the server", fe.Path, fe.Err)
+	}
+	if _, ok := errors.AsType[*json.MarshalerError](err); !ok {
+		t.Errorf("error %v must keep the marshal error reachable via errors.As", err)
+	}
+
+	buf := captureSlog(t)
+	servers := loadMcpServersFor("plug", root, m)
+	if _, ok := servers["plugin:plug:good"]; len(servers) != 1 || !ok {
+		t.Errorf("servers = %v, want only plugin:plug:good", servers)
+	}
+	if !strings.Contains(buf.String(), "re-marshal server config") {
+		t.Errorf("log missing the re-marshal warning; got:\n%s", buf.String())
+	}
+}
+
+// The secret value becomes a single-quoted compose.env literal.
+func TestReadSecret(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	if _, ok := readSecret("apps", "missing"); ok {
+		t.Errorf("missing secret ok = true, want false")
+	}
+	for name, content := range map[string]string{
+		"quote": "R'x", "newline": "R\nx", "carriage": "R\rx", "tab": "R\tx", "blank": "  ",
+	} {
+		writeSecret(t, "apps", name, content)
+		if v, ok := readSecret("apps", name); ok {
+			t.Errorf("readSecret(%q) = %q, true; want false", content, v)
+		}
+	}
+	writeSecret(t, "apps", "trailing", "R\n")
+	if v, ok := readSecret("apps", "trailing"); !ok || v != "R" {
+		t.Errorf("readSecret(trailing newline) = %q, %v; want \"R\", true", v, ok)
+	}
+}
+
+func TestGenerateSecret(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "secrets", "adminToken")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatalf("mkdir secrets: %v", err)
+	}
+	value, err := generateSecret(path)
+	if err != nil {
+		t.Fatalf("generateSecret: %v", err)
+	}
+	if len(value) != 44 {
+		t.Errorf("value length = %d, want 44 (base64 of 32 bytes)", len(value))
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read back: %v", err)
+	}
+	if string(data) != value {
+		t.Errorf("file = %q, want the generated value %q with no trailing newline", data, value)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("stat: %v", err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Errorf("mode = %o, want 600", info.Mode().Perm())
+	}
+
+	// O_EXCL: an existing file is never overwritten; the loser reads it back.
+	again, err := generateSecret(path)
+	if err != nil || again != value {
+		t.Errorf("generateSecret on an existing file = %q, %v; want the existing value %q, nil", again, err, value)
+	}
+
+	if _, err := generateSecret(filepath.Join(dir, "missing", "x")); err == nil || !strings.HasPrefix(err.Error(), "plugins: create ") || !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("generateSecret without a parent dir = %v, want a wrapped create error (O_EXCL never creates directories)", err)
+	}
+
+	// A dangling symlink counts as "exists" for O_EXCL but cannot be read
+	// back: the failure must name the read, not the create.
+	if err := os.Symlink(filepath.Join(dir, "gone"), filepath.Join(dir, "secrets", "runtimeToken")); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+	_, err = generateSecret(filepath.Join(dir, "secrets", "runtimeToken"))
+	if err == nil || !strings.HasPrefix(err.Error(), "plugins: read ") || !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("generateSecret over a dangling symlink = %v, want a wrapped read error", err)
+	}
+}
+
+// A plugin with a broken hooks.json must survive the tolerant pieces
+// path (it boots with nil hooks at startup); dropping it would let the
+// Manager treat its containers as orphans. The strict path still fails.
+func TestLoadPluginPiecesTolerant_KeepsPluginWithBrokenHooks(t *testing.T) {
+	dir := t.TempDir()
+	writePluginFixture(t, dir, "good", map[string]string{
+		"plugin.json":      `{"name":"good","version":"1.0.0"}`,
+		"hooks/hooks.json": `{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"true"}]}]}}`,
+	})
+	hooksPath := filepath.Join(dir, "broken", "hooks", "hooks.json")
+	writePluginFixture(t, dir, "broken", map[string]string{
+		"plugin.json":      `{"name":"broken","version":"1.0.0"}`,
+		"hooks/hooks.json": `{"hooks": {`,
+	})
+
+	if pieces, err := LoadPluginPieces(dir, &config.Config{}); err == nil || pieces != nil {
+		t.Errorf("strict LoadPluginPieces = %v, %v; want an error and nil pieces", pieces, err)
+	}
+
+	buf := captureSlog(t)
+	pieces, err := LoadPluginPiecesTolerant(dir, &config.Config{})
+	if err != nil {
+		t.Fatalf("LoadPluginPiecesTolerant: %v", err)
+	}
+	if len(pieces) != 2 {
+		t.Fatalf("pieces = %d (%v), want both plugins", len(pieces), pieceNames(pieces))
+	}
+	broken := pieceByName(t, pieces, "broken")
+	if broken.Hooks != nil || broken.Manifest == nil || broken.Manifest.Name != "broken" {
+		t.Errorf("broken piece = Hooks %v, Manifest %+v; want nil hooks and a loaded manifest", broken.Hooks, broken.Manifest)
+	}
+	if pieceByName(t, pieces, "good").Hooks == nil {
+		t.Errorf("good plugin lost its hooks")
+	}
+	logged := buf.String()
+	if !strings.Contains(logged, "hooks unreadable") {
+		t.Errorf("log missing the hooks warning; got:\n%s", logged)
+	}
+	if strings.Contains(logged, "skip plugin") {
+		t.Errorf("a broken hooks.json must degrade, not skip the plugin; got:\n%s", logged)
+	}
+
+	// Unreadable (a directory where the file should be) degrades the same way.
+	if err := os.Remove(hooksPath); err != nil {
+		t.Fatalf("remove hooks.json: %v", err)
+	}
+	if err := os.MkdirAll(hooksPath, 0o755); err != nil {
+		t.Fatalf("mkdir hooks.json dir: %v", err)
+	}
+	buf = captureSlog(t)
+	pieces, err = LoadPluginPiecesTolerant(dir, &config.Config{})
+	if err != nil {
+		t.Fatalf("LoadPluginPiecesTolerant: %v", err)
+	}
+	if len(pieces) != 2 || pieceByName(t, pieces, "broken").Hooks != nil {
+		t.Errorf("pieces = %v, want both with the broken one hook-less", pieceNames(pieces))
+	}
+	if !strings.Contains(buf.String(), "hooks unreadable") {
+		t.Errorf("log missing the hooks warning; got:\n%s", buf.String())
+	}
+}
+
+func TestReadServiceState(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	_, err := readServiceState("apps", "oc")
+	if err == nil || !strings.Contains(err.Error(), "plugins: read service state") || !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("readServiceState without a file = %v, want a wrapped read error", err)
+	}
+	writeServiceStateFile(t, "apps", "oc", `{"hostPort":`)
+	_, err = readServiceState("apps", "oc")
+	if err == nil || !strings.Contains(err.Error(), "plugins: parse service state") {
+		t.Errorf("readServiceState with invalid JSON = %v, want a parse error", err)
+	}
+	if _, ok := errors.AsType[*json.SyntaxError](err); !ok {
+		t.Errorf("error %v must keep the syntax error reachable via errors.As", err)
+	}
+	writeServiceStateFile(t, "apps", "oc", `{"hostPort":34567,"proxyPort":41001,"image":"img","keepData":true,"volumeFrom":"/v","updatedAt":"T"}`)
+	st, err := readServiceState("apps", "oc")
+	if err != nil {
+		t.Fatalf("readServiceState: %v", err)
+	}
+	if want := (serviceStateFile{HostPort: 34567, ProxyPort: 41001, Image: "img", KeepData: true, VolumeFrom: "/v", UpdatedAt: "T"}); st != want {
+		t.Errorf("state = %+v, want %+v", st, want)
+	}
+}
+
+// A plugin.json that does not parse is still dropped by discovery (fail-open,
+// before pieces are built): that plugin never reaches the tolerant path.
+func TestLoadPluginPiecesTolerant_DropsUnparseableManifest(t *testing.T) {
+	dir := t.TempDir()
+	writePluginFixture(t, dir, "good", map[string]string{"plugin.json": `{"name":"good","version":"1.0.0"}`})
+	writePluginFixture(t, dir, "bad", map[string]string{"plugin.json": `{"name":`})
+	pieces, err := LoadPluginPiecesTolerant(dir, &config.Config{})
+	if err != nil {
+		t.Fatalf("LoadPluginPiecesTolerant: %v", err)
+	}
+	if len(pieces) != 1 || pieces[0].Name != "good" {
+		t.Errorf("pieces = %v, want exactly [good]", pieceNames(pieces))
+	}
+}
+
+// Broken config.json: strict fails naming the file; tolerant keeps
+// the plugin unconfigured with a warning.
+func TestLoadPluginPiecesTolerant_ConfigUnreadable(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	dir := t.TempDir()
+	writePluginFixture(t, dir, "plug", map[string]string{"plugin.json": `{"name":"plug","version":"1.0.0","protocol":"./protocol.js"}`})
+	writePluginConfig(t, "plug", `{"adminToken":`)
+
+	if _, err := LoadPluginPieces(dir, &config.Config{}); err == nil {
+		t.Errorf("strict LoadPluginPieces = nil error, want the config FileError")
+	}
+	buf := captureSlog(t)
+	pieces, err := LoadPluginPiecesTolerant(dir, &config.Config{})
+	if err != nil {
+		t.Fatalf("LoadPluginPiecesTolerant: %v", err)
+	}
+	if len(pieces) != 1 {
+		t.Fatalf("pieces = %d (%v), want the plugin kept", len(pieces), pieceNames(pieces))
+	}
+	if pieces[0].Config != nil || pieces[0].Protocol == nil || pieces[0].Protocol.Config != nil {
+		t.Errorf("piece = Config %v, Protocol %+v; want nil config carried into the protocol module", pieces[0].Config, pieces[0].Protocol)
+	}
+	if !strings.Contains(buf.String(), "config unreadable") {
+		t.Errorf("log missing the config warning; got:\n%s", buf.String())
+	}
+}
+
+// A discovery failure is an error, never an empty list: the caller
+// would otherwise sweep every managed container as an orphan.
+func TestLoadPluginPiecesTolerant_DiscoverError(t *testing.T) {
+	blocker := filepath.Join(t.TempDir(), "notadir")
+	if err := os.WriteFile(blocker, []byte("x"), 0o644); err != nil {
+		t.Fatalf("write %s: %v", blocker, err)
+	}
+	pieces, err := LoadPluginPiecesTolerant(blocker, nil)
+	if err == nil {
+		t.Fatalf("LoadPluginPiecesTolerant(%q) = %v, want a discovery error", blocker, pieces)
+	}
+	if !strings.Contains(err.Error(), "plugins: discover: ") {
+		t.Errorf("error = %q, want it to contain %q", err.Error(), "plugins: discover: ")
+	}
+	if pieces != nil {
+		t.Errorf("pieces = %+v, want nil on discovery failure", pieces)
+	}
+}
+
+func TestLoadPluginPiecesTolerant_DefaultDirAndDisabled(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"on", "off"} {
+		writePluginFixture(t, dir, name, map[string]string{"plugin.json": `{"name":"` + name + `","version":"1.0.0"}`})
+	}
+	pluginsDirOverride = dir
+	defer func() { pluginsDirOverride = "" }()
+	pieces, err := LoadPluginPiecesTolerant("", &config.Config{Plugins: map[string]bool{"off": false}})
+	if err != nil {
+		t.Fatalf("LoadPluginPiecesTolerant(\"\"): %v", err)
+	}
+	if len(pieces) != 1 || pieces[0].Name != "on" {
+		t.Errorf("pieces = %v, want exactly [on]", pieceNames(pieces))
+	}
+	// nil cfg means "no gating".
+	pieces, err = LoadPluginPiecesTolerant("", nil)
+	if err != nil {
+		t.Fatalf("LoadPluginPiecesTolerant(\"\", nil): %v", err)
+	}
+	if len(pieces) != 2 {
+		t.Errorf("pieces = %v, want both plugins", pieceNames(pieces))
+	}
+	// A piece without a manifest yields an empty, non-nil server map.
+	if got := (&PluginPieces{Name: "x"}).ResolveMcpServers(); got == nil || len(got) != 0 {
+		t.Errorf("ResolveMcpServers without a manifest = %v, want an empty non-nil map", got)
+	}
+}

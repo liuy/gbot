@@ -8,7 +8,10 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/liuy/gbot/pkg/config"
@@ -95,51 +98,152 @@ func LoadAndInitialize(ctx context.Context, cwd string, cfg *config.Config) (*Lo
 }
 
 // ---------------------------------------------------------------------------
-// loadMcpServers — read .mcp.json, substitute vars, wrap as ScopedMcpServerConfig
+// loadMcpServers — read the manifest's MCP block, substitute vars, wrap as
+// ScopedMcpServerConfig
 //
 // Source: mcpPluginIntegration.ts:281-350 — resolveMcpServerConfig
 // ---------------------------------------------------------------------------
 
+// loadMcpServers is LoadAndInitialize's entry point.
 func loadMcpServers(plugin *ResolvedPlugin) map[string]mcp.ScopedMcpServerConfig {
-	result := make(map[string]mcp.ScopedMcpServerConfig)
+	return loadMcpServersFor(plugin.Name, plugin.RootPath, plugin.Manifest)
+}
 
-	if plugin.Manifest == nil || len(plugin.Manifest.McpServers) == 0 {
-		return result
+// loadMcpServersFor is the warn-and-skip parse both loading paths share; the
+// strict reload path calls parseMcpServers directly for its FileError form.
+func loadMcpServersFor(pluginName, pluginRoot string, m *PluginManifest) map[string]mcp.ScopedMcpServerConfig {
+	servers, _ := parseMcpServers(pluginName, pluginRoot, m, false)
+	return servers
+}
+
+// parseMcpServers reads mcpServers, expands plugin vars, resolves
+// ${secret:*}/${service.*} from disk and unmarshals each server. A server
+// with unresolved placeholders is omitted with a warning: "service not up
+// yet" is a timing state, not a configuration error (typos are caught by
+// manifest validation). Only a server that resolves but fails
+// UnmarshalServerConfig is an error, and only when strict.
+func parseMcpServers(pluginName, pluginRoot string, m *PluginManifest, strict bool) (map[string]mcp.ScopedMcpServerConfig, error) {
+	result := make(map[string]mcp.ScopedMcpServerConfig)
+	if m == nil {
+		return result, nil
 	}
 
-	pluginData := PluginDataDir(plugin.Name)
+	pluginData := PluginDataDir(pluginName)
+	manifestPath := filepath.Join(pluginRoot, "plugin.json")
 
-	for serverName, rawMsg := range plugin.Manifest.McpServers {
+	for serverName, rawMsg := range m.McpServers {
 		// Substitute ${GBOT_PLUGIN_ROOT} in the raw JSON before parsing —
 		// the values live in the manifest now, but the var-substitution
 		// contract from the old .mcp.json file form carries over unchanged.
 		raw, err := json.Marshal(rawMsg)
 		if err != nil {
-			slog.Warn("plugins: re-marshal server config", "plugin", plugin.Name, "server", serverName, "error", err)
+			if strict {
+				return nil, &FileError{Path: manifestPath, Err: fmt.Errorf("re-marshal server %q: %w", serverName, err)}
+			}
+			slog.Warn("plugins: re-marshal server config", "plugin", pluginName, "server", serverName, "error", err)
 			continue
 		}
-		expanded := substitutePluginVars(string(raw), plugin.RootPath, pluginData, CacheDir())
+		expanded := substitutePluginVars(string(raw), pluginRoot, pluginData, CacheDir())
+		resolved, unresolved := resolveManifestVars(expanded, pluginName)
+		if len(unresolved) > 0 {
+			slog.Warn("plugins: mcp server waits for service/secret", "plugin", pluginName, "server", serverName, "placeholders", unresolved)
+			continue
+		}
 
-		cfg, err := mcp.UnmarshalServerConfig(json.RawMessage(expanded))
+		srvCfg, err := mcp.UnmarshalServerConfig(json.RawMessage(resolved))
 		if err != nil {
-			slog.Warn("plugins: invalid server config", "plugin", plugin.Name, "server", serverName, "error", err)
+			if strict {
+				return nil, &FileError{Path: manifestPath, Err: fmt.Errorf("invalid server %q: %w", serverName, err)}
+			}
+			slog.Warn("plugins: invalid server config", "plugin", pluginName, "server", serverName, "error", err)
 			continue
 		}
+		dropEmptyHeaders(srvCfg)
 
 		// Inject GBOT_PLUGIN_ROOT into server env
-		injectPluginEnv(cfg, plugin.RootPath, pluginData)
+		injectPluginEnv(srvCfg, pluginRoot, pluginData)
 
 		// Scoped name: plugin:{pluginName}:{serverName}
-		scopedName := fmt.Sprintf("plugin:%s:%s", plugin.Name, serverName)
+		scopedName := fmt.Sprintf("plugin:%s:%s", pluginName, serverName)
 
 		result[scopedName] = mcp.ScopedMcpServerConfig{
-			Config:       cfg,
+			Config:       srvCfg,
 			Scope:        mcp.ScopeDynamic,
 			PluginSource: scopedName,
 		}
 	}
 
-	return result
+	return result, nil
+}
+
+// dropEmptyHeaders removes header keys whose value is "": a manifest that
+// declares an empty Authorization must send no header at all rather than an
+// empty bearer, which a gateway reads as a refused request, not an anonymous one.
+func dropEmptyHeaders(cfg mcp.McpServerConfig) {
+	var headers map[string]string
+	switch c := cfg.(type) {
+	case *mcp.HTTPConfig:
+		headers = c.Headers
+	case *mcp.SSEConfig:
+		headers = c.Headers
+	case *mcp.WSConfig:
+		headers = c.Headers
+	}
+	for k, v := range headers {
+		if v == "" {
+			delete(headers, k)
+		}
+	}
+}
+
+var manifestVarRe = regexp.MustCompile(`\$\{(secret:([A-Za-z0-9_-]+)|service\.([A-Za-z0-9_-]+)\.(hostPort|proxyPort|proxyOrigin))\}`)
+
+// resolveManifestVars fills ${secret:*} and ${service.*} reading disk only
+// (secret files, state.json); loading never generates anything. A ${service.*}
+// whose container is not up yet stays unresolved and the server is skipped.
+// Anything else that looks like ${VAR} is left for mcp.ExpandConfigEnv.
+func resolveManifestVars(raw, plugin string) (string, []string) {
+	var unresolved []string
+	out := manifestVarRe.ReplaceAllStringFunc(raw, func(ph string) string {
+		m := manifestVarRe.FindStringSubmatch(ph)
+		var value string
+		var ok bool
+		if m[2] != "" {
+			value, ok = readSecret(plugin, m[2])
+		} else {
+			value, ok = serviceVar(plugin, m[3], m[4])
+		}
+		if ok {
+			return value
+		}
+		if !slices.Contains(unresolved, ph) {
+			unresolved = append(unresolved, ph)
+		}
+		return ph
+	})
+	return out, unresolved
+}
+
+// serviceVar reads one field of the service's persisted state. A missing or
+// unreadable state.json yields the zero value, which no field accepts (ports
+// are positive), so the read error needs no separate branch.
+func serviceVar(plugin, id, field string) (string, bool) {
+	st, _ := readServiceState(plugin, id)
+	switch field {
+	case "hostPort":
+		if st.HostPort > 0 {
+			return strconv.Itoa(st.HostPort), true
+		}
+	case "proxyPort":
+		if st.ProxyPort > 0 {
+			return strconv.Itoa(st.ProxyPort), true
+		}
+	case "proxyOrigin":
+		if st.ProxyPort > 0 {
+			return "http://127.0.0.1:" + strconv.Itoa(st.ProxyPort), true
+		}
+	}
+	return "", false
 }
 
 // injectPluginEnv adds GBOT_PLUGIN_ROOT/DATA to the MCP server's environment.

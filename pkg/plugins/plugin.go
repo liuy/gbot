@@ -30,6 +30,42 @@ type PluginManifest struct {
 	Repls      string                     `json:"repls,omitempty"`      // relative dir of .js files preloaded into the REPL, e.g. "./repl/"
 	UI         string                     `json:"ui,omitempty"`         // relative path of the wui card entry module, e.g. "./ui.js"
 	Protocol   string                     `json:"protocol,omitempty"`   // relative path of the JS module the daemon host runs, e.g. "./protocol.js"
+
+	// Services declares containers gbot manages with docker compose.
+	// Empty means the plugin has nothing to manage.
+	Services map[string]*ServiceSpec `json:"services,omitempty"`
+}
+
+// ServiceSpec is one managed container declaration in plugin.json.
+type ServiceSpec struct {
+	Image    string            `json:"image"`
+	Volume   *ServiceVolume    `json:"volume,omitempty"`
+	Env      map[string]string `json:"env,omitempty"`
+	Ports    []ServicePort     `json:"ports,omitempty"`
+	Console  *ServiceConsole   `json:"console,omitempty"`
+	KeepData bool              `json:"keepData,omitempty"` // false: disable/uninstall deletes the data dir
+}
+
+// ServiceVolume is a bind mount; From must stay inside the plugin data dir
+// (validate enforces it: a manifest must not mount arbitrary host paths).
+type ServiceVolume struct {
+	From string `json:"from"`
+	To   string `json:"to"`
+}
+
+// ServicePort publishes one container port. Ports[0] is the managed endpoint
+// (health probe, MCP, console proxy all hit that loopback binding).
+type ServicePort struct {
+	Container int    `json:"container"`
+	HostIP    string `json:"hostIp"`
+	HostPort  int    `json:"hostPort,omitempty"` // 0 = let docker pick
+}
+
+// ServiceConsole asks gbot to run a login-free reverse proxy for the service.
+// Token names the secret whose file content the proxy injects as Bearer.
+type ServiceConsole struct {
+	Port  int    `json:"port"`
+	Token string `json:"token"`
 }
 
 // ReplScript is one plugin-supplied JS file evaluated into the REPL globals
@@ -201,6 +237,9 @@ func LoadManifest(pluginRoot string) (*PluginManifest, error) {
 	var manifest PluginManifest
 	if err := json.Unmarshal(data, &manifest); err != nil {
 		return nil, fmt.Errorf("parse manifest: %w", err)
+	}
+	if err := manifest.validate(pluginRoot); err != nil {
+		return nil, fmt.Errorf("validate manifest: %w", err)
 	}
 	return &manifest, nil
 }

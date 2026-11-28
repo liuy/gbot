@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 
@@ -47,17 +48,59 @@ func (e *FileError) Unwrap() error { return e.Err }
 
 // LoadPluginPieces discovers plugins (pluginsDir "" = default ~/.gbot/plugins)
 // and parses each strictly: unlike LoadAndInitialize, an unreadable or
-// JSON-invalid mcp.json / hooks.json is an ERROR naming the file — the manual
-// reload's two-phase contract requires failures, not warn-and-skip. Skills,
-// agents and repls keep their tolerant per-item skip semantics (same as
-// startup). cfg gates plugins exactly like LoadAndInitialize.
-//
-// The mcp/hooks parsing below deliberately DUPLICATES the read+substitute+
-// unmarshal path inside loadMcpServers/loadHooks: those internals are
-// warn-and-skip (slog.Warn + zero value), so they structurally cannot report
-// failure, and changing their signatures would silently alter
-// LoadAndInitialize's tolerant startup contract.
+// JSON-invalid mcp.json / hooks.json / config.json is an ERROR naming the
+// file — the manual reload's two-phase contract requires failures, not
+// warn-and-skip. Skills, agents and repls keep their tolerant per-item skip
+// semantics (same as startup). cfg gates plugins exactly like
+// LoadAndInitialize.
 func LoadPluginPieces(pluginsDir string, cfg *config.Config) ([]*PluginPieces, error) {
+	pluginList, err := discoverPieces(pluginsDir)
+	if err != nil {
+		return nil, err
+	}
+
+	var pieces []*PluginPieces
+	for _, plugin := range pluginList {
+		if cfg != nil && !cfg.IsPluginEnabled(plugin.Name) {
+			continue
+		}
+		p, err := loadPiecesOne(plugin, true)
+		if err != nil {
+			return nil, err
+		}
+		pieces = append(pieces, p)
+	}
+	return pieces, nil
+}
+
+// LoadPluginPiecesTolerant is the pieces source for the service Manager:
+// a plugin whose config.json or hooks.json is broken must still appear here,
+// or the Manager would mistake its containers for orphans (the boot path
+// runs such a plugin with nil config/hooks). A plugin that fails for another
+// reason is skipped with a warning. Discovery failures are returned: an empty
+// list read as "no plugins" would make every managed container look orphaned.
+func LoadPluginPiecesTolerant(pluginsDir string, cfg *config.Config) ([]*PluginPieces, error) {
+	pluginList, err := discoverPieces(pluginsDir)
+	if err != nil {
+		return nil, err
+	}
+
+	var pieces []*PluginPieces
+	for _, plugin := range pluginList {
+		if cfg != nil && !cfg.IsPluginEnabled(plugin.Name) {
+			continue
+		}
+		p, err := loadPiecesOne(plugin, false)
+		if err != nil {
+			slog.Warn("plugins: skip plugin", "name", plugin.Name, "error", err)
+			continue
+		}
+		pieces = append(pieces, p)
+	}
+	return pieces, nil
+}
+
+func discoverPieces(pluginsDir string) ([]*ResolvedPlugin, error) {
 	var pluginList []*ResolvedPlugin
 	var err error
 	if pluginsDir == "" {
@@ -68,30 +111,23 @@ func LoadPluginPieces(pluginsDir string, cfg *config.Config) ([]*PluginPieces, e
 	if err != nil {
 		return nil, fmt.Errorf("plugins: discover: %w", err)
 	}
-
-	var pieces []*PluginPieces
-	for _, plugin := range pluginList {
-		if cfg != nil && !cfg.IsPluginEnabled(plugin.Name) {
-			continue
-		}
-		p, err := loadPiecesOne(plugin)
-		if err != nil {
-			return nil, err
-		}
-		pieces = append(pieces, p)
-	}
-	return pieces, nil
+	return pluginList, nil
 }
 
-func loadPiecesOne(plugin *ResolvedPlugin) (*PluginPieces, error) {
+func loadPiecesOne(plugin *ResolvedPlugin, strict bool) (*PluginPieces, error) {
 	// Strict config.json: content that cannot produce a parse fails the load
 	// naming the file (same contract as the manifest — a bad config must be
 	// visible, not silently treated as "unconfigured"); a missing or blank
 	// file is the normal no-config state. Read once here and shared by the
 	// pieces and the protocol module — the reload path never re-reads.
+	// The tolerant path degrades to nil config with a warning (the boot
+	// path's rule): the plugin must stay in the list, unconfigured.
 	cfg, err := loadPluginConfig(plugin.Name)
 	if err != nil {
-		return nil, err
+		if strict {
+			return nil, err
+		}
+		slog.Warn("plugins: config unreadable, services continue unconfigured", "plugin", plugin.Name, "error", err)
 	}
 	p := &PluginPieces{
 		Name:        plugin.Name,
@@ -108,31 +144,16 @@ func loadPiecesOne(plugin *ResolvedPlugin) (*PluginPieces, error) {
 
 	// Strict inline mcpServers: the tolerant path (loadMcpServers) warns and
 	// skips; the reload contract requires a hard error naming the manifest.
-	if plugin.Manifest != nil && len(plugin.Manifest.McpServers) > 0 {
-		pluginData := PluginDataDir(plugin.Name)
-		for serverName, rawMsg := range plugin.Manifest.McpServers {
-			// RawMessage.MarshalJSON copies its bytes verbatim, so this
-			// re-marshal has no failure path (the manifest values come from
-			// json.Unmarshal and are valid JSON by construction).
-			raw, _ := json.Marshal(rawMsg)
-			expanded := substitutePluginVars(string(raw), plugin.RootPath, pluginData, CacheDir())
-			srvCfg, err := mcp.UnmarshalServerConfig(json.RawMessage(expanded))
-			if err != nil {
-				return nil, &FileError{Path: filepath.Join(plugin.RootPath, "plugin.json"), Err: fmt.Errorf("invalid server %q: %w", serverName, err)}
-			}
-			injectPluginEnv(srvCfg, plugin.RootPath, pluginData)
-			scopedName := fmt.Sprintf("plugin:%s:%s", plugin.Name, serverName)
-			p.McpServers[scopedName] = mcp.ScopedMcpServerConfig{
-				Config:       srvCfg,
-				Scope:        mcp.ScopeDynamic,
-				PluginSource: scopedName,
-			}
-		}
+	servers, err := parseMcpServers(plugin.Name, plugin.RootPath, plugin.Manifest, strict)
+	if err != nil {
+		return nil, err
 	}
+	p.McpServers = servers
 
 	// Strict hooks.json: unreadable-but-present or unparseable content is an
 	// error (the tolerant path warns and returns nil). A missing file is the
-	// normal no-hooks state, not an error.
+	// normal no-hooks state, not an error. The tolerant path warns and keeps
+	// the plugin without hooks, mirroring loadHooks at boot.
 	hooksPath := filepath.Join(plugin.RootPath, "hooks", "hooks.json")
 	if data, err := os.ReadFile(hooksPath); err == nil {
 		var wrapper pluginHookFile
@@ -140,16 +161,30 @@ func loadPiecesOne(plugin *ResolvedPlugin) (*PluginPieces, error) {
 			p.Hooks = attachPluginContext(wrapper.Hooks, plugin.RootPath)
 		} else {
 			var bare hooks.HooksConfig
-			if bareErr := json.Unmarshal(data, &bare); bareErr != nil {
+			if bareErr := json.Unmarshal(data, &bare); bareErr == nil {
+				p.Hooks = attachPluginContext(bare, plugin.RootPath)
+			} else if strict {
 				return nil, &FileError{Path: hooksPath, Err: fmt.Errorf("invalid hooks.json: %w", bareErr)}
+			} else {
+				slog.Warn("plugins: hooks unreadable, services continue without hooks", "plugin", plugin.Name, "path", hooksPath, "error", bareErr)
 			}
-			p.Hooks = attachPluginContext(bare, plugin.RootPath)
 		}
 	} else if !os.IsNotExist(err) {
-		return nil, &FileError{Path: hooksPath, Err: fmt.Errorf("read hooks.json: %w", err)}
+		if strict {
+			return nil, &FileError{Path: hooksPath, Err: fmt.Errorf("read hooks.json: %w", err)}
+		}
+		slog.Warn("plugins: hooks unreadable, services continue without hooks", "plugin", plugin.Name, "path", hooksPath, "error", err)
 	}
 
 	return p, nil
+}
+
+// ResolveMcpServers re-reads the plugin's MCP block against the secrets and
+// state.json on disk right now. The Manager calls it when a service reaches
+// ready: the load-time parse omitted servers whose placeholders could not
+// resolve yet.
+func (p *PluginPieces) ResolveMcpServers() map[string]mcp.ScopedMcpServerConfig {
+	return loadMcpServersFor(p.Name, p.RootPath, p.Manifest)
 }
 
 // maxPluginConfigBytes bounds config.json. The protocol host has no file
