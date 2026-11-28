@@ -8,7 +8,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/liuy/gbot/pkg/config"
 	ctxbuild "github.com/liuy/gbot/pkg/context"
@@ -16,6 +18,7 @@ import (
 	"github.com/liuy/gbot/pkg/hooks"
 	"github.com/liuy/gbot/pkg/llm"
 	"github.com/liuy/gbot/pkg/mcp"
+	"github.com/liuy/gbot/pkg/plugins"
 	"github.com/liuy/gbot/pkg/skills"
 	"github.com/liuy/gbot/pkg/tool/agent"
 	skilltool "github.com/liuy/gbot/pkg/tool/skill"
@@ -1213,5 +1216,204 @@ func TestPinReload_McpRowLifecycle(t *testing.T) {
 	}
 	if !strings.Contains(note3, "1 changed") {
 		t.Fatalf("change note = %q, want '1 changed'", note3)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Managed plugin services (Deps.Services) and the Phase 2 swap race
+// ---------------------------------------------------------------------------
+
+// recordingRunner accepts every docker command with empty output and records
+// it; enough for the Manager to run its first pass (which ends crashed on the
+// empty `compose ps`, a terminal state the tests wait for).
+type recordingRunner struct {
+	mu    sync.Mutex
+	calls []string
+}
+
+func (r *recordingRunner) Run(_ context.Context, name string, args ...string) (string, string, error) {
+	r.mu.Lock()
+	r.calls = append(r.calls, name+" "+strings.Join(args, " "))
+	r.mu.Unlock()
+	return "", "", nil
+}
+
+func (r *recordingRunner) has(sub string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, c := range r.calls {
+		if strings.Contains(c, sub) {
+			return true
+		}
+	}
+	return false
+}
+
+const servicesPluginJSON = `{"name":"svcplug","version":"1.0.0","services":{"oc":{"image":"img:1","ports":[{"container":3000,"hostIp":"127.0.0.1"}]}}}`
+
+func findServicesRows(rep *Report, plugin string) []*FileEntry {
+	suffix := filepath.Join("plugins", plugin, "plugin.json") + " · services"
+	var rows []*FileEntry
+	for i := range rep.Files {
+		if strings.HasSuffix(rep.Files[i].Path, suffix) {
+			rows = append(rows, &rep.Files[i])
+		}
+	}
+	return rows
+}
+
+func requireServicesRows(t *testing.T, rep *Report, plugin string, n int) {
+	t.Helper()
+	rows := findServicesRows(rep, plugin)
+	if len(rows) != n {
+		t.Fatalf("services rows for %s = %d, want %d: %+v", plugin, len(rows), n, rep.Files)
+	}
+	for _, row := range rows {
+		if row.Status != StatusReloaded || row.Note != "reconcile running in background" {
+			t.Errorf("services row = %+v, want reloaded / reconcile running in background", *row)
+		}
+	}
+}
+
+// Every reload asks the Manager to reconcile in the background: each plugin
+// that declares services gets exactly one row saying so (also one removed
+// since the baseline, because that reconcile is what stops its containers),
+// a plugin without services gets none, and the Manager's first command is
+// the orphan scan.
+func TestReload_ServicesRowAndBackgroundReconcile(t *testing.T) {
+	env := newReloadTestEnv(t, pinSettings)
+	keep := strings.Replace(servicesPluginJSON, `"name":"svcplug"`, `"name":"keepplug"`, 1)
+	env.writePlugin(t, "svcplug", map[string]string{"plugin.json": servicesPluginJSON})
+	env.writePlugin(t, "keepplug", map[string]string{"plugin.json": keep})
+	env.writePlugin(t, "plain", map[string]string{"plugin.json": `{"name":"plain","version":"1.0.0"}`})
+	runner := &recordingRunner{}
+	mgr := plugins.NewServiceManager(runner, plugins.ManagerOpts{})
+	t.Cleanup(mgr.Close)
+	o := NewOrchestrator(Deps{WorkingDir: env.work, ProjectDir: env.work, PluginsDir: env.plugins,
+		EngineMgr: env.engineMgr, Hooks: env.hookSys, SkillReg: env.skillReg, Env: env.holder, Services: mgr})
+
+	rep := o.Reload(context.Background())
+	if !rep.Applied {
+		t.Fatalf("reload failed: %+v", rep)
+	}
+	requireServicesRows(t, rep, "svcplug", 1)
+	requireServicesRows(t, rep, "keepplug", 1)
+	requireServicesRows(t, rep, "plain", 0)
+	deadline := time.Now().Add(3 * time.Second) // REAL-TIME: the drain has no completion signal
+	for {                                       // REAL-TIME: polling deadline
+		if st, ok := mgr.State("svcplug", "oc"); ok && st.State == "crashed" {
+			break
+		}
+		if time.Now().After(deadline) { // REAL-TIME
+			t.Fatal("Manager never ran the plugin's first pass")
+		}
+		time.Sleep(5 * time.Millisecond) // REAL-TIME
+	}
+	if !runner.has("ps -a --filter label=gbot.plugin") {
+		t.Error("Manager was not asked to reconcile (no orphan scan)")
+	}
+
+	// Both a services plugin and a plain one disappear: the first keeps its
+	// row (that reconcile stops its containers), the second never had one.
+	for _, name := range []string{"svcplug", "plain"} {
+		if err := os.RemoveAll(filepath.Join(env.plugins, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rep = o.Reload(context.Background())
+	if !rep.Applied {
+		t.Fatalf("second reload failed: %+v", rep)
+	}
+	requireServicesRows(t, rep, "keepplug", 1)
+	requireServicesRows(t, rep, "svcplug", 1)
+	requireServicesRows(t, rep, "plain", 0)
+}
+
+// Without a Manager in Deps nothing reconciles in the background, so neither
+// a present nor a removed services plugin gets a row: the report must not
+// promise a job that does not exist.
+func TestReload_NoServicesRowsWithoutManager(t *testing.T) {
+	env := newReloadTestEnv(t, pinSettings)
+	env.writePlugin(t, "svcplug", map[string]string{"plugin.json": servicesPluginJSON})
+	o := env.orchestrator()
+
+	rep := o.Reload(context.Background())
+	if !rep.Applied {
+		t.Fatalf("reload failed: %+v", rep)
+	}
+	requireServicesRows(t, rep, "svcplug", 0)
+
+	if err := os.RemoveAll(filepath.Join(env.plugins, "svcplug")); err != nil {
+		t.Fatal(err)
+	}
+	rep = o.Reload(context.Background())
+	if !rep.Applied {
+		t.Fatalf("second reload failed: %+v", rep)
+	}
+	requireServicesRows(t, rep, "svcplug", 0)
+}
+
+// A piece without a manifest (the row builder's contract for a plugin the
+// tolerant loader listed although its manifest failed) gets no services row,
+// present or removed alike, instead of a nil dereference.
+func TestReload_ServicesRowsTolerateNilManifest(t *testing.T) {
+	env := newReloadTestEnv(t, pinSettings)
+	mgr := plugins.NewServiceManager(&recordingRunner{}, plugins.ManagerOpts{})
+	t.Cleanup(mgr.Close)
+	o := NewOrchestrator(Deps{WorkingDir: env.work, ProjectDir: env.work, PluginsDir: env.plugins,
+		EngineMgr: env.engineMgr, Hooks: env.hookSys, SkillReg: env.skillReg, Env: env.holder, Services: mgr})
+	piece := func(name string, m *plugins.PluginManifest) *plugins.PluginPieces {
+		return &plugins.PluginPieces{Name: name, RootPath: filepath.Join(env.plugins, name), Manifest: m}
+	}
+	declares := &plugins.PluginManifest{Services: map[string]*plugins.ServiceSpec{"oc": {}}}
+	o.baseline.plugins = []*plugins.PluginPieces{piece("gone", nil), piece("oldsvc", declares)}
+	pieces := []*plugins.PluginPieces{piece("broken", nil), piece("svcplug", declares)}
+
+	rep := &Report{}
+	o.appendDiffRows(rep, nil, nil, pieces, &Env{}, nil)
+	requireServicesRows(t, rep, "broken", 0)
+	requireServicesRows(t, rep, "svcplug", 1)
+	requireServicesRows(t, rep, "gone", 0)
+	requireServicesRows(t, rep, "oldsvc", 1)
+}
+
+// A late plugin registration landing between the Phase 2 snapshot and the
+// swap keeps its registry: Phase 2 adopts it and replays the servers onto it.
+func TestPinReload_LateRegistryAdoptedOnSwap(t *testing.T) {
+	env := newReloadTestEnv(t, pinSettings)
+	env.writePlugin(t, "late", map[string]string{"plugin.json": `{"name":"late","version":"1.0.0","mcpServers":{"s":{"command":"/bin/true"}}}`})
+	o := env.orchestrator()
+	lateReg := mcp.NewRegistry(mcp.NewClientManager(mcp.TransportFactory{}, true, env.work), mcp.ChangeCallbacks{})
+	o.beforeSwap = func() {
+		cur := env.holder.Load()
+		next := *cur
+		next.McpReg = lateReg
+		env.holder.Store(&next)
+	}
+	rep := o.Reload(context.Background())
+	if !rep.Applied {
+		t.Fatalf("reload failed: %+v", rep)
+	}
+	if env.holder.Load().McpReg != lateReg {
+		t.Error("swap replaced the registry a late registration installed")
+	}
+	if _, ok := lateReg.GetConfigs()["plugin:late:s"]; !ok {
+		t.Errorf("adopted registry lacks the plugin server: %v", lateReg.GetConfigs())
+	}
+}
+
+// Same race with nothing to build: Phase 2 must not reset the holder to nil.
+func TestPinReload_LateRegistrySurvivesEmptySwap(t *testing.T) {
+	env := newReloadTestEnv(t, pinSettings)
+	env.writePlugin(t, "plain", map[string]string{"plugin.json": `{"name":"plain","version":"1.0.0"}`})
+	o := env.orchestrator()
+	lateReg := mcp.NewRegistry(mcp.NewClientManager(mcp.TransportFactory{}, true, env.work), mcp.ChangeCallbacks{})
+	o.beforeSwap = func() { env.holder.Store(&Env{Cfg: env.cfg, McpReg: lateReg}) }
+	rep := o.Reload(context.Background())
+	if !rep.Applied {
+		t.Fatalf("reload failed: %+v", rep)
+	}
+	if env.holder.Load().McpReg != lateReg {
+		t.Error("swap dropped the registry a late registration installed")
 	}
 }

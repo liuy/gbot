@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -11,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/liuy/gbot/pkg/config"
 	"github.com/liuy/gbot/pkg/engine"
 	"github.com/liuy/gbot/pkg/lsp"
 	mcp "github.com/liuy/gbot/pkg/mcp"
@@ -227,5 +229,33 @@ func TestCleanup_ClosesREPLSessions(t *testing.T) {
 	}
 	if got := fmt.Sprintf("%v", res.Data); !strings.Contains(got, "reset (new)") {
 		t.Errorf("session state survived Cleanup: %s", got)
+	}
+}
+
+// Cleanup closes the service Manager first: its console listener is released
+// and the drain refuses further work, while the containers keep running.
+func TestCleanup_ClosesServices(t *testing.T) {
+	e := newServicesEnv(t, &reload.Env{Cfg: &config.Config{}})
+	e.reconcile(t)
+	e.serviceFrames(t, 3)
+	st, ok := e.mgr.State("apps", "oc")
+	if !ok || st.State != "ready" || st.ProxyPort == 0 {
+		t.Fatalf("State = %+v, %v; want ready with a proxy port", st, ok)
+	}
+	probe, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", st.ProxyPort), time.Second)
+	if err != nil {
+		t.Fatalf("console proxy must be listening before Cleanup: %v", err)
+	}
+	_ = probe.Close()
+
+	(&Instance{Services: e.mgr}).Cleanup()
+
+	if ln, err := net.Listen("tcp", fmt.Sprintf(":%d", st.ProxyPort)); err != nil {
+		t.Fatalf("proxy port %d must be free after Cleanup: %v", st.ProxyPort, err)
+	} else {
+		_ = ln.Close()
+	}
+	if err := e.mgr.Reconcile(context.Background(), e.pieces(t)); !errors.Is(err, plugins.ErrReconcileInFlight) {
+		t.Errorf("Reconcile after Cleanup = %v, want ErrReconcileInFlight", err)
 	}
 }

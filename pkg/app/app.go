@@ -66,4 +66,8 @@ type Instance struct {
 	// without live channels).
 	TransportHub    *transport.Hub
 	ProtocolRunners []*plugins.ProtocolRunner
+	// Services manages the plugins' declared containers (compose); nil never
+	// happens in production, tests build Instances without it. Cleanup only
+	// closes its listeners and drain; the containers keep running.
+	Services *plugins.Manager
 }

@@ -87,6 +87,12 @@ func (h *EnvHolder) Load() *Env { return h.v.Load() }
 // Store replaces the current Env.
 func (h *EnvHolder) Store(e *Env) { h.v.Store(e) }
 
+// CompareAndSwap installs new only if the current Env is still old. Phase 2
+// reads oldEnv and stores newEnv with no lock in between, so a late plugin
+// registration can land in the holder inside that window; an unconditional
+// Store would silently drop it.
+func (h *EnvHolder) CompareAndSwap(old, new *Env) bool { return h.v.CompareAndSwap(old, new) }
+
 // Deps are the process-lifetime singletons Start built. The orchestrator
 // reconciles them in place; it never reconstructs them.
 type Deps struct {
@@ -97,6 +103,9 @@ type Deps struct {
 	Hooks      *hooks.Hooks
 	SkillReg   *skills.Registry
 	Env        *EnvHolder
+	// Services reconciles the plugins' declared containers after every apply
+	// (disabled/removed plugins are stopped there); nil skips it.
+	Services *plugins.Manager
 	// LSPReg/ShortStore are the process-lifetime singletons Start built.
 	// The reload needs them only for the ToolPrompts harvest below: the
 	// tool set a fresh engine would get (recall iff ShortStore != nil, LSP
@@ -113,6 +122,9 @@ type Orchestrator struct {
 	// afterValidate runs between the validate and apply phases (test seam
 	// for the mid-flight settings-change guard).
 	afterValidate func()
+	// beforeSwap runs right before the env swap (test seam for a late MCP
+	// registration landing inside Phase 2).
+	beforeSwap func()
 	// loadSkillsFn defaults to deps.SkillReg.Load and is the skills phase-2
 	// entry. skills.Registry.Load is structurally fail-open (loadSkillsFromDir
 	// returns nil on every ReadDir/parse error; Load has zero non-nil
@@ -350,7 +362,30 @@ func (o *Orchestrator) Reload(ctx context.Context) *Report {
 		newEnv.SkillCmds = skillCmds
 		newEnv.SkillListing = skilltool.BuildSkillListing(skillCmds, newEnv.PrimaryProviderCfg.ResolveContext(newEnv.Model))
 	}
-	d.Env.Store(newEnv)
+	if o.beforeSwap != nil {
+		o.beforeSwap() // test seam; nil in production
+	}
+	// built is the registry Phase 2 may have created above: the only one
+	// this path owns, and the only one it may Close.
+	built := newEnv.McpReg
+	for {
+		cur := d.Env.Load()
+		if cur.McpReg != nil && cur.McpReg != newEnv.McpReg {
+			// A late plugin registration installed a registry while Phase 2
+			// ran; the holder's is the one new engines already see, so adopt
+			// it instead of orphaning it (nothing else would ever Close it).
+			if built != nil && built != cur.McpReg {
+				_ = built.Close() // never reconciled, safe to drop
+			}
+			newEnv.McpReg, envMcpReg = cur.McpReg, cur.McpReg
+		}
+		if d.Env.CompareAndSwap(cur, newEnv) {
+			break
+		}
+	}
+	if d.Services != nil {
+		d.Services.ReconcileAllAsync(pieces)
+	}
 
 	// ------------------------------------------------------------------
 	// Phase 3 — MCP reconcile (in place on the shared registry).
@@ -551,6 +586,23 @@ func (o *Orchestrator) appendDiffRows(rep *Report, userRaw, projRaw []byte, piec
 			row := FileEntry{Path: displayPluginPath(p.RootPath, "repl") + string(os.PathSeparator)}
 			row.Status = fingerprintStatus(replsFingerprint, old, p)
 			addRow(row)
+		}
+		// Rows only with a Manager wired: nothing would reconcile without
+		// one, so the row would promise a background job that does not exist.
+		if o.deps.Services != nil && p.Manifest != nil && len(p.Manifest.Services) > 0 {
+			row := FileEntry{Path: displayPluginPath(p.RootPath, "plugin.json") + " · services", Status: StatusReloaded, Note: "reconcile running in background"}
+			addRow(row)
+		}
+	}
+	// A plugin that declared services and is gone now still gets its row: the
+	// background reconcile is what stops its containers.
+	current := map[string]bool{}
+	for _, p := range pieces {
+		current[p.Name] = true
+	}
+	for _, old := range b.plugins {
+		if o.deps.Services != nil && !current[old.Name] && old.Manifest != nil && len(old.Manifest.Services) > 0 {
+			addRow(FileEntry{Path: displayPluginPath(old.RootPath, "plugin.json") + " · services", Status: StatusReloaded, Note: "reconcile running in background"})
 		}
 	}
 

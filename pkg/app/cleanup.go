@@ -39,7 +39,14 @@ func mcpCloseFromHolder(h *reload.EnvHolder) func() {
 // PID file. Safe to call on a partially-initialized Instance (nil fields
 // are skipped).
 func (inst *Instance) Cleanup() {
-	// Protocol modules first: they hold hub registrations and dialed
+	// Services first: Close cancels the drain and closes the console
+	// listeners while the module loops still run. Once a runner's loop is
+	// terminated, RunOnLoop drops the job silently, so a state frame racing
+	// the teardown below would be lost without a log line.
+	if inst.Services != nil {
+		inst.Services.Close()
+	}
+	// Protocol modules next: they hold hub registrations and dialed
 	// connections whose teardown the hub then observes. Both are nil when
 	// no plugin declared a protocol.
 	for _, r := range inst.ProtocolRunners {

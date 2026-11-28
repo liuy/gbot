@@ -584,6 +584,11 @@ func Start(opts Options) (*Instance, error) {
 		return newEng, handler, nil
 	}
 
+	// Managed plugin services: wired here because it needs the holder (the
+	// late MCP registration swaps into it) and must precede the orchestrator,
+	// whose reload re-reconciles after every apply.
+	svcMgr := wireServices(serviceRunner(), holder, protocolRunners, workingDir)
+
 	// Orchestrator after the skills/hooks/agent wiring and the manager: its
 	// baseline snapshot reads the just-wired state. LSPReg/ShortStore match
 	// the boot-time deps so the ToolPrompts harvest reproduces the startup
@@ -596,9 +601,13 @@ func Start(opts Options) (*Instance, error) {
 		Hooks:      hookSystem,
 		SkillReg:   skillReg,
 		Env:        holder,
+		Services:   svcMgr,
 		LSPReg:     lspReg,
 		ShortStore: store,
 	})
+	// The orphan scan and first reconcile can wait on docker for minutes;
+	// the daemon must be interactive before that.
+	go reconcileAllFromDisk(svcMgr, holder)
 	var sessionID string
 	if store != nil {
 		sessionID = restoreEngines(restoreEnginesDeps{
@@ -881,6 +890,7 @@ func Start(opts Options) (*Instance, error) {
 		EnvHolder:          holder,
 		TransportHub:       transportHub,
 		ProtocolRunners:    protocolRunners,
+		Services:           svcMgr,
 	}, nil
 }
 
