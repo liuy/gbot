@@ -106,14 +106,16 @@ export const avatarU = tv({ base: 'bg-gradient-to-br from-t2 to-t3' })
 export const disconnectBannerClass = tv({
   // top must mirror the header's height: h-11 content PLUS the edge-to-edge
   // status-bar inset (the header pads itself with the same env()).
-  base: 'absolute top-[calc(2.75rem+env(safe-area-inset-top,0px))] inset-x-0 z-50 card-bg border-b border-hairline px-4 py-1.5 flex items-center justify-center transition-all duration-300 overflow-hidden max-h-0 opacity-0',
+  // pointer-events-none keeps the hidden 13px padding+border strip under
+  // max-h-0 out of hit-testing; the state machine toggles it with the slide.
+  base: 'absolute top-[calc(2.75rem+env(safe-area-inset-top,0px))] inset-x-0 z-50 card-bg border-b border-hairline px-4 py-1.5 flex items-center justify-center transition-all duration-300 overflow-hidden max-h-0 opacity-0 pointer-events-none',
 })
 export const disconnectText = tv({ base: 'text-[12px] text-red' })
 // Same slide language as the disconnect banner, but amber and two stacked
 // lines: the localized title plus the server-supplied reason (data, never
 // translated). Sits directly below the header exactly like its sibling.
 export const degradedBannerClass = tv({
-  base: 'absolute top-[calc(2.75rem+env(safe-area-inset-top,0px))] inset-x-0 z-50 card-bg border-b border-hairline px-4 py-1.5 flex flex-col items-center justify-center transition-all duration-300 overflow-hidden max-h-0 opacity-0',
+  base: 'absolute top-[calc(2.75rem+env(safe-area-inset-top,0px))] inset-x-0 z-50 card-bg border-b border-hairline px-4 py-1.5 flex flex-col items-center justify-center transition-all duration-300 overflow-hidden max-h-0 opacity-0 pointer-events-none',
 })
 export const degradedBannerText = tv({ base: 'text-[12px] text-amber' })
 export const degradedReasonText = tv({ base: 'text-[11px] text-t3' })

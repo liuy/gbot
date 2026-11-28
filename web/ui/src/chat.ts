@@ -753,11 +753,11 @@ export function createChat(initial: { connected: boolean }): ChatHandles {
       dgReason.textContent = reason
       degradedBanner.style.maxHeight = '56px'
       degradedBanner.style.opacity = '1'
-      degradedBanner.style.cursor = 'pointer'
+      degradedBanner.classList.remove('pointer-events-none')
     } else {
       degradedBanner.style.maxHeight = '0px'
       degradedBanner.style.opacity = '0'
-      degradedBanner.style.cursor = 'default'
+      degradedBanner.classList.add('pointer-events-none')
     }
   }
 
@@ -1026,6 +1026,7 @@ export function createChat(initial: { connected: boolean }): ChatHandles {
       disconnectBanner.style.maxHeight = '0px'
       disconnectBanner.style.opacity = '0'
       disconnectBanner.style.cursor = 'default'
+      disconnectBanner.classList.add('pointer-events-none')
       if (capsuleUpgrading) {
         capsuleUpgrading = false
         clearRollbackTimer()
@@ -1046,6 +1047,7 @@ export function createChat(initial: { connected: boolean }): ChatHandles {
       startDots()
       disconnectBanner.style.maxHeight = '40px'
       disconnectBanner.style.opacity = '1'
+      disconnectBanner.classList.remove('pointer-events-none')
     } else if (cs === 'upgrading') {
       takeoverBar.start()
       // Same reasoning as 'reconnecting': the socket under any in-flight
@@ -1089,16 +1091,15 @@ export function createChat(initial: { connected: boolean }): ChatHandles {
       disconnectBanner.style.cursor = 'pointer'
       disconnectBanner.style.maxHeight = '40px'
       disconnectBanner.style.opacity = '1'
+      disconnectBanner.classList.remove('pointer-events-none')
     }
   })
 
   disconnectBanner.addEventListener('click', () => {
+    // pointer-events-none already stops real hits on the hidden strip;
+    // dispatched clicks bypass hit-testing, so the guard keeps them inert too.
+    if (disconnectBanner.style.opacity !== '1') return
     conn.reconnect?.()
-  })
-  // Symmetric with the disconnect banner's tap-to-retry: the only repair
-  // channel for a degraded server is the settings page.
-  degradedBanner.addEventListener('click', () => {
-    settingsPage.open()
   })
 
   // No global click delegation: copy buttons are wired per-wrapper via

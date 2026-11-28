@@ -3695,9 +3695,26 @@ describe('chat integration', () => {
       '.absolute.top-\\[calc\\(2\\.75rem\\+env\\(safe-area-inset-top\\,0px\\)\\)\\]',
     ) as HTMLElement
     expect(banner.style.opacity).toBe('1')
+    expect(banner.classList.contains('pointer-events-none')).toBe(false)
 
     stateCb!('connected')
     expect(banner.style.opacity).toBe('0')
+    expect(banner.classList.contains('pointer-events-none')).toBe(true)
+  })
+
+  it('hidden disconnect banner click does not trigger a reconnect', () => {
+    mount()
+    const calls: string[] = []
+    reconnectImpl = (): void => { calls.push('reconnect') }
+    const banner = (document.querySelector('.text-\\[12px\\].text-red') as HTMLElement)
+      .parentElement as HTMLElement
+    // Both hidden flavors must stay inert: mount-time (opacity '') and
+    // post-hide (opacity '0').
+    banner.click()
+    stateCb!('reconnecting')
+    stateCb!('connected')
+    banner.click()
+    expect(calls).toEqual([])
   })
   it('degraded banner shows on a degraded config frame and hides when healthy', () => {
     mount()
@@ -3711,6 +3728,7 @@ describe('chat integration', () => {
     const banner = document.querySelector('[data-degraded-banner]') as HTMLElement
     expect(banner).toBeTruthy()
     expect(banner.style.opacity).toBe('1')
+    expect(banner.classList.contains('pointer-events-none')).toBe(false)
     expect(banner.textContent).toContain('open Settings to fix')
     expect(banner.textContent).toContain('no providers could be created')
     // A healthy config frame clears the banner.
@@ -3721,8 +3739,20 @@ describe('chat integration', () => {
       thinking: 'auto',
     })
     expect(banner.style.opacity).toBe('0')
+    expect(banner.classList.contains('pointer-events-none')).toBe(true)
   })
-  it('degraded banner click opens the settings page', () => {
+  it('hidden degraded banner click does not open the settings page', () => {
+    mount()
+    const banner = document.querySelector('[data-degraded-banner]') as HTMLElement
+    // The hidden recipe must be click-through: its 13px padding+border strip
+    // under max-h-0 sits over the chat surface and the picker panel top.
+    expect(banner.classList.contains('pointer-events-none')).toBe(true)
+    banner.click()
+    const settingsRoot = document.querySelector('.fixed.inset-0.z-\\[60\\]') as HTMLElement
+    expect(settingsRoot.style.display).toBe('none')
+  })
+
+  it('visible degraded banner is a passive indicator, not a control', () => {
     mount()
     dispatch({
       type: 'config',
@@ -3732,10 +3762,11 @@ describe('chat integration', () => {
       degraded: 'settings.json parse failed',
     })
     const banner = document.querySelector('[data-degraded-banner]') as HTMLElement
+    expect(banner.classList.contains('pointer-events-none')).toBe(false)
+    expect(banner.style.cursor).toBe('')
     banner.click()
-    const page = Array.from(document.querySelectorAll('.fixed.inset-0'))
-      .find((el) => (el.textContent ?? '').includes('PROVIDERS')) as HTMLElement
-    expect(page.style.display).not.toBe('none')
+    const settingsRoot = document.querySelector('.fixed.inset-0.z-\\[60\\]') as HTMLElement
+    expect(settingsRoot.style.display).toBe('none')
   })
 
   it('permission ask renders three buttons and sends decision on click', () => {

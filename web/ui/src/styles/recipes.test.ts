@@ -168,7 +168,7 @@ describe('chat.ts className snapshot guards (via createChat + dispatch)', () => 
     const TOP = 'top-[calc(2.75rem+env(safe-area-inset-top,0px))]'
     const banner = Array.from(document.querySelectorAll('div'))
       .find((d) => d.className.includes(TOP) && d.className.includes('card-bg')) as HTMLElement
-    expect(banner.className).toBe(`absolute ${TOP} inset-x-0 z-50 card-bg border-b border-hairline px-4 py-1.5 flex items-center justify-center transition-all duration-300 overflow-hidden max-h-0 opacity-0`)
+    expect(banner.className).toBe(`absolute ${TOP} inset-x-0 z-50 card-bg border-b border-hairline px-4 py-1.5 flex items-center justify-center transition-all duration-300 overflow-hidden max-h-0 opacity-0 pointer-events-none`)
     const dcText = banner.querySelector(':scope > span') as HTMLElement
     expect(dcText.className).toBe('text-[12px] text-red')
   })
