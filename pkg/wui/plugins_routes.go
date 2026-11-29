@@ -33,6 +33,7 @@ var discoverPluginsFn = plugins.DiscoverPlugins
 //
 //	GET /api/plugins          → [{name, ui, running}]
 //	GET /plugins/{name}/ui    → the plugin's declared UI entry module (same-origin)
+//	GET /plugins/icon?src=…   → an http(s) icon mirrored same-origin through the disk cache
 //
 // Both re-scan the plugin dir per request so a manual plugin reload needs no
 // daemon restart. Only plugins declaring service processes are listed; the
@@ -40,6 +41,7 @@ var discoverPluginsFn = plugins.DiscoverPlugins
 func RegisterPluginRoutes(mux *http.ServeMux, hub *transport.Hub) {
 	mux.HandleFunc("GET /api/plugins", servePluginList(hub))
 	mux.HandleFunc("GET /plugins/{name}/ui", servePluginUI)
+	mux.HandleFunc("GET /plugins/icon", serveIcon)
 }
 
 func servePluginList(hub *transport.Hub) http.HandlerFunc {
