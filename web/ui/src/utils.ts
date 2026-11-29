@@ -11,6 +11,7 @@ export interface ToolClassification {
   isLsp: boolean
   isWeb: boolean
   isTask: boolean
+  isRepl: boolean
 }
 
 // Pure name→flags lookup. isList is never set here — list-ness only comes
@@ -20,18 +21,20 @@ export interface ToolClassification {
 export function classifyTool(name: string): ToolClassification {
   switch (name) {
     case 'Read':
-      return { isRead: true, isSearch: false, isList: false, isLsp: false, isWeb: false, isTask: false }
+      return { isRead: true, isSearch: false, isList: false, isLsp: false, isWeb: false, isTask: false, isRepl: false }
     case 'Grep':
     case 'Glob':
-      return { isSearch: true, isRead: false, isList: false, isLsp: false, isWeb: false, isTask: false }
+      return { isSearch: true, isRead: false, isList: false, isLsp: false, isWeb: false, isTask: false, isRepl: false }
     case 'Lsp':
-      return { isLsp: true, isSearch: false, isRead: false, isList: false, isWeb: false, isTask: false }
+      return { isLsp: true, isSearch: false, isRead: false, isList: false, isWeb: false, isTask: false, isRepl: false }
     case 'Web':
-      return { isWeb: true, isSearch: false, isRead: false, isList: false, isLsp: false, isTask: false }
+      return { isWeb: true, isSearch: false, isRead: false, isList: false, isLsp: false, isTask: false, isRepl: false }
     case 'Task':
-      return { isTask: true, isSearch: false, isRead: false, isList: false, isLsp: false, isWeb: false }
+      return { isTask: true, isSearch: false, isRead: false, isList: false, isLsp: false, isWeb: false, isRepl: false }
+    case 'Repl':
+      return { isRepl: true, isSearch: false, isRead: false, isList: false, isLsp: false, isWeb: false, isTask: false }
     default:
-      return { isSearch: false, isRead: false, isList: false, isLsp: false, isWeb: false, isTask: false }
+      return { isSearch: false, isRead: false, isList: false, isLsp: false, isWeb: false, isTask: false, isRepl: false }
   }
 }
 
@@ -133,11 +136,11 @@ export function parseDurationFromOutput(output: unknown): number {
 }
 
 // Whether a tool is collapsible (groups with adjacent collapsible tools).
-// Shared by streamDom.ts (streaming) and MessageComponent.tsx (committed).
+// Shared by stream_dom.ts (streaming) and chat.ts / stream_blocks.ts (committed).
 // Delegates to classifyTool so the name list has one source of truth.
 export function isCollapsibleToolName(name: string): boolean {
   const c = classifyTool(name)
-  return c.isSearch || c.isRead || c.isList || c.isLsp || c.isWeb || c.isTask
+  return c.isSearch || c.isRead || c.isList || c.isLsp || c.isWeb || c.isTask || c.isRepl
 }
 
 // Whether a block should group with adjacent collapsible tool blocks.
@@ -164,7 +167,7 @@ export function nounFor(name: string, isList = false): string {
 }
 
 // Pluralize: "Search"→"Searches", "Read"→"Reads", "LSP"→"LSPs".
-// Shared by ToolGroup.tsx and streamDom.ts.
+// Shared by chat.ts (committed) and stream_dom.ts (streaming).
 export function pluralize(noun: string, count: number): string {
 	if (count <= 1) return `${count} ${noun}`
 	if (noun.endsWith('ch') || noun.endsWith('s')) return `${count} ${noun}es`

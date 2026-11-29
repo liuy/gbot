@@ -2334,6 +2334,50 @@ describe('chat integration', () => {
     expect(group!.querySelectorAll('[data-tool-root]').length).toBe(2)
   })
 
+  // Repl carries no wire flag, so grouping rests entirely on the name
+  // fallback in isCollapsibleBlock — pinned here for the committed render path.
+  it('history Read + Repl + Read render as one tool group', () => {
+    mount()
+    dispatch({ type: 'connect_status', connected: true })
+    dispatch({
+      type: 'history',
+      messages: [
+        {
+          id: 'a1', role: 'assistant', text: '',
+          thinking: [],
+          tools: [],
+          blocks: [
+            { kind: 'tool', tool: { id: 't1', name: 'Read', summary: 'a.ts', displayOutput: 'x', isError: false, isRunning: false, durationNs: 1_000_000_000 } },
+            { kind: 'tool', tool: { id: 't2', name: 'Repl', summary: 'console.log(1)', displayOutput: '1', isError: false, isRunning: false, durationNs: 2_000_000_000 } },
+            { kind: 'tool', tool: { id: 't3', name: 'Read', summary: 'b.ts', displayOutput: 'y', isError: false, isRunning: false, durationNs: 3_000_000_000 } },
+          ],
+          usage: { inputTokens: 0, outputTokens: 0, cacheRead: 0, cacheCreation: 0 },
+          error: '', status: 'done', startedAt: 0,
+        },
+      ],
+      nextCursor: '', hasMore: false,
+    })
+    const groups = document.querySelectorAll('[data-tool-group]')
+    expect(groups.length).toBe(1)
+    expect(groups[0].querySelectorAll('[data-tool-root]').length).toBe(3)
+    expect(groups[0].querySelector('[data-group-summary]')!.textContent).toBe('2 Reads, 1 Repl')
+    expect(groups[0].querySelector('[data-group-duration]')!.textContent).toBe(' 6s')
+  })
+
+  it('tool_start Read + Repl + Read groups live without any wire flag', () => {
+    mount()
+    dispatch({ type: 'connect_status', connected: true })
+    dispatchEvents([
+      { type: 'tool_start', tool_use: { id: 't1', name: 'Read', input: { file_path: '/a.ts' } } },
+      { type: 'tool_start', tool_use: { id: 't2', name: 'Repl', input: { code: 'console.log(1)' } } },
+      { type: 'tool_start', tool_use: { id: 't3', name: 'Read', input: { file_path: '/b.ts' } } },
+    ])
+    const groups = document.querySelectorAll('[data-tool-group]')
+    expect(groups.length).toBe(1)
+    expect(groups[0].querySelectorAll('[data-tool-root]').length).toBe(3)
+    expect(groups[0].querySelector('[data-group-summary]')!.textContent).toBe('2 Reads, 1 Repl')
+  })
+
   it('reconnect after streaming does not duplicate', () => {
     mount()
     dispatch({ type: 'connect_status', connected: true })

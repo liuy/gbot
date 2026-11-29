@@ -113,6 +113,22 @@ describe('collapsible tool grouping during streaming', () => {
 		expect(group).toBeTruthy()
 		expect(group!.querySelectorAll('[data-tool-root]').length).toBe(2)
 	})
+
+	it('Read, Repl, Read form one group', () => {
+		const container = setup()
+		appendTool(container, 'Read')
+		appendTool(container, 'Repl')
+		appendTool(container, 'Read')
+
+		const groups = container.querySelectorAll('[data-tool-group]')
+		expect(groups.length).toBe(1)
+		const tc = groups[0].querySelector('[data-group-tools]') as HTMLElement
+		expect(tc.querySelectorAll('[data-tool-root]').length).toBe(3)
+		expect((tc.children[0] as HTMLElement).dataset.toolName).toBe('Read')
+		expect((tc.children[1] as HTMLElement).dataset.toolName).toBe('Repl')
+		expect((tc.children[2] as HTMLElement).dataset.toolName).toBe('Read')
+		expect(groups[0].querySelector('[data-group-summary]')!.textContent).toBe('2 Reads, 1 Repl')
+	})
 })
 
 describe('thinking absorption into tool groups', () => {
@@ -404,6 +420,28 @@ describe('group summary and duration', () => {
     expect(dot.classList.contains('text-white')).toBe(true)
     expect(dot.classList.contains('heartbeat')).toBe(true)
     expect(dot.classList.contains('text-green')).toBe(false)
+  })
+
+  it('Repl finishing inside a group drives the group dot, duration and its own row', () => {
+    const container = setup()
+    const h1 = appendTool(container, 'Read')
+    const h2 = appendTool(container, 'Repl')
+    const group = groupEl(container)
+    const dot = group.querySelector('[data-group-dot]') as HTMLElement
+    const dur = group.querySelector('[data-group-duration]') as HTMLElement
+    expect(dot.classList.contains('heartbeat')).toBe(true)
+
+    finishTool(h1, { isError: false, durationNs: 1_000_000_000, output: '' })
+    // Repl still running → group stays white, no total yet.
+    expect(dot.classList.contains('heartbeat')).toBe(true)
+    expect(dur.textContent).toBe('')
+
+    finishTool(h2, { isError: false, durationNs: 2_000_000_000, output: '' })
+    expect(dot.classList.contains('text-green')).toBe(true)
+    expect(dot.classList.contains('heartbeat')).toBe(false)
+    expect(dur.textContent).toBe(' 3s')
+    expect(h2.durEl.textContent).toBe(' 2s')
+    expect(group.querySelector('[data-group-summary]')!.textContent).toBe('1 Read, 1 Repl')
   })
 
   it('updateGroupSummary tolerates a tool root without a name', () => {

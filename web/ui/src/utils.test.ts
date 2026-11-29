@@ -244,6 +244,7 @@ describe('classifyTool', () => {
 			isLsp: false,
 			isWeb: false,
 			isTask: false,
+			isRepl: false,
 		})
 	})
 
@@ -255,6 +256,7 @@ describe('classifyTool', () => {
 			isLsp: false,
 			isWeb: false,
 			isTask: false,
+			isRepl: false,
 		})
 		expect(classifyTool('Glob')).toEqual({
 			isSearch: true,
@@ -263,6 +265,7 @@ describe('classifyTool', () => {
 			isLsp: false,
 			isWeb: false,
 			isTask: false,
+			isRepl: false,
 		})
 	})
 
@@ -275,6 +278,7 @@ describe('classifyTool', () => {
 			isList: false,
 			isWeb: false,
 			isTask: false,
+			isRepl: false,
 		})
 	})
 
@@ -286,6 +290,7 @@ describe('classifyTool', () => {
 			isList: false,
 			isLsp: false,
 			isTask: false,
+			isRepl: false,
 		})
 	})
 
@@ -297,6 +302,7 @@ describe('classifyTool', () => {
 			isLsp: false,
 			isWeb: false,
 			isTask: false,
+			isRepl: false,
 		})
 		expect(classifyTool('Unknown')).toEqual({
 			isSearch: false,
@@ -305,6 +311,7 @@ describe('classifyTool', () => {
 			isLsp: false,
 			isWeb: false,
 			isTask: false,
+			isRepl: false,
 		})
 		// isList is backend-only (Bash ls/tree/du). No name maps to it.
 		expect(classifyTool('Bash').isList).toBe(false)
@@ -318,6 +325,19 @@ describe('classifyTool', () => {
 			isList: false,
 			isLsp: false,
 			isWeb: false,
+			isRepl: false,
+		})
+	})
+
+	it('classifies Repl as isRepl-only', () => {
+		expect(classifyTool('Repl')).toEqual({
+			isRepl: true,
+			isSearch: false,
+			isRead: false,
+			isList: false,
+			isLsp: false,
+			isWeb: false,
+			isTask: false,
 		})
 	})
 })
@@ -327,13 +347,14 @@ describe('isCollapsibleToolName', () => {
 		expect(isCollapsibleToolName('Bash')).toBe(false)
 	})
 
-	it('returns true for Read, Grep, Glob, Lsp, Web, Task', () => {
+	it('returns true for Read, Grep, Glob, Lsp, Web, Task, Repl', () => {
 		expect(isCollapsibleToolName('Read')).toBe(true)
 		expect(isCollapsibleToolName('Grep')).toBe(true)
 		expect(isCollapsibleToolName('Glob')).toBe(true)
 		expect(isCollapsibleToolName('Lsp')).toBe(true)
 		expect(isCollapsibleToolName('Web')).toBe(true)
 		expect(isCollapsibleToolName('Task')).toBe(true)
+		expect(isCollapsibleToolName('Repl')).toBe(true)
 	})
 })
 
@@ -425,6 +446,29 @@ describe('isCollapsibleBlock', () => {
 		}
 		expect(isCollapsibleBlock(b)).toBe(true)
 	})
+
+	// Repl has no wire flag — the name fallback is the only thing that can
+	// make it collapsible, so this pins the whole Repl grouping mechanism.
+	it('returns true for Repl block with all flags false (name fallback)', () => {
+		const b: Block = {
+			kind: 'tool',
+			id: '',
+			name: 'Repl',
+			summary: '',
+			isSearch: false,
+			isRead: false,
+			isList: false,
+			isLsp: false,
+			isWeb: false,
+			isTask: false,
+			state: 'done',
+			timingNs: 0,
+			displayOutput: '',
+			startedAt: 0,
+			children: [],
+		}
+		expect(isCollapsibleBlock(b)).toBe(true)
+	})
 })
 
 describe('summarize', () => {
@@ -434,6 +478,16 @@ describe('summarize', () => {
 
 	it('summarizes mixed Grep + Task group', () => {
 		expect(summarize([{ name: 'Grep' }, { name: 'Task' }, { name: 'Task' }, { name: 'Task' }])).toBe('1 Search, 3 Tasks')
+	})
+
+	// nounFor has no Repl case on purpose: the tool name is already the noun,
+	// and pluralize's plain +'s' gives "Repls".
+	it('summarizes Repl group', () => {
+		expect(summarize([{ name: 'Repl' }, { name: 'Repl' }])).toBe('2 Repls')
+	})
+
+	it('summarizes mixed Read + Repl group in first-seen order', () => {
+		expect(summarize([{ name: 'Read' }, { name: 'Repl' }, { name: 'Read' }])).toBe('2 Reads, 1 Repl')
 	})
 })
 
