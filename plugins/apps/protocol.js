@@ -59,6 +59,13 @@ var iconsInFlight = null
 var iconsMissed = false
 var statusInFlight = 0
 
+// normalizeName folds a catalog name to what a match is made on: the catalog's
+// aliases are written by hand, so case and inner spacing ("AIFin Market") are
+// noise around the one name the gateway uses.
+function normalizeName(s) {
+  return s.trim().toLowerCase().replace(/\s+/g, '')
+}
+
 // loadIconUrls returns the service → iconUrl map from a fresh catalog
 // fetch. No Authorization header: public endpoint on a third-party host.
 function loadIconUrls() {
@@ -72,11 +79,34 @@ function loadIconUrls() {
       // cached as "no icons" for the daemon's lifetime.
       if (!data || !Array.isArray(data.data)) throw new Error('catalog shape: data is not an array')
       var items = data.data
-      var map = {}
+      // Null-prototype: a gateway whose service is "constructor" or
+      // "toString" must not inherit a function and ship it as an icon URL.
+      var map = Object.create(null)
       for (var i = 0; i < items.length; i++) {
         var it = items[i]
         if (!it || typeof it.service !== 'string' || typeof it.iconUrl !== 'string' || !it.iconUrl) continue
         map[it.service] = it.iconUrl
+      }
+      // The upstream console matches a row to its entry by name and alias
+      // too, and some gateways name the connection after the provider
+      // rather than the catalog service (Wind's entry is "wind", its
+      // connection "aifinmarket"), so a service-only lookup misses the
+      // icon. Aliases restore that match under a prefixed key, and only as
+      // a fallback: the service key is the authority. Aliases are written in
+      // a second pass so that guard sees every service key regardless of
+      // catalog order; an alias that lands on a service key, or on an alias
+      // an earlier entry already claimed, is dropped.
+      for (var i2 = 0; i2 < items.length; i2++) {
+        var it2 = items[i2]
+        if (!it2 || typeof it2.service !== 'string' || typeof it2.iconUrl !== 'string' || !it2.iconUrl) continue
+        if (!Array.isArray(it2.searchAliases)) continue
+        for (var j = 0; j < it2.searchAliases.length; j++) {
+          var alias = it2.searchAliases[j]
+          if (typeof alias !== 'string') continue
+          var name = normalizeName(alias)
+          if (map['alias:' + name] || map[name]) continue
+          map['alias:' + name] = it2.iconUrl
+        }
       }
       return map
     })
@@ -109,9 +139,13 @@ function iconsOnce() {
 
 // withIcon copies the catalog's iconUrl onto a row when it has one. Rows
 // are fresh objects, and a row without an icon carries no iconUrl key at
-// all — the card branches on its presence.
+// all — the card branches on its presence. The service key is tried exact
+// first and the normalized alias only after it, so a row is never pulled
+// onto another entry's icon by a name that merely resembles its service.
 function withIcon(item, icons) {
-  if (icons && icons[item.service]) item.iconUrl = icons[item.service]
+  if (!icons) return item
+  var url = icons[item.service] || icons['alias:' + normalizeName(item.service)]
+  if (url) item.iconUrl = url
   return item
 }
 

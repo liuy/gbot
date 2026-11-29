@@ -85,6 +85,8 @@ const CATALOG_PATH = '/public/v1/apps'
 const DEFAULT_CATALOG_URL = 'https://connector.oomol.com' + CATALOG_PATH
 const GITHUB_ICON = 'https://static.oomol.com/logo/third-party/github.svg'
 const ARXIV_ICON = 'https://static.oomol.com/logo/third-party/arxiv.svg'
+const WIND_ICON = 'https://static.oomol.com/logo/third-party/wind.svg'
+const OTHER_ICON = 'https://static.oomol.com/logo/third-party/other.svg'
 const CATALOG_BODY = JSON.stringify({
   data: [
     { service: 'github', iconUrl: GITHUB_ICON },
@@ -720,6 +722,134 @@ describe('apps protocol bridge', () => {
       await sendStatus(host)
       await sendStatus(host)
       expect(host.fetchLog.filter((c) => c.url.endsWith(CATALOG_PATH))).toHaveLength(1)
+    })
+
+    // One status against a hand-built catalog and one credential row per
+    // service: these cases care only about which iconUrl lands on which row.
+    async function iconRows(catalog: unknown[], services: string[]): Promise<Record<string, unknown>[]> {
+      const rowsBody = JSON.stringify(services.map((service) => ({ service, status: 'active' })))
+      const impl: FetchImpl = async (url) => {
+        if (url.endsWith(CATALOG_PATH)) return { status: 200, body: JSON.stringify({ data: catalog }) }
+        if (url.endsWith('/api/connections')) return { status: 200, body: rowsBody }
+        throw new Error('unexpected url ' + url)
+      }
+      makeHost({}, impl)
+      const host = await load()
+      host.serviceState.mockReturnValue(READY)
+      await sendStatus(host)
+      return (replies(host)[0] as { connected: Record<string, unknown>[] }).connected
+    }
+
+    // The gateway names some rows after the provider rather than the catalog
+    // service (Wind's catalog entry is "wind", its connection "aifinmarket"),
+    // and the catalog carries the other name in searchAliases — the match the
+    // upstream console makes and the card must make too.
+    it('a row whose service is a catalog entry alias gets that entry icon', async () => {
+      const rows = await iconRows([{ service: 'wind', iconUrl: WIND_ICON, searchAliases: ['AIFinMarket'] }], ['aifinmarket'])
+      expect(rows).toEqual([{ service: 'aifinmarket', name: 'aifinmarket', state: 'ok', iconUrl: WIND_ICON }])
+    })
+
+    // Aliases are written by the user, so the name is compared normalized:
+    // surrounding and inner whitespace and case carry no meaning, and a
+    // non-string in the array is not a name.
+    it('aliases are matched on the normalized name and non-strings are ignored', async () => {
+      const rows = await iconRows(
+        [{ service: 'wind', iconUrl: WIND_ICON, searchAliases: ['  AI Fin  Market ', null, 42] }],
+        ['aifinmarket'],
+      )
+      expect(rows).toEqual([{ service: 'aifinmarket', name: 'aifinmarket', state: 'ok', iconUrl: WIND_ICON }])
+    })
+
+    // Only the whole normalized name matches: neither a longer service that
+    // starts with an alias nor a shorter one reaches across.
+    it('aliases are not matched by prefix or substring', async () => {
+      const rows = await iconRows([{ service: 'wind', iconUrl: WIND_ICON, searchAliases: ['AIFinMarket'] }], [
+        'windx',
+        'aifin',
+      ])
+      expect(rows).toEqual([
+        { service: 'windx', name: 'windx', state: 'ok' },
+        { service: 'aifin', name: 'aifin', state: 'ok' },
+      ])
+      for (const row of rows) expect(row).not.toHaveProperty('iconUrl')
+    })
+
+    // An entry without a usable iconUrl contributes nothing to the map, its
+    // aliases included — a row is left bare rather than half-matched.
+    it('an alias on an entry without an iconUrl resolves nothing', async () => {
+      const rows = await iconRows([{ service: 'wind', searchAliases: ['AIFinMarket'] }], ['aifinmarket'])
+      expect(rows).toEqual([{ service: 'aifinmarket', name: 'aifinmarket', state: 'ok' }])
+      expect(rows[0]).not.toHaveProperty('iconUrl')
+    })
+
+    // The service key is the authority and an alias only the fallback, so a
+    // row named after a real service never takes another entry's icon — in
+    // either catalog order.
+    it('a service key wins over another entry alias that normalizes to it', async () => {
+      const rows = await iconRows(
+        [
+          { service: 'wind', iconUrl: WIND_ICON },
+          { service: 'other', iconUrl: OTHER_ICON, searchAliases: ['Wind'] },
+        ],
+        ['wind', 'other'],
+      )
+      expect(rows).toEqual([
+        { service: 'wind', name: 'wind', state: 'ok', iconUrl: WIND_ICON },
+        { service: 'other', name: 'other', state: 'ok', iconUrl: OTHER_ICON },
+      ])
+    })
+
+    it('a service key wins even when the alias was registered first', async () => {
+      const rows = await iconRows(
+        [
+          { service: 'other', iconUrl: OTHER_ICON, searchAliases: ['Wind'] },
+          { service: 'wind', iconUrl: WIND_ICON },
+        ],
+        ['wind'],
+      )
+      expect(rows).toEqual([{ service: 'wind', name: 'wind', state: 'ok', iconUrl: WIND_ICON }])
+    })
+
+    // The collision is skipped on the way in, not merely outranked at lookup:
+    // service keys stay exact while alias keys are normalized, so a row whose
+    // service differs from the service key only in case can only be reached
+    // through an alias key — and that alias was never registered.
+    it('an alias that collides with a service key is not registered', async () => {
+      const rows = await iconRows(
+        [
+          { service: 'wind', iconUrl: WIND_ICON },
+          { service: 'other', iconUrl: OTHER_ICON, searchAliases: ['WIND'] },
+        ],
+        ['Wind'],
+      )
+      expect(rows).toEqual([{ service: 'Wind', name: 'Wind', state: 'ok' }])
+      expect(rows[0]).not.toHaveProperty('iconUrl')
+    })
+
+    // Two entries claiming one alias: the catalog's order decides, first wins.
+    it('the first entry claiming an alias keeps it', async () => {
+      const rows = await iconRows(
+        [
+          { service: 'wind', iconUrl: WIND_ICON, searchAliases: ['AIFinMarket'] },
+          { service: 'other', iconUrl: OTHER_ICON, searchAliases: ['AIFinMarket'] },
+        ],
+        ['aifinmarket'],
+      )
+      expect(rows).toEqual([{ service: 'aifinmarket', name: 'aifinmarket', state: 'ok', iconUrl: WIND_ICON }])
+    })
+
+    // The alias pass runs after every service key is in the map, so an entry
+    // listed before the service its alias names cannot claim that name.
+    it('an alias never claims a service key whichever order the catalog lists them in', async () => {
+      const rows = await iconRows(
+        [
+          { service: 'other', iconUrl: OTHER_ICON, searchAliases: ['WIND'] },
+          { service: 'wind', iconUrl: WIND_ICON },
+        ],
+        ['Wind'],
+      )
+      expect(rows).toEqual([{ service: 'Wind', name: 'Wind', state: 'ok' }])
+      expect(rows[0]).not.toHaveProperty('iconUrl')
     })
   })
 
