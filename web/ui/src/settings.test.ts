@@ -2156,7 +2156,7 @@ describe('remote targets: settings → header round trip (web store)', () => {
     expect(entry.textContent).toBe('studio192.168.2.7:9001')
     entry.dispatchEvent(new MouseEvent('click', { bubbles: true }))
     expect(assign).toHaveBeenCalledTimes(1)
-    expect(assign).toHaveBeenCalledWith('http://192.168.2.7:9001/#from=http%3A%2F%2Flocalhost%3A8765')
+    expect(assign).toHaveBeenCalledWith('http://192.168.2.7:9001/#from=http%3A%2F%2Flocalhost%3A8765&name=studio')
   })
 
   it('cold start: a fresh header on a fresh page reads wui_remotes from storage (no in-memory handoff)', () => {

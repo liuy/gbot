@@ -3,6 +3,7 @@ import {
   createTargetStore,
   isLoopbackHost,
   parseFromHash,
+  parseNameFromHash,
   buildRemoteUrl,
   parseRemoteTargets,
   type RemoteTarget,
@@ -63,9 +64,9 @@ describe('target_store pure helpers', () => {
     expect(parseFromHash('?from=http%3A%2F%2Flocalhost%3A8765')).toBeNull()
   })
 
-  it('buildRemoteUrl: bare host gets http://host:port/ plus the encoded origin', () => {
+  it('buildRemoteUrl: bare host gets http://host:port/ plus the encoded origin and name', () => {
     expect(buildRemoteUrl({ name: 'nas', host: 'nas.box.local', port: 9000 }, 'http://localhost:8765')).toBe(
-      'http://nas.box.local:9000/#from=http%3A%2F%2Flocalhost%3A8765',
+      'http://nas.box.local:9000/#from=http%3A%2F%2Flocalhost%3A8765&name=nas',
     )
   })
 
@@ -73,43 +74,60 @@ describe('target_store pure helpers', () => {
     // http://IP + a port field used to navigate to scheme-default 80, where
     // no daemon listens; the two fields describe one origin.
     expect(buildRemoteUrl({ name: 'srv', host: 'http://100.127.196.67', port: 8765 }, 'http://localhost:18765')).toBe(
-      'http://100.127.196.67:8765/#from=http%3A%2F%2Flocalhost%3A18765',
+      'http://100.127.196.67:8765/#from=http%3A%2F%2Flocalhost%3A18765&name=srv',
     )
     expect(buildRemoteUrl({ name: 'tail', host: 'https://machine.ts.net', port: 443 }, 'http://localhost:8765')).toBe(
-      'https://machine.ts.net:443/#from=http%3A%2F%2Flocalhost%3A8765',
+      'https://machine.ts.net:443/#from=http%3A%2F%2Flocalhost%3A8765&name=tail',
     )
     expect(buildRemoteUrl({ name: 'nas', host: 'http://nas.local/base', port: 9000 }, 'http://localhost:8765')).toBe(
-      'http://nas.local:9000/base/#from=http%3A%2F%2Flocalhost%3A8765',
+      'http://nas.local:9000/base/#from=http%3A%2F%2Flocalhost%3A8765&name=nas',
     )
     // The port separator test runs on the userinfo-stripped hostport: [::1]'s
     // colons and user:pass@'s colon are not port separators.
     expect(buildRemoteUrl({ name: 'v6', host: 'http://[::1]', port: 8765 }, 'http://localhost:8765')).toBe(
-      'http://[::1]:8765/#from=http%3A%2F%2Flocalhost%3A8765',
+      'http://[::1]:8765/#from=http%3A%2F%2Flocalhost%3A8765&name=v6',
     )
     expect(buildRemoteUrl({ name: 'u', host: 'http://user:pass@nas.local', port: 9000 }, 'http://localhost:8765')).toBe(
-      'http://user:pass@nas.local:9000/#from=http%3A%2F%2Flocalhost%3A8765',
+      'http://user:pass@nas.local:9000/#from=http%3A%2F%2Flocalhost%3A8765&name=u',
     )
+  })
+
+  it('buildRemoteUrl carries the endpoint name so the remote page can show it (no name → no param)', () => {
+    expect(buildRemoteUrl({ name: 'e5', host: 'http://100.127.196.67', port: 1234 }, 'http://localhost:8765')).toBe(
+      'http://100.127.196.67:1234/#from=http%3A%2F%2Flocalhost%3A8765&name=e5',
+    )
+    expect(buildRemoteUrl({ name: '', host: 'http://100.127.196.67', port: 1234 }, 'http://localhost:8765')).toBe(
+      'http://100.127.196.67:1234/#from=http%3A%2F%2Flocalhost%3A8765',
+    )
+  })
+
+  it('parseNameFromHash decodes the carried name; absent or empty is null', () => {
+    expect(parseNameFromHash('#from=http%3A%2F%2Flocalhost%3A8765&name=e5')).toBe('e5')
+    expect(parseNameFromHash('#from=http%3A%2F%2Flocalhost%3A8765&name=%E6%A1%8C%E9%9D%A2%E6%9C%8D')).toBe('桌面服')
+    expect(parseNameFromHash('#from=http%3A%2F%2Flocalhost%3A8765')).toBe(null)
+    expect(parseNameFromHash('#name=e5')).toBe('e5')
+    expect(parseNameFromHash('')).toBe(null)
   })
 
   it('buildRemoteUrl: a scheme authority with its own port wins over the field (slashes collapsed, path kept)', () => {
     expect(buildRemoteUrl({ name: 'nas', host: 'http://nas.local:9000/base', port: 1 }, 'http://localhost:8765')).toBe(
-      'http://nas.local:9000/base/#from=http%3A%2F%2Flocalhost%3A8765',
+      'http://nas.local:9000/base/#from=http%3A%2F%2Flocalhost%3A8765&name=nas',
     )
     expect(buildRemoteUrl({ name: 'v6', host: 'http://[::1]:9000', port: 1 }, 'http://localhost:8765')).toBe(
-      'http://[::1]:9000/#from=http%3A%2F%2Flocalhost%3A8765',
+      'http://[::1]:9000/#from=http%3A%2F%2Flocalhost%3A8765&name=v6',
     )
     expect(buildRemoteUrl({ name: 'tail', host: 'https://machine.ts.net:8443///', port: 1 }, 'http://localhost:8765')).toBe(
-      'https://machine.ts.net:8443/#from=http%3A%2F%2Flocalhost%3A8765',
+      'https://machine.ts.net:8443/#from=http%3A%2F%2Flocalhost%3A8765&name=tail',
     )
     // The scheme test is anchored: a scheme embedded mid-host is a bare host.
     expect(buildRemoteUrl({ name: 'x', host: 'evil.box/https://inner', port: 9000 }, 'http://localhost:8765')).toBe(
-      'http://evil.box/https://inner:9000/#from=http%3A%2F%2Flocalhost%3A8765',
+      'http://evil.box/https://inner:9000/#from=http%3A%2F%2Flocalhost%3A8765&name=x',
     )
   })
 
   it('buildRemoteUrl: a scheme host with a missing port (0) keeps the scheme default', () => {
     expect(buildRemoteUrl({ name: 'tail', host: 'https://machine.ts.net', port: 0 }, 'http://localhost:8765')).toBe(
-      'https://machine.ts.net/#from=http%3A%2F%2Flocalhost%3A8765',
+      'https://machine.ts.net/#from=http%3A%2F%2Flocalhost%3A8765&name=tail',
     )
   })
 
@@ -186,7 +204,7 @@ describe('createTargetStore — bridge backend', () => {
   it('picker before any injection: local active, remotes from the getter, none active', () => {
     vi.stubGlobal('GBotNative', { getRemoteTargets: () => JSON_ENTRIES })
     expect(createTargetStore().picker()).toEqual({
-      local: { active: true, returnRow: false },
+      local: { active: true },
       remotes: [
         { entry: ENTRIES[0], active: false },
         { entry: ENTRIES[1], active: false },
@@ -199,7 +217,7 @@ describe('createTargetStore — bridge backend', () => {
     const store = createTargetStore()
     store.applyTarget(JSON.stringify({ target: 'remote', current: 'nas', remotes: ENTRIES }))
     expect(store.picker()).toEqual({
-      local: { active: false, returnRow: false },
+      local: { active: false },
       remotes: [
         { entry: ENTRIES[0], active: false },
         { entry: ENTRIES[1], active: true },
@@ -233,7 +251,7 @@ describe('createTargetStore — bridge backend', () => {
         throw new Error('bridge down')
       },
     })
-    expect(createTargetStore().picker()).toEqual({ local: { active: true, returnRow: false }, remotes: [] })
+    expect(createTargetStore().picker()).toEqual({ local: { active: true }, remotes: [] })
   })
 })
 
@@ -252,7 +270,7 @@ describe('createTargetStore — web backend', () => {
   })
   const FROM_HOME = '#from=http%3A%2F%2Flocalhost%3A8765'
   const NAS: RemoteTarget = { name: 'nas', host: 'nas.box.local', port: 9000 }
-  const NAS_FROM_HOME = 'http://nas.box.local:9000/#from=http%3A%2F%2Flocalhost%3A8765'
+  const NAS_FROM_HOME = 'http://nas.box.local:9000/#from=http%3A%2F%2Flocalhost%3A8765&name=nas'
 
   beforeEach(() => {
     localStorage.removeItem('wui_remotes')
@@ -324,7 +342,7 @@ describe('createTargetStore — web backend', () => {
     localStorage.setItem('wui_remotes', JSON.stringify([NAS]))
     const assign = stubLocation(REMOTE(''))
     createTargetStore().switchTo('nas')
-    expect(assign.mock.calls).toEqual([['http://nas.box.local:9000/#from=http%3A%2F%2F192.168.1.5%3A8765']])
+    expect(assign.mock.calls).toEqual([['http://nas.box.local:9000/#from=http%3A%2F%2F192.168.1.5%3A8765&name=nas']])
   })
 
   it("remote page without #from: switchTo('local') is a no-op", () => {
@@ -340,19 +358,19 @@ describe('createTargetStore — web backend', () => {
     expect(assign).not.toHaveBeenCalled()
   })
 
-  it('home picker: active local row without address or return flag; entries from storage inactive', () => {
+  it('home picker: an active local row; entries from storage inactive', () => {
     localStorage.setItem('wui_remotes', JSON.stringify([NAS]))
     stubLocation(HOME)
     expect(createTargetStore().picker()).toEqual({
-      local: { active: true, returnRow: false },
+      local: { active: true },
       remotes: [{ entry: NAS, active: false }],
     })
   })
 
-  it('remote picker with #from: inactive return row echoing the from-host', () => {
+  it('remote picker with #from: an inactive local row (plain 本地 label, like Android)', () => {
     stubLocation(REMOTE(FROM_HOME))
     expect(createTargetStore().picker()).toEqual({
-      local: { active: false, address: 'localhost:8765', returnRow: true },
+      local: { active: false },
       remotes: [],
     })
   })
@@ -367,5 +385,10 @@ describe('createTargetStore — web backend', () => {
     expect(createTargetStore().wordmark()).toBe('GBot')
     stubLocation(REMOTE(FROM_HOME))
     expect(createTargetStore().wordmark()).toBe('192.168.1.5:8765')
+  })
+
+  it('wordmark: a name carried in the hash wins over host:port', () => {
+    stubLocation(REMOTE('#from=http%3A%2F%2Flocalhost%3A8765&name=e5'))
+    expect(createTargetStore().wordmark()).toBe('e5')
   })
 })

@@ -1060,13 +1060,7 @@ export function createHeader(opts: {
     targetPanel.innerHTML = ''
     const model = store.picker()
     if (model.local) {
-      const localRow = targetRow(
-        'target-local',
-        t(model.local.returnRow ? 'backToLocal' : 'targetLocal'),
-        model.local.active,
-        undefined,
-        model.local.address,
-      )
+      const localRow = targetRow('target-local', t('targetLocal'), model.local.active)
       localRow.addEventListener('click', () => {
         store.switchTo('local')
         targetMenu.close()

@@ -2170,7 +2170,7 @@ describe('Header target switch (web store)', () => {
     hash,
   })
   const FROM_HOME = '#from=http%3A%2F%2Flocalhost%3A8765'
-  const NAS_FROM_HOME = 'http://nas.box.local:9000/#from=http%3A%2F%2Flocalhost%3A8765'
+  const NAS_FROM_HOME = 'http://nas.box.local:9000/#from=http%3A%2F%2Flocalhost%3A8765&name=nas'
   const mount = () => {
     const header = createHeader({
       onModelSelect: () => {},
@@ -2227,14 +2227,14 @@ describe('Header target switch (web store)', () => {
     expect(assign).toHaveBeenCalledWith('http://localhost:8765/')
   })
 
-  it('remote page reached via #from: wordmark shows host:port; popup offers 切回本地 with the from-host, inactive', () => {
+  it('remote page reached via #from (no carried name): wordmark shows host:port; popup offers 本地, inactive', () => {
     const assign = stubLocation(REMOTE(FROM_HOME))
     const header = mount()
     expect(wordmark(header).textContent).toBe('192.168.1.5:8765')
     clickWordmark(header)
     expect(document.body.querySelectorAll('[data-testid="target-entry"]')).toHaveLength(0)
     const local = row('target-local')
-    expect(local.textContent).toBe('切回本地localhost:8765')
+    expect(local.textContent).toBe('本地')
     expect(local.querySelector('.bg-blue')).toBeNull()
     expect(local.getAttribute('data-target-name')).toBeNull()
     clickRow('target-local')
@@ -2255,7 +2255,7 @@ describe('Header target switch (web store)', () => {
     const assign = stubLocation(REMOTE(FROM_HOME))
     const header = mount()
     clickWordmark(header)
-    expect(row('target-local').textContent).toBe('切回本地localhost:8765')
+    expect(row('target-local').textContent).toBe('本地')
     expect(row('target-entry', '桌面').textContent).toBe('桌面192.168.1.5:8765')
     clickRow('target-entry', 'nas')
     expect(assign).toHaveBeenCalledTimes(1)
@@ -2270,7 +2270,7 @@ describe('Header target switch (web store)', () => {
     expect(document.body.querySelector('[data-testid="target-local"]')).toBeNull()
     clickRow('target-entry', 'nas')
     expect(assign).toHaveBeenCalledTimes(1)
-    expect(assign).toHaveBeenCalledWith('http://nas.box.local:9000/#from=http%3A%2F%2F192.168.1.5%3A8765')
+    expect(assign).toHaveBeenCalledWith('http://nas.box.local:9000/#from=http%3A%2F%2F192.168.1.5%3A8765&name=nas')
   })
 
   it('a non-#from hash is ignored (model-viewer sigil)', () => {

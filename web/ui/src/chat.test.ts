@@ -4779,7 +4779,7 @@ describe('wui asset hash reload', () => {
 
   it('reloads exactly once when a reconnect reports a different bundle hash', () => {
     const reloadSpy = vi.fn()
-    vi.stubGlobal('location', { hostname: 'localhost', reload: reloadSpy })
+    vi.stubGlobal('location', { hostname: 'localhost', hash: '', reload: reloadSpy })
     mount()
     // Boot: first frame per page lifetime only records the baseline.
     dispatch(metaFrame('hash-a'))
@@ -4798,7 +4798,7 @@ describe('wui asset hash reload', () => {
 
   it('does not reload when the hash disappears (older daemon, no new information)', () => {
     const reloadSpy = vi.fn()
-    vi.stubGlobal('location', { hostname: 'localhost', reload: reloadSpy })
+    vi.stubGlobal('location', { hostname: 'localhost', hash: '', reload: reloadSpy })
     mount()
     dispatch(metaFrame('hash-a'))
     dispatch(metaFrame())
@@ -4808,7 +4808,7 @@ describe('wui asset hash reload', () => {
 
   it('hash-less first frame stores no baseline, so a later hashed frame does not reload', () => {
     const reloadSpy = vi.fn()
-    vi.stubGlobal('location', { hostname: 'localhost', reload: reloadSpy })
+    vi.stubGlobal('location', { hostname: 'localhost', hash: '', reload: reloadSpy })
     mount()
     dispatch(metaFrame())
     dispatch(metaFrame('hash-a'))

@@ -33,7 +33,7 @@ export function parseFromHash(hash: string): string | null {
   }
 }
 
-/** Navigation URL for an endpoint — mirrors Kotlin buildTargetUrl (full-origin hosts carry scheme/port/path), except an authority without its own port takes the entered one. */
+/** Navigation URL for an endpoint — mirrors Kotlin buildTargetUrl (full-origin hosts carry scheme/port/path), except an authority without its own port takes the entered one. The endpoint's name rides along in the hash: the remote page cannot read the home origin's list (origin isolation), and Android shows the name only because its shell injects it. */
 export function buildRemoteUrl(entry: RemoteTarget, fromOrigin: string): string {
   const scheme = /^(https?:\/\/)([^/?#]+)((?:\/.*)?)$/.exec(entry.host)
   let base: string
@@ -50,7 +50,15 @@ export function buildRemoteUrl(entry: RemoteTarget, fromOrigin: string): string 
   } else {
     base = `http://${entry.host}:${entry.port}/`
   }
-  return `${base}#from=${encodeURIComponent(fromOrigin)}`
+  const name = entry.name ? `&name=${encodeURIComponent(entry.name)}` : ''
+  return `${base}#from=${encodeURIComponent(fromOrigin)}${name}`
+}
+
+/** The endpoint name a switching page carried along in its hash; null when absent. */
+export function parseNameFromHash(hash: string): string | null {
+  if (!hash.startsWith('#')) return null
+  const raw = new URLSearchParams(hash.slice(1)).get('name')
+  return raw ? raw : null
 }
 
 /** Lenient: never throws; non-array → []; non-object elements skipped; missing fields → ''/0. */
@@ -86,8 +94,6 @@ interface InjectedTargetState {
 }
 export interface PickerLocal {
   active: boolean
-  address?: string
-  returnRow: boolean
 }
 export interface PickerModel {
   local: PickerLocal | null
@@ -136,7 +142,7 @@ function bridgeStore(host: BridgeHost): TargetStore {
     save: (next) => host.setRemoteTargets?.(JSON.stringify(next)) !== false,
     switchTo: (name) => host.switchTo?.(name),
     picker: () => ({
-      local: { active: !remoteActive(), returnRow: false },
+      local: { active: !remoteActive() },
       remotes: list().map((entry) => ({ entry, active: remoteActive() && entry.name === state?.current })),
     }),
     wordmark: () => (remoteActive() && state?.current ? state.current : 'GBot'),
@@ -177,14 +183,13 @@ function webStore(): TargetStore {
     },
     picker: () => {
       const lo = localOrigin()
+      // The local row renders exactly like Android's: label 本地, no address
+      // echo — on a remote page an inactive click returns to the #from home.
       return {
-        local:
-          lo === null
-            ? null
-            : { active: home(), address: home() ? undefined : new URL(lo).host, returnRow: !home() },
+        local: lo === null ? null : { active: home() },
         remotes: list().map((entry) => ({ entry, active: false })),
       }
     },
-    wordmark: () => (home() ? 'GBot' : location.host),
+    wordmark: () => parseNameFromHash(location.hash) ?? (home() ? 'GBot' : location.host),
   }
 }
