@@ -89,7 +89,7 @@ func RegisterArtifactRoutes(mux *http.ServeMux, dir string, observe ObserveProvi
 					w.Header().Set("Content-Type", ct)
 				}
 				w.Header().Set("Cache-Control", "no-cache")
-				if gzipEligible(r, f, st) {
+				if gzipEligible(r, f, st, artifactGzipMinSize) {
 					serveArtifactGzipped(w, r, f, st)
 					return
 				}
@@ -188,16 +188,18 @@ func acceptsGzip(r *http.Request) bool {
 }
 
 // gzipEligible reports whether the request's client accepts gzip and the
-// file would benefit: within the [artifactGzipMinSize, artifactGzipMaxSize]
-// window, not an incompressible extension, and not already a compressed
-// medium per the content sniff. A non-seekable or unreadable file returns
+// file would benefit: within the [minSize, artifactGzipMaxSize] window, not
+// an incompressible extension, and not already a compressed medium per the
+// content sniff. Artifacts pass artifactGzipMinSize (their payloads are
+// opened rarely); plugin assets pass a lower floor (their bundles are the
+// card's cold-start cost). A non-seekable or unreadable file returns
 // false, which only downgrades to the identity path (ServeContent would
 // fail on such a file regardless).
-func gzipEligible(r *http.Request, f *os.File, st os.FileInfo) (eligible bool) {
+func gzipEligible(r *http.Request, f *os.File, st os.FileInfo, minSize int64) (eligible bool) {
 	if !acceptsGzip(r) {
 		return false
 	}
-	if st.Size() < artifactGzipMinSize {
+	if st.Size() < minSize {
 		return false
 	}
 	if st.Size() > artifactGzipMaxSize {

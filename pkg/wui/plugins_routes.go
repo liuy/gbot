@@ -138,8 +138,24 @@ func servePluginAsset(w http.ResponseWriter, r *http.Request) {
 	// a 304 saves the bytes, while the per-request revalidation still shows
 	// a plugin update at once.
 	w.Header().Set("Cache-Control", "no-cache")
+	// The representation depends on Accept-Encoding, so Vary goes on both
+	// encodings' responses or a shared cache could serve gzip bytes to a
+	// client that never asked.
+	w.Header().Set("Vary", "Accept-Encoding")
+	if gzipEligible(r, f, info, pluginAssetGzipMinSize) {
+		serveArtifactGzipped(w, r, f, info)
+		return
+	}
 	http.ServeContent(w, r, filepath.Base(file), info.ModTime(), f)
 }
+
+// pluginAssetGzipMinSize is the floor under which an asset keeps the
+// identity path. The shared gzip LRU holds three entries, so every
+// compressed asset displaces an artifact representation — kilobyte-scale
+// ui.js files must not buy 6KB with a cache slot, while the bundles this
+// floor targets (xterm.js is 350KB → 110KB at BestSpeed) are the card's
+// cold-start cost and repay it.
+const pluginAssetGzipMinSize = 64 << 10
 
 // resolveAssetFile maps the request's path under a plugin's assets/ dir;
 // anything escaping that dir (absolute or ../) is rejected — as is an empty

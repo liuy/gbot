@@ -1,6 +1,7 @@
 package wui
 
 import (
+	"compress/gzip"
 	"encoding/json"
 	"errors"
 	"io"
@@ -445,6 +446,137 @@ func TestPluginAssetsRejectsEscape(t *testing.T) {
 		if strings.Contains(body, "plugin private") || strings.Contains(body, `"name"`) {
 			t.Fatalf("path %q served content from outside assets/: %q", path, body)
 		}
+	}
+}
+
+// Big vendored bundles gzip when the client asks: the terminal plugin's
+// xterm.js is ~350KB of highly redundant JS, 3x smaller compressed. The
+// gzip representation carries a distinct gz- ETag so its conditional
+// requests 304 without a body, and a client that never asked for gzip
+// keeps getting identity bytes. Below the size floor compression is
+// skipped — the shared gzip LRU has three slots and must not spend them
+// on kilobyte-scale files.
+func TestPluginAssetsGzip(t *testing.T) {
+	srv := setupPluginFixture(t)
+	plugin, ok := findPluginByName("browser")
+	if !ok {
+		t.Fatal("browser plugin not discovered")
+	}
+	contents := strings.Repeat("export const piece = 'αβγ'; // padding padding padding\n", 2000)
+	big := filepath.Join(plugin.RootPath, "assets", "big.js")
+	if err := os.WriteFile(big, []byte(contents), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Exactly at the floor: gzipEligible's window is [minSize, max], so
+	// 65536 bytes must compress — one byte less must not.
+	exact := filepath.Join(plugin.RootPath, "assets", "exact.js")
+	if err := os.WriteFile(exact, []byte(strings.Repeat("x", pluginAssetGzipMinSize)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	under := filepath.Join(plugin.RootPath, "assets", "under.js")
+	if err := os.WriteFile(under, []byte(strings.Repeat("x", pluginAssetGzipMinSize-1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	resp, body := getAsset(t, srv.URL+"/plugins/browser/assets/big.js", map[string]string{"Accept-Encoding": "gzip"})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("gzip status = %d", resp.StatusCode)
+	}
+	if ce := resp.Header.Get("Content-Encoding"); ce != "gzip" {
+		t.Fatalf("content-encoding = %q, want gzip", ce)
+	}
+	if ct := resp.Header.Get("Content-Type"); ct != "text/javascript; charset=utf-8" {
+		t.Fatalf("gzip content-type = %q, want the preset asset type", ct)
+	}
+	if resp.Header.Get("Vary") != "Accept-Encoding" {
+		t.Fatalf("vary = %q, want Accept-Encoding", resp.Header.Get("Vary"))
+	}
+	etag := resp.Header.Get("ETag")
+	if !strings.HasPrefix(etag, `"gz-`) {
+		t.Fatalf("etag = %q, want the gz- representation tag", etag)
+	}
+	zr, err := gzip.NewReader(strings.NewReader(body))
+	if err != nil {
+		t.Fatalf("body is not gzip: %v", err)
+	}
+	gunzipped, err := io.ReadAll(zr)
+	if err != nil {
+		t.Fatalf("gunzip: %v", err)
+	}
+	if string(gunzipped) != contents {
+		at := 0
+		for at < len(gunzipped) && at < len(contents) && gunzipped[at] == contents[at] {
+			at++
+		}
+		t.Fatalf("gunzipped %d bytes vs file %d bytes, first difference at %d", len(gunzipped), len(contents), at)
+	}
+
+	// The floor boundary: exactly at pluginAssetGzipMinSize compresses,
+	// one byte under keeps identity.
+	for path, wantGzip := range map[string]bool{
+		"/plugins/browser/assets/exact.js": true,
+		"/plugins/browser/assets/under.js": false,
+	} {
+		resp, body := getAsset(t, srv.URL+path, map[string]string{"Accept-Encoding": "gzip"})
+		if got := resp.Header.Get("Content-Encoding") == "gzip"; got != wantGzip {
+			t.Fatalf("%s: content-encoding = %q, wantGzip = %v", path, resp.Header.Get("Content-Encoding"), wantGzip)
+		}
+		if len(body) == 0 {
+			t.Fatalf("%s: empty body", path)
+		}
+	}
+
+	// The gzip representation's own conditional request: a fresh gz- ETag
+	// (or its Last-Modified) must 304 without a body, or every card open
+	// would re-transfer the bundle. The 304 keeps Vary (representation
+	// selection still depends on Accept-Encoding) and carries no
+	// representation headers.
+	cond, body2 := getAsset(t, srv.URL+"/plugins/browser/assets/big.js", map[string]string{
+		"Accept-Encoding": "gzip",
+		"If-None-Match":   etag,
+	})
+	if cond.StatusCode != http.StatusNotModified || body2 != "" {
+		t.Fatalf("conditional gzip = %d %q, want 304 empty", cond.StatusCode, body2)
+	}
+	if cond.Header.Get("Vary") != "Accept-Encoding" {
+		t.Fatalf("304 vary = %q, want Accept-Encoding kept", cond.Header.Get("Vary"))
+	}
+	for _, h := range []string{"Content-Type", "Content-Encoding"} {
+		if cond.Header.Get(h) != "" {
+			t.Fatalf("304 carries %s = %q, want deleted", h, cond.Header.Get(h))
+		}
+	}
+
+	// No Accept-Encoding: identity bytes, no encoding header — a shared
+	// cache must not hand gzip bytes to a client that never asked. This
+	// client disables transport auto-compression: the default client
+	// injects Accept-Encoding: gzip itself and unzips transparently, which
+	// would make every assertion here vacuous.
+	raw := &http.Client{Transport: &http.Transport{DisableCompression: true}}
+	resp, err = raw.Get(srv.URL + "/plugins/browser/assets/big.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	bodyBytes, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.Header.Get("Content-Encoding") != "" {
+		t.Fatalf("identity response carries content-encoding %q", resp.Header.Get("Content-Encoding"))
+	}
+	if string(bodyBytes) != contents {
+		t.Fatalf("identity body is not the file's bytes (%d vs %d)", len(bodyBytes), len(contents))
+	}
+
+	// Below the floor the gzip ask is ignored: the fixture's 18-byte
+	// xterm.js stub must not take a cache slot to save 10 bytes.
+	resp, body = getAsset(t, srv.URL+"/plugins/browser/assets/xterm.js", map[string]string{"Accept-Encoding": "gzip"})
+	if resp.Header.Get("Content-Encoding") != "" {
+		t.Fatalf("below-floor response carries content-encoding %q", resp.Header.Get("Content-Encoding"))
+	}
+	if body != "export const x = 1" {
+		t.Fatalf("below-floor body = %q", body)
 	}
 }
 
