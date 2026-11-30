@@ -11,6 +11,18 @@ const fakeChannel: Channel = {
   close: () => {},
 }
 
+// jsdom ships neither the Fullscreen API nor navigator.keyboard: a test
+// defines what it needs and restores the saved descriptor in its finally,
+// so a stub cannot leak into later tests.
+function stubProperty(target: object, name: PropertyKey, value: unknown): () => void {
+  const saved = Object.getOwnPropertyDescriptor(target, name)
+  Object.defineProperty(target, name, { value, configurable: true, writable: true })
+  return () => {
+    if (saved) Object.defineProperty(target, name, saved)
+    else delete (target as Record<PropertyKey, unknown>)[name]
+  }
+}
+
 describe('plugin host', () => {
   beforeEach(() => {
     closePluginCard()
@@ -90,11 +102,161 @@ describe('plugin host', () => {
     const title = dot.previousElementSibling as HTMLElement
     expect(title.textContent).toBe('browser')
     expect(title.className).toBe('min-w-0 truncate text-[13px] font-semibold text-t1 capitalize')
-    // Host ships a bare flex+items-center default so a plain append lines up
-    // with the title; the module may override its interior layout.
-    expect(slotA!.className).toBe('flex items-center')
-    expect(slotA!.nextElementSibling!.className).toBe('flex-1')
-    expect(slotA!.nextElementSibling!.nextElementSibling).toBe(close)
+    // The slot fills the bar between the dot and ✕ (flex-1, min-w-0 so a
+    // module may scroll inside it) with a bare flex+items-center default so
+    // a plain append lines up with the title; the module may override its
+    // interior layout.
+    expect(slotA!.className).toBe('flex items-center flex-1 min-w-0')
+    expect(slotA!.nextElementSibling).toBe(close)
+  })
+
+  it('ctx.setFullscreen enters the browser fullscreen on the veil with the keyboard locked, and leaves it with the lock released', async () => {
+    const requestFullscreen = vi.fn(function (this: Element) {
+      Object.defineProperty(document, 'fullscreenElement', { value: this, configurable: true })
+      return Promise.resolve()
+    })
+    const exitFullscreen = vi.fn(function (this: Document) {
+      Object.defineProperty(document, 'fullscreenElement', { value: null, configurable: true })
+      return Promise.resolve()
+    })
+    const lock = vi.fn(() => Promise.resolve())
+    const unlock = vi.fn()
+    const restore = [
+      stubProperty(Element.prototype, 'requestFullscreen', requestFullscreen),
+      stubProperty(document, 'exitFullscreen', exitFullscreen),
+      stubProperty(document, 'fullscreenEnabled', true),
+      stubProperty(document, 'fullscreenElement', null),
+      stubProperty(navigator, 'keyboard', { lock, unlock }),
+    ]
+    try {
+      let fs: ((on: boolean) => Promise<void>) | null = null
+      await openPluginCard({ name: 'terminal', ui: '/x.js', running: true }, {
+        loader: async () => ({ mount: (_c, ctx) => { fs = ctx.setFullscreen } }),
+      })
+      const veil = document.querySelector('.vnc-veil')!
+      // openPluginCard starts by closing any previous card, which releases the lock.
+      unlock.mockClear()
+      await fs!(true)
+      expect(requestFullscreen).toHaveBeenCalledTimes(1)
+      expect(requestFullscreen.mock.instances[0]).toBe(veil)
+      expect(lock).toHaveBeenCalledTimes(1)
+      expect(lock).toHaveBeenLastCalledWith()
+      expect(document.fullscreenElement).toBe(veil)
+      // The event that announces the entry (the veil is the document's
+      // fullscreen element) keeps the lock: only the one after an exit releases it.
+      veil.dispatchEvent(new Event('fullscreenchange'))
+      expect(unlock).toHaveBeenCalledTimes(0)
+      // The browser's own exit (Android's back button, Esc) releases the lock.
+      Object.defineProperty(document, 'fullscreenElement', { value: null, configurable: true })
+      veil.dispatchEvent(new Event('fullscreenchange'))
+      expect(unlock).toHaveBeenCalledTimes(1)
+      // A toggle out releases the browser fullscreen and the lock.
+      await fs!(true)
+      await fs!(false)
+      expect(exitFullscreen).toHaveBeenCalledTimes(1)
+      expect(unlock).toHaveBeenCalledTimes(2)
+      expect(document.fullscreenElement).toBeNull()
+      // A refused request reaches the caller, and releases the lock taken
+      // before it: left held, it would swallow every key of the VNC chip's
+      // API fullscreen afterwards.
+      Element.prototype.requestFullscreen = vi.fn(() => Promise.reject(new Error('refused')))
+      await expect(fs!(true)).rejects.toThrow('refused')
+      expect(unlock).toHaveBeenCalledTimes(3)
+      // Closing a card releases the lock even when the veil is gone first.
+      Element.prototype.requestFullscreen = requestFullscreen
+      await fs!(true)
+      closePluginCard()
+      expect(unlock).toHaveBeenCalledTimes(4)
+      expect(exitFullscreen).toHaveBeenCalledTimes(2)
+    } finally {
+      for (const r of restore.reverse()) r()
+    }
+  })
+
+  it('a navigator.keyboard without lock counts as no Keyboard Lock API: fullscreen never throws on it', async () => {
+    const requestFullscreen = vi.fn(function (this: Element) {
+      Object.defineProperty(document, 'fullscreenElement', { value: this, configurable: true })
+      return Promise.resolve()
+    })
+    const unlock = vi.fn()
+    const restore = [
+      stubProperty(Element.prototype, 'requestFullscreen', requestFullscreen),
+      stubProperty(document, 'exitFullscreen', vi.fn(() => Promise.resolve())),
+      stubProperty(document, 'fullscreenEnabled', true),
+      stubProperty(document, 'fullscreenElement', null),
+      stubProperty(navigator, 'keyboard', { unlock }),
+    ]
+    try {
+      let fs: ((on: boolean) => Promise<void>) | null = null
+      await openPluginCard({ name: 'terminal', ui: '/x.js', running: true }, {
+        loader: async () => ({ mount: (_c, ctx) => { fs = ctx.setFullscreen } }),
+      })
+      // A sync throw here would escape the module's .catch(), which only
+      // sees the returned promise.
+      await expect(fs!(true)).resolves.toBeUndefined()
+      expect(requestFullscreen).toHaveBeenCalledTimes(1)
+      await expect(fs!(false)).resolves.toBeUndefined()
+      // Nothing was ever locked, so nothing is unlocked either way.
+      expect(unlock).not.toHaveBeenCalled()
+      closePluginCard()
+      expect(unlock).not.toHaveBeenCalled()
+    } finally {
+      for (const r of restore.reverse()) r()
+    }
+  })
+
+  it('where the document is not allowed fullscreen setFullscreen maximizes the sheet in-page: no lock, no request, resolved', async () => {
+    // A WebView without custom-view support exposes the API, but
+    // requestFullscreen is a silent no-op there.
+    const requestFullscreen = vi.fn(() => Promise.resolve())
+    const lock = vi.fn(() => Promise.resolve())
+    const unlock = vi.fn()
+    const restore = [
+      stubProperty(Element.prototype, 'requestFullscreen', requestFullscreen),
+      stubProperty(document, 'fullscreenEnabled', false),
+      stubProperty(document, 'fullscreenElement', null),
+      stubProperty(navigator, 'keyboard', { lock, unlock }),
+    ]
+    try {
+      let fs: ((on: boolean) => Promise<void>) | null = null
+      await openPluginCard({ name: 'terminal', ui: '/x.js', running: true }, {
+        loader: async () => ({ mount: (_c, ctx) => { fs = ctx.setFullscreen } }),
+      })
+      const sheet = document.querySelector('.vnc-sheet')!
+      // openPluginCard's close of any previous card releases the lock once.
+      unlock.mockClear()
+      expect(sheet.classList.contains('vnc-max')).toBe(false)
+      await expect(fs!(true)).resolves.toBeUndefined()
+      expect(sheet.classList.contains('vnc-max')).toBe(true)
+      expect(requestFullscreen).not.toHaveBeenCalled()
+      expect(lock).not.toHaveBeenCalled()
+      await expect(fs!(false)).resolves.toBeUndefined()
+      expect(sheet.classList.contains('vnc-max')).toBe(false)
+      expect(unlock).not.toHaveBeenCalled()
+    } finally {
+      for (const r of restore.reverse()) r()
+    }
+  })
+
+  it('where requestFullscreen does not exist at all (iOS Safari) the same in-page maximize applies', async () => {
+    const restore = [
+      stubProperty(Element.prototype, 'requestFullscreen', undefined),
+      stubProperty(document, 'fullscreenEnabled', true),
+      stubProperty(document, 'fullscreenElement', null),
+    ]
+    try {
+      let fs: ((on: boolean) => Promise<void>) | null = null
+      await openPluginCard({ name: 'terminal', ui: '/x.js', running: true }, {
+        loader: async () => ({ mount: (_c, ctx) => { fs = ctx.setFullscreen } }),
+      })
+      const sheet = document.querySelector('.vnc-sheet')!
+      await expect(fs!(true)).resolves.toBeUndefined()
+      expect(sheet.classList.contains('vnc-max')).toBe(true)
+      await expect(fs!(false)).resolves.toBeUndefined()
+      expect(sheet.classList.contains('vnc-max')).toBe(false)
+    } finally {
+      for (const r of restore.reverse()) r()
+    }
   })
 
   it('closing runs the module cleanup and removes the sheet', async () => {

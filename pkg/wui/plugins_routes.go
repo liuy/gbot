@@ -3,6 +3,7 @@ package wui
 import (
 	"encoding/json"
 	"log/slog"
+	"mime"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -31,9 +32,10 @@ var discoverPluginsFn = plugins.DiscoverPlugins
 
 // RegisterPluginRoutes mounts the plugin live-card endpoints:
 //
-//	GET /api/plugins          → [{name, ui, running}]
-//	GET /plugins/{name}/ui    → the plugin's declared UI entry module (same-origin)
-//	GET /plugins/icon?src=…   → an http(s) icon mirrored same-origin through the disk cache
+//	GET /api/plugins                       → [{name, ui, running}]
+//	GET /plugins/{name}/ui                 → the plugin's declared UI entry module (same-origin)
+//	GET /plugins/{name}/assets/{path...}   → files under the plugin's assets/ dir (vendored deps, same-origin)
+//	GET /plugins/icon?src=…                → an http(s) icon mirrored same-origin through the disk cache
 //
 // Both re-scan the plugin dir per request so a manual plugin reload needs no
 // daemon restart. Only plugins declaring service processes are listed; the
@@ -41,6 +43,7 @@ var discoverPluginsFn = plugins.DiscoverPlugins
 func RegisterPluginRoutes(mux *http.ServeMux, hub *transport.Hub) {
 	mux.HandleFunc("GET /api/plugins", servePluginList(hub))
 	mux.HandleFunc("GET /plugins/{name}/ui", servePluginUI)
+	mux.HandleFunc("GET /plugins/{name}/assets/{path...}", servePluginAsset)
 	mux.HandleFunc("GET /plugins/icon", serveIcon)
 }
 
@@ -103,6 +106,67 @@ func resolveUIFile(root, ui string) string {
 		return ""
 	}
 	return file
+}
+
+// servePluginAsset serves one file from a plugin's assets/ dir — vendored
+// dependencies the UI module imports relatively (the terminal plugin's
+// xterm.js). Without this route only the manifest's ui file is reachable.
+func servePluginAsset(w http.ResponseWriter, r *http.Request) {
+	plugin, ok := findPluginByName(r.PathValue("name"))
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	file := resolveAssetFile(plugin.RootPath, r.PathValue("path"))
+	if file == "" {
+		http.NotFound(w, r)
+		return
+	}
+	info, err := os.Stat(file)
+	if err != nil || !info.Mode().IsRegular() {
+		http.NotFound(w, r)
+		return
+	}
+	f, err := os.Open(file)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	defer f.Close()
+	w.Header().Set("Content-Type", assetContentType(file))
+	// no-cache rather than the ui route's no-store: the bundle is large, so
+	// a 304 saves the bytes, while the per-request revalidation still shows
+	// a plugin update at once.
+	w.Header().Set("Cache-Control", "no-cache")
+	http.ServeContent(w, r, filepath.Base(file), info.ModTime(), f)
+}
+
+// resolveAssetFile maps the request's path under a plugin's assets/ dir;
+// anything escaping that dir (absolute or ../) is rejected — as is an empty
+// path, which resolves to the dir itself.
+func resolveAssetFile(root, rel string) string {
+	if filepath.IsAbs(rel) {
+		return ""
+	}
+	file := filepath.Clean(filepath.Join(root, "assets", rel))
+	inside, err := filepath.Rel(filepath.Join(root, "assets"), file)
+	if err != nil || inside == "." || inside == ".." || strings.HasPrefix(inside, ".."+string(filepath.Separator)) {
+		return ""
+	}
+	return file
+}
+
+func assetContentType(file string) string {
+	switch filepath.Ext(file) {
+	case ".js", ".mjs":
+		return "text/javascript; charset=utf-8"
+	case ".css":
+		return "text/css; charset=utf-8"
+	}
+	if ct := mime.TypeByExtension(filepath.Ext(file)); ct != "" {
+		return ct
+	}
+	return "application/octet-stream"
 }
 
 func discoverPluginCards(hub *transport.Hub) ([]pluginCard, error) {

@@ -1,4 +1,4 @@
-.PHONY: web-novnc web-deps web-mv all build build-debug build-android build-all build-windows build-windows-gui wails-build debug test lint mutate flaky check clean agent-start agent-stop install install-plugin app-check web-build web-test web-check web-lint web-weak package package-windows package-android
+.PHONY: web-novnc web-xterm web-deps web-mv all build build-debug build-android build-all build-windows build-windows-gui wails-build debug test lint mutate flaky check clean agent-start agent-stop install install-plugin app-check web-build web-test web-check web-lint web-weak package package-windows package-android
 
 BINARY := gbot
 ifeq ($(OS),Windows_NT)
@@ -246,6 +246,9 @@ install-plugin:
 	@rm -rf $(GBOT_HOME)/plugins/apps
 	@cp -r plugins/apps $(GBOT_HOME)/plugins/apps
 	@echo "Installed apps plugin to $(GBOT_HOME)/plugins/apps"
+	@rm -rf $(GBOT_HOME)/plugins/terminal
+	@cp -r plugins/terminal $(GBOT_HOME)/plugins/terminal
+	@echo "Installed terminal plugin to $(GBOT_HOME)/plugins/terminal"
 
 install: build install-plugin
 	@mkdir -p $(GBOT_HOME)/bin $(GBOT_HOME)/agents $(GBOT_HOME)/skills
@@ -315,10 +318,13 @@ web-build: web-deps web-mv-gen
 web-test: web-deps
 	cd web/ui && npm test
 
-web-check: web-build web-test web-lint web-weak web-novnc web-mv
+web-check: web-build web-test web-lint web-weak web-novnc web-xterm web-mv
 
 web-novnc:
 	cd web/ui && npm run check:novnc
+
+web-xterm: web-deps
+	cd web/ui && npm run check:xterm
 
 web-mv:
 	cd web/ui && npm run check:mv

@@ -58,20 +58,18 @@ function makeChannel(): ChannelStub {
 
 function makeCtx(channel: ChannelStub): CtxStub {
   const slot = document.createElement('span')
-  slot.className = 'flex items-center'
-  // Twin of the host bar (plugin_host.ts): title + status dot + slot +
-  // spacer + ✕. The module fills the slot and drives the dot from each
-  // status answer, so the twin must sit in the document.
+  slot.className = 'flex items-center flex-1 min-w-0'
+  // Twin of the host bar (plugin_host.ts): title + status dot + slot (the
+  // flex-1 region) + ✕. The module fills the slot and drives the dot from
+  // each status answer, so the twin must sit in the document.
   const bar = document.createElement('div')
   const title = document.createElement('span')
   title.textContent = 'apps'
   const dot = document.createElement('span')
   dot.className = 'h-[4px] w-[4px] shrink-0 rounded-full bg-t3'
-  const spacer = document.createElement('span')
-  spacer.className = 'flex-1'
   const close = document.createElement('span')
   close.textContent = '✕'
-  bar.append(title, dot, slot, spacer, close)
+  bar.append(title, dot, slot, close)
   document.body.append(bar)
   return {
     openChannel: vi.fn(() => channel),

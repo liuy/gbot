@@ -36,6 +36,12 @@ type Provider interface {
 	// means the provider is gone; the hub unregisters it.
 	writeFrame(payload []byte) error
 	close()
+	// clientGone tells the provider the client bound to it disappeared (card
+	// closed, WS dropped or taken over). A provider holding per-client
+	// resources — a spawned process — releases them here; a stateless pump
+	// ignores it. Fired on the hub goroutine with the hub lock held, so it
+	// must not call back into the Hub synchronously.
+	clientGone()
 }
 
 // inprocProvider is the daemon-internal provider: frames raised by the JS
@@ -44,9 +50,10 @@ type Provider interface {
 type inprocProvider struct {
 	onFrame func([]byte)
 
-	mu     sync.Mutex
-	dead   bool
-	onGone func()
+	mu           sync.Mutex
+	dead         bool
+	onGone       func()
+	onClientGone func()
 }
 
 func (p *inprocProvider) writeFrame(payload []byte) error {
@@ -73,11 +80,32 @@ func (p *inprocProvider) close() {
 	}
 }
 
+// clientGone is a no-op on a dead provider: its resources are already being
+// released through onGone, and a replaced module's successor starts fresh.
+func (p *inprocProvider) clientGone() {
+	p.mu.Lock()
+	fn, dead := p.onClientGone, p.dead
+	p.mu.Unlock()
+	if fn != nil && !dead {
+		fn()
+	}
+}
+
 // InprocHandle is the plugin host's grip on one registered provider.
 type InprocHandle struct {
 	hub    *Hub
 	plugin string
 	prov   *inprocProvider
+}
+
+// SetOnClientGone registers the provider's client-gone callback. The hub
+// invokes it on its own goroutine while holding the hub lock, so the callback
+// must not synchronously call any Hub method that takes that lock — the
+// plugin host only enqueues onto its event loop from here.
+func (h *InprocHandle) SetOnClientGone(fn func()) {
+	h.prov.mu.Lock()
+	h.prov.onClientGone = fn
+	h.prov.mu.Unlock()
 }
 
 // Deliver forwards a plugin-side payload to the bound client, if any. No
@@ -196,8 +224,10 @@ func (h *Hub) binding(id uint8) *binding {
 }
 
 // dropBindingLocked removes a plugin's binding and notifies its sink. The
-// provider side needs no lifecycle message in v1: it holds one persistent
-// connection and simply sees no traffic while unbound.
+// provider side needs no lifecycle message on the client wire in v1: it holds
+// one persistent connection and simply sees no traffic while unbound. The
+// provider itself is still told in-process (clientGone) so it can release
+// per-client resources.
 //
 // The removal is Info, not Debug: every reason here previously produced no
 // production-visible trace, and a silently vanished binding renders as a
@@ -214,8 +244,17 @@ func (h *Hub) dropBindingLocked(plugin, reason string) {
 		delete(h.bindings, id)
 		notify := fmt.Sprintf(`{"type":"channel_close","channelId":%d}`, id)
 		b.sink.SendJSON([]byte(notify))
+		h.notifyClientGoneLocked(plugin)
 	}
 	slog.Info("transport: binding dropped", "plugin", plugin, "channelId", id, "reason", reason)
+}
+
+// notifyClientGoneLocked tells the plugin's live provider its client is gone.
+// Must be called with h.mu held; a dead or missing provider is a no-op.
+func (h *Hub) notifyClientGoneLocked(plugin string) {
+	if p := h.providers[plugin]; p != nil {
+		p.clientGone()
+	}
 }
 
 // Connected reports whether a provider for the plugin is currently attached —
@@ -243,9 +282,11 @@ func (h *Hub) OpenChannel(sink ClientSink, plugin string) (uint8, error) {
 		// Same client re-opening its own pipe: the card was remounted without
 		// a close frame (closed mid-connecting — no id existed to close with).
 		// Replace silently; notifying the asking client back at itself would
-		// only trip the reconnect state it is climbing out of.
+		// only trip the reconnect state it is climbing out of. The provider
+		// still hears that its old client is gone — the remount starts fresh.
 		delete(h.bindings, id)
 		delete(h.byName, plugin)
+		h.notifyClientGoneLocked(plugin)
 	}
 	if h.nextID >= maxChannelID {
 		return 0, fmt.Errorf("transport: channel id space exhausted")
@@ -308,17 +349,19 @@ func (h *Hub) CloseChannelByName(plugin string) {
 }
 
 // UnbindClient tears down every pipe bound to sink — the WS connection
-// behind it died or was taken over. Providers survive.
+// behind it died or was taken over. Providers survive, but each is told its
+// client is gone (in-process only; see below).
 //
-// No notification is sent, deliberately: every server→client message rides
-// the CURRENT era queue (channelSink SendJSON resolves c.outQ.Load() at send
-// time), so after a takeover a superseded sink's notification would land in
-// the NEW client's queue and pollute it — a name-keyed channel_error would
-// tear down the new client's healthy channel. Channel ids are monotonic and
-// never reused within a hub's lifetime, so stale-notice id collisions are
-// impossible: the reason notifications are forbidden is era pollution, not
-// id reuse. Liveness detection therefore belongs to the client (it pings on
-// its own socket; the server answers only the current connection).
+// No notification is sent on the client wire, deliberately: every
+// server→client message rides the CURRENT era queue (channelSink SendJSON
+// resolves c.outQ.Load() at send time), so after a takeover a superseded
+// sink's notification would land in the NEW client's queue and pollute it —
+// a name-keyed channel_error would tear down the new client's healthy
+// channel. Channel ids are monotonic and never reused within a hub's
+// lifetime, so stale-notice id collisions are impossible: the reason
+// notifications are forbidden is era pollution, not id reuse. Liveness
+// detection therefore belongs to the client (it pings on its own socket; the
+// server answers only the current connection).
 func (h *Hub) UnbindClient(sink ClientSink, reason string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -327,6 +370,7 @@ func (h *Hub) UnbindClient(sink ClientSink, reason string) {
 		if b.sink == sink {
 			delete(h.bindings, id)
 			delete(h.byName, b.plugin)
+			h.notifyClientGoneLocked(b.plugin)
 			n++
 		}
 	}

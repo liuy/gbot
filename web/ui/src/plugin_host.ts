@@ -7,6 +7,7 @@
 //     openChannel: (plugin: string) => Channel
 //     close: () => void             // closes the sheet
 //     headerSlot: () => HTMLElement // header slot the module fills (idempotent)
+//     setFullscreen: (on: boolean) => Promise<void> // browser fullscreen on the veil with the keyboard locked, or the CSS maximize where the API is missing
 //   }): void | (() => void)         // optional cleanup fn
 //
 // Trust model: plugin UI modules run with full page access — installing a
@@ -33,6 +34,7 @@ type MountFn = (
     openChannel: (name: string) => Channel
     close: () => void
     headerSlot: () => HTMLElement
+    setFullscreen: (on: boolean) => Promise<void>
   },
 ) => void | (() => void)
 
@@ -43,9 +45,22 @@ const defaultLoader: RendererLoader = (url) => import(/* @vite-ignore */ url)
 let sheetEl: HTMLElement | null = null
 let cleanup: (() => void) | null = null
 
+// The Keyboard Lock API is Chromium-only and absent from lib.dom. A
+// keyboard object without lock counts as none: setFullscreen would throw
+// synchronously on it, before the module's .catch() can see anything.
+type KeyboardLock = { lock: () => Promise<void>; unlock: () => void }
+function keyboardLock(): KeyboardLock | undefined {
+  const kb = (navigator as Navigator & { keyboard?: Partial<KeyboardLock> }).keyboard
+  return typeof kb?.lock === 'function' ? (kb as KeyboardLock) : undefined
+}
+
 export function closePluginCard(): void {
   cleanup?.()
   cleanup = null
+  // The veil's fullscreenchange listener cannot fire once the veil is gone,
+  // so a fullscreen card's keyboard lock is released here.
+  keyboardLock()?.unlock()
+  if (document.fullscreenElement) void document.exitFullscreen().catch(() => undefined)
   sheetEl?.remove()
   sheetEl = null
 }
@@ -70,18 +85,18 @@ export async function openPluginCard(
   const title = createElement('span', 'min-w-0 truncate text-[13px] font-semibold text-t1 capitalize')
   title.textContent = card.name
   const dot = createElement('span', 'h-[4px] w-[4px] shrink-0 rounded-full bg-t3')
-  // The slot leads the bar (plugin buttons render first, left-to-right via
-  // plain append). It stays bare — header ordering inside the slot and any
-  // spacing tweaks are the module's decisions, same trust boundary as the
-  // rest of the plugin UI; mount() hands the element over via
-  // ctx.headerSlot. items-center aligns the bare span's button with the
-  // title baseline.
-  const slot = createElement('span', 'flex items-center')
+  // The slot is the bar's one flex-1 region: it grows to fill the space
+  // between the dot and ✕ (min-w-0 so a module may scroll horizontally
+  // inside it), and its children lay out left-to-right via plain append.
+  // Its bare flex+items-center default lines a plain append up with the
+  // title; header ordering inside the slot and any spacing tweaks are the
+  // module's decisions, same trust boundary as the rest of the plugin UI;
+  // mount() hands the element over via ctx.headerSlot.
+  const slot = createElement('span', 'flex items-center flex-1 min-w-0')
   const closeBtn = createElement('span', 'text-t3 cursor-pointer px-2 text-[15px]')
   closeBtn.textContent = '✕'
   closeBtn.addEventListener('click', closePluginCard)
-  const spacer = createElement('span', 'flex-1')
-  bar.append(title, dot, slot, spacer, closeBtn)
+  bar.append(title, dot, slot, closeBtn)
   // Transparent: the sheet's themed surface is the card's background. The
   // VNC screen's dark bezel (.vnc-screen) is that console's, not a plugin
   // card's — a plugin paints what it wants over the theme.
@@ -96,7 +111,39 @@ export async function openPluginCard(
     close: closePluginCard,
     // Same element every call: modules keep their reference across mounts.
     headerSlot: () => slot,
+    // Fullscreen is the browser's own on the veil: it hides the browser UI,
+    // sizes the sheet through .vnc-veil:fullscreen, and is the only state in
+    // which Chromium's Keyboard Lock takes Ctrl+W and friends away from the
+    // browser. Returns the browser's promise so a refusal can be seen.
+    // Where the API is missing or the document not allowed fullscreen (a
+    // WebView without custom-view support, iOS Safari) requestFullscreen is
+    // a silent no-op: the sheet takes the VNC console's in-page maximize
+    // (.vnc-max) instead, and there is no lock to take.
+    setFullscreen: (on: boolean): Promise<void> => {
+      if (!document.fullscreenEnabled || typeof veil.requestFullscreen !== 'function') {
+        sheet.classList.toggle('vnc-max', on)
+        return Promise.resolve()
+      }
+      if (on) {
+        void keyboardLock()?.lock().catch(() => undefined)
+        // A refusal gives the lock back: held, it would lock every key of
+        // the next fullscreen (the VNC chip's) that goes through the API.
+        const request = veil.requestFullscreen?.() ?? Promise.reject(new Error('fullscreen unavailable'))
+        return request.catch((e: unknown) => {
+          keyboardLock()?.unlock()
+          throw e
+        })
+      }
+      keyboardLock()?.unlock()
+      return document.fullscreenElement ? document.exitFullscreen() : Promise.resolve()
+    },
   }
+  // The browser can leave fullscreen on its own (Android's back button or
+  // gesture, Esc — held down where the keyboard lock is on): the lock is
+  // released with it.
+  veil.addEventListener('fullscreenchange', () => {
+    if (!document.fullscreenElement) keyboardLock()?.unlock()
+  })
   try {
     const mod = await (opts.loader ?? defaultLoader)(card.ui)
     const maybe = mod.mount(container, ctx)

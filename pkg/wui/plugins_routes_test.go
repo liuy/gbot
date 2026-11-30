@@ -3,6 +3,8 @@ package wui
 import (
 	"encoding/json"
 	"errors"
+	"io"
+	"mime"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -39,6 +41,24 @@ func setupPluginFixture(t *testing.T) *httptest.Server {
 	uiModule := "export function mount(c, ctx) { c.textContent = 'browser ui'; }"
 	if err := os.WriteFile(filepath.Join(plug, "live.js"), []byte(uiModule), 0o600); err != nil {
 		t.Fatal(err)
+	}
+
+	// Vendored assets under assets/ (served by the assets route) and one
+	// file outside it that the route must never hand out.
+	assets := filepath.Join(plug, "assets")
+	if err := os.MkdirAll(filepath.Join(assets, "sub"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for name, body := range map[string]string{
+		"assets/xterm.js":  "export const x = 1",
+		"assets/style.css": ".xterm{}",
+		"assets/data.json": `{"a":1}`,
+		"assets/blob.zzz":  "raw",
+		"secret.txt":       "plugin private",
+	} {
+		if err := os.WriteFile(filepath.Join(plug, filepath.FromSlash(name)), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	// A plugin without protocol must not appear in the list.
@@ -320,5 +340,209 @@ func TestPluginListContentType(t *testing.T) {
 	}
 	if cc := resp.Header.Get("Cache-Control"); !strings.Contains(cc, "no-store") {
 		t.Fatalf("list cache-control = %q", cc)
+	}
+}
+
+// getAsset fetches an asset path and returns the closed-over response and
+// its full body.
+func getAsset(t *testing.T, url string, header map[string]string) (*http.Response, string) {
+	t.Helper()
+	req, err := http.NewRequest(http.MethodGet, url, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for k, v := range header {
+		req.Header.Set(k, v)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return resp, string(body)
+}
+
+// A plugin's vendored bundle is served same-origin from its assets/ dir:
+// the terminal plugin's xterm.js cannot come from a CDN (offline, APK) and
+// must not be bundled into the live-editable ui.js.
+func TestPluginAssetsServedSameOrigin(t *testing.T) {
+	srv := setupPluginFixture(t)
+	resp, body := getAsset(t, srv.URL+"/plugins/browser/assets/xterm.js", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d", resp.StatusCode)
+	}
+	if ct := resp.Header.Get("Content-Type"); ct != "text/javascript; charset=utf-8" {
+		t.Fatalf("content-type = %q", ct)
+	}
+	if cc := resp.Header.Get("Cache-Control"); cc != "no-cache" {
+		t.Fatalf("cache-control = %q", cc)
+	}
+	if body != "export const x = 1" {
+		t.Fatalf("body = %q", body)
+	}
+}
+
+// Large vendored bundles revalidate instead of refetching: a matching
+// If-Modified-Since must answer 304 with no body.
+func TestPluginAssetsConditionalGet(t *testing.T) {
+	srv := setupPluginFixture(t)
+	first, _ := getAsset(t, srv.URL+"/plugins/browser/assets/xterm.js", nil)
+	lm := first.Header.Get("Last-Modified")
+	if lm == "" {
+		t.Fatal("asset response must carry Last-Modified")
+	}
+	second, body := getAsset(t, srv.URL+"/plugins/browser/assets/xterm.js", map[string]string{"If-Modified-Since": lm})
+	if second.StatusCode != http.StatusNotModified {
+		t.Fatalf("conditional status = %d, want 304", second.StatusCode)
+	}
+	if body != "" {
+		t.Fatalf("304 body = %q, want empty", body)
+	}
+}
+
+// Content types follow the extension; unknown ones are opaque bytes.
+func TestPluginAssetsContentTypes(t *testing.T) {
+	srv := setupPluginFixture(t)
+	for path, ct := range map[string]string{
+		"/plugins/browser/assets/style.css": "text/css; charset=utf-8",
+		"/plugins/browser/assets/data.json": "application/json",
+		"/plugins/browser/assets/blob.zzz":  "application/octet-stream",
+	} {
+		resp, body := getAsset(t, srv.URL+path, nil)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("%s: status = %d", path, resp.StatusCode)
+		}
+		if got := resp.Header.Get("Content-Type"); got != ct {
+			t.Fatalf("%s: content-type = %q, want %q", path, got, ct)
+		}
+		if resp.ContentLength != int64(len(body)) || len(body) == 0 {
+			t.Fatalf("%s: body %q must be the file's bytes", path, body)
+		}
+	}
+}
+
+// The assets route must never hand out anything outside assets/. The mux
+// cleans .. segments itself and redirects, so in this fixture (no SPA
+// fallback) the escape ends in a plain 404; in production the redirect
+// target may well be the index.html catch-all — what this pins is that no
+// file content from outside assets/ is ever served, not the status code.
+func TestPluginAssetsRejectsEscape(t *testing.T) {
+	srv := setupPluginFixture(t)
+	for _, path := range []string{
+		"/plugins/browser/assets/..%2Fplugin.json",
+		"/plugins/browser/assets/..%2F..%2Fetc%2Fpasswd",
+		"/plugins/browser/assets/%2Fetc%2Fpasswd",
+		"/plugins/browser/assets/",
+	} {
+		resp, body := getAsset(t, srv.URL+path, nil)
+		if resp.StatusCode != http.StatusNotFound {
+			t.Fatalf("path %q: status = %d, want 404", path, resp.StatusCode)
+		}
+		if strings.Contains(body, "plugin private") || strings.Contains(body, `"name"`) {
+			t.Fatalf("path %q served content from outside assets/: %q", path, body)
+		}
+	}
+}
+
+func TestPluginAssetsUnknownPluginAndMissing(t *testing.T) {
+	srv := setupPluginFixture(t)
+	for _, path := range []string{
+		"/plugins/nope/assets/xterm.js",
+		"/plugins/browser/assets/missing.js",
+		"/plugins/plain/assets/xterm.js",
+	} {
+		resp, _ := getAsset(t, srv.URL+path, nil)
+		if resp.StatusCode != http.StatusNotFound {
+			t.Fatalf("path %q: status = %d, want 404", path, resp.StatusCode)
+		}
+	}
+}
+
+// Directories are not assets, whatever the name says.
+func TestPluginAssetsDirectoryIs404(t *testing.T) {
+	srv := setupPluginFixture(t)
+	for _, path := range []string{"/plugins/browser/assets/sub", "/plugins/browser/assets/sub/"} {
+		resp, _ := getAsset(t, srv.URL+path, nil)
+		if resp.StatusCode != http.StatusNotFound {
+			t.Fatalf("path %q: status = %d, want 404", path, resp.StatusCode)
+		}
+	}
+}
+
+// A file that stats but cannot be opened (here: unreadable mode) is a 404,
+// not a 500. Root reads anything, so the mode trick only holds as a user.
+func TestPluginAssetsUnreadableIs404(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root bypasses file modes")
+	}
+	srv := setupPluginFixture(t)
+	if err := os.Chmod(filepath.Join(discoverRoot(t), "browser", "assets", "xterm.js"), 0o000); err != nil {
+		t.Fatal(err)
+	}
+	resp, _ := getAsset(t, srv.URL+"/plugins/browser/assets/xterm.js", nil)
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("unreadable asset: status = %d, want 404", resp.StatusCode)
+	}
+}
+
+// discoverRoot returns the fixture's plugin dir by asking discovery for it.
+func discoverRoot(t *testing.T) string {
+	t.Helper()
+	list, err := discoverPluginsFn()
+	if err != nil || len(list) == 0 {
+		t.Fatalf("fixture discovery: %v (%d plugins)", err, len(list))
+	}
+	return filepath.Dir(list[0].RootPath)
+}
+
+func TestResolveAssetFileConfinement(t *testing.T) {
+	root := "/plugins/browser"
+	assets := filepath.Join(root, "assets")
+	cases := map[string]string{
+		"xterm.js":         filepath.Join(assets, "xterm.js"),
+		"sub/a.js":         filepath.Join(assets, "sub", "a.js"),
+		"":                 "",
+		".":                "",
+		"..":               "",
+		"../plugin.json":   "",
+		"../../etc/passwd": "",
+		"/etc/passwd":      "",
+		"sub/../../x":      "",
+	}
+	for rel, want := range cases {
+		if got := resolveAssetFile(root, rel); got != want {
+			t.Fatalf("resolveAssetFile(%q) = %q, want %q", rel, got, want)
+		}
+	}
+}
+
+// The route's script and stylesheet types must not follow the host's mime
+// database, which may name them differently (or without a charset). The
+// overrides are non-text on purpose: Go appends charset=utf-8 to any text/*
+// type it stores, which would make the override indistinguishable.
+func TestAssetContentTypeIgnoresSystemMimeTable(t *testing.T) {
+	if err := mime.AddExtensionType(".js", "application/javascript"); err != nil {
+		t.Fatal(err)
+	}
+	if err := mime.AddExtensionType(".mjs", "application/javascript"); err != nil {
+		t.Fatal(err)
+	}
+	if err := mime.AddExtensionType(".css", "application/x-css"); err != nil {
+		t.Fatal(err)
+	}
+	for file, want := range map[string]string{
+		"x.js":   "text/javascript; charset=utf-8",
+		"x.mjs":  "text/javascript; charset=utf-8",
+		"x.css":  "text/css; charset=utf-8",
+		"x.json": "application/json",
+		"x.zzz":  "application/octet-stream",
+	} {
+		if got := assetContentType(file); got != want {
+			t.Fatalf("assetContentType(%q) = %q, want %q", file, got, want)
+		}
 	}
 }

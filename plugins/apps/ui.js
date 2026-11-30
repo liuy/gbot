@@ -214,9 +214,9 @@ export function mount(container, ctx) {
     '@keyframes apps-spin{to{transform:rotate(360deg)}}'
   document.head.append(style)
 
-  // ---- header switcher: fills the host bar's slot, so the two icon buttons
-  // sit right after the title cluster while ✕ stays alone on the right (the
-  // host's flex-1 spacer is this design's margin-left:auto).
+  // ---- header switcher: fills the host bar's slot, the bar's flex-1 region,
+  // so the two icon buttons sit right after the title cluster while ✕ stays
+  // alone on the right.
   const slot = ctx.headerSlot()
   const swApps = el('button', SW_ON)
   swApps.type = 'button'

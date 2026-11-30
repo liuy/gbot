@@ -639,7 +639,7 @@ model-viewer { --progress-bar-color: var(--color-blue); }
 @media (min-width: 700px) { .vnc-sheet { border-radius: 16px; } }
 @keyframes vnc-up { from { transform: translateY(-24px); opacity: .4; } }
 .vnc-screen { flex: 1; position: relative; overflow: hidden; margin: 0 12px 12px; border-radius: 10px; background: linear-gradient(160deg,#1a2530 0%,#0d1218 100%); }
-.vnc-sheet.vnc-max { position: fixed; left: 0; right: 0; top: env(safe-area-inset-top, 0px); bottom: env(safe-area-inset-bottom, 0px); width: auto; height: auto; z-index: 46; border-radius: 0; }
+.vnc-sheet.vnc-max, .vnc-veil:fullscreen .vnc-sheet { position: fixed; left: 0; right: 0; top: env(safe-area-inset-top, 0px); bottom: env(safe-area-inset-bottom, 0px); width: auto; height: auto; z-index: 46; border-radius: 0; }
 /* Anchored at the TOP: with interactive-widget=overlays-content the IME
    covers the screen bottom, and a bottom-anchored focused editable makes
    the browser scroll the page to reveal it on the first keystroke

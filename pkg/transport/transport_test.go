@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -55,13 +56,16 @@ func (m *mockSink) jsonFrames() []string {
 }
 
 // testProvider is the in-process provider double: frames from the client
-// land in recv, provider death fires gone exactly once.
+// land in recv, provider death fires gone exactly once, and clientGone counts
+// every client-gone notification (a count, not a once-flag: the contract is
+// "exactly once per drop", which a flag cannot pin).
 type testProvider struct {
-	hub    *Hub
-	handle *InprocHandle
-	recv   chan []byte
-	gone   chan struct{}
-	once   sync.Once
+	hub        *Hub
+	handle     *InprocHandle
+	recv       chan []byte
+	gone       chan struct{}
+	once       sync.Once
+	clientGone atomic.Int32
 }
 
 func startProvider(t *testing.T, hub *Hub, plugin string) *testProvider {
@@ -73,6 +77,7 @@ func startProvider(t *testing.T, hub *Hub, plugin string) *testProvider {
 	if tp.handle == nil {
 		t.Fatal("RegisterInproc returned nil handle")
 	}
+	tp.handle.SetOnClientGone(func() { tp.clientGone.Add(1) })
 	return tp
 }
 
@@ -721,6 +726,114 @@ func TestProviderGoneFiresOnHubClose(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("hub close must fire the provider gone callback")
 	}
+}
+
+// The provider holding per-client resources (a spawned process) must learn
+// that its client vanished, once per binding drop and never for a drop that
+// already happened.
+func TestClientCloseNotifiesProvider(t *testing.T) {
+	hub := New()
+	defer hub.Close()
+	tp := startProvider(t, hub, "plugA")
+	sink := &mockSink{}
+	id, err := hub.OpenChannel(sink, "plugA")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := tp.clientGone.Load(); n != 0 {
+		t.Fatalf("opening a channel must not notify, got %d", n)
+	}
+	hub.CloseChannel(id)
+	waitReal(t, time.Second, func() bool { return tp.clientGone.Load() == 1 }, "one client-gone notification")
+	if n := tp.clientGone.Load(); n != 1 {
+		t.Fatalf("client-gone count = %d, want exactly 1", n)
+	}
+	hub.CloseChannel(id)
+	if n := tp.clientGone.Load(); n != 1 {
+		t.Fatalf("closing a dropped binding must not notify again, got %d", n)
+	}
+}
+
+func TestClientCloseByNameNotifiesProvider(t *testing.T) {
+	hub := New()
+	defer hub.Close()
+	tp := startProvider(t, hub, "plugA")
+	if _, err := hub.OpenChannel(&mockSink{}, "plugA"); err != nil {
+		t.Fatal(err)
+	}
+	hub.CloseChannelByName("plugA")
+	waitReal(t, time.Second, func() bool { return tp.clientGone.Load() == 1 }, "one client-gone notification")
+	if n := tp.clientGone.Load(); n != 1 {
+		t.Fatalf("client-gone count = %d, want exactly 1", n)
+	}
+}
+
+func TestUnbindClientNotifiesProvider(t *testing.T) {
+	hub := New()
+	defer hub.Close()
+	a := startProvider(t, hub, "plugA")
+	b := startProvider(t, hub, "plugB")
+	sink := &mockSink{}
+	if _, err := hub.OpenChannel(sink, "plugA"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := hub.OpenChannel(sink, "plugB"); err != nil {
+		t.Fatal(err)
+	}
+	hub.UnbindClient(sink, "takeover")
+	waitReal(t, time.Second, func() bool { return a.clientGone.Load() == 1 && b.clientGone.Load() == 1 }, "both providers notified")
+	if a.clientGone.Load() != 1 || b.clientGone.Load() != 1 {
+		t.Fatalf("client-gone counts = (%d, %d), want (1, 1)", a.clientGone.Load(), b.clientGone.Load())
+	}
+}
+
+// The same-sink reopen replaces the abandoned binding: that replacement is
+// one client-gone (the old pipe's client is gone), and the later explicit
+// close is the second.
+func TestReopenSameClientNotifiesProviderOnce(t *testing.T) {
+	hub := New()
+	defer hub.Close()
+	tp := startProvider(t, hub, "plugA")
+	sink := &mockSink{}
+	if _, err := hub.OpenChannel(sink, "plugA"); err != nil {
+		t.Fatal(err)
+	}
+	id, err := hub.OpenChannel(sink, "plugA")
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitReal(t, time.Second, func() bool { return tp.clientGone.Load() == 1 }, "replace notification")
+	if n := tp.clientGone.Load(); n != 1 {
+		t.Fatalf("replace must notify exactly once, got %d", n)
+	}
+	hub.CloseChannel(id)
+	waitReal(t, time.Second, func() bool { return tp.clientGone.Load() == 2 }, "close notification")
+	if n := tp.clientGone.Load(); n != 2 {
+		t.Fatalf("client-gone count after close = %d, want 2", n)
+	}
+}
+
+// A provider that never registered a callback must survive every drop path.
+func TestClientGoneWithoutCallbackIsSafe(t *testing.T) {
+	hub := New()
+	defer hub.Close()
+	handle := hub.RegisterInproc("plugA", func([]byte) {}, nil)
+	if handle == nil {
+		t.Fatal("RegisterInproc returned nil handle")
+	}
+	sink := &mockSink{}
+	id, err := hub.OpenChannel(sink, "plugA")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hub.CloseChannel(id)
+	if _, err := hub.OpenChannel(sink, "plugA"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := hub.OpenChannel(sink, "plugA"); err != nil {
+		t.Fatal(err)
+	}
+	hub.UnbindClient(sink, "takeover")
 }
 
 // TestDeliverWithoutBindingWarns pins the observability contract: a reply

@@ -46,12 +46,18 @@ type ProtocolRunner struct {
 	// RunOnLoop — loop-serialized on both ends.
 	frameCB func(string)
 
+	// closeCB is the module's "client gone" callback. Like frameCB it is
+	// written on the loop; the hub's clientGone (hub goroutine, hub lock
+	// held) only enqueues a loop job that reads it.
+	closeCB func()
+
 	// serviceStateFn backs host.serviceState. Set after load by the app
 	// wiring (it needs the runners first) and read on the loop, hence under mu.
 	serviceStateFn func(plugin, id string) (ServiceState, bool)
 
 	mu    sync.Mutex
 	conns map[*hostConn]struct{}
+	procs map[*hostProc]struct{}
 	dead  bool
 }
 
@@ -64,7 +70,7 @@ func LoadProtocol(mod ProtocolModule, hub *transport.Hub) (*ProtocolRunner, erro
 	if err != nil {
 		return nil, fmt.Errorf("protocol %s: %w", mod.Plugin, err)
 	}
-	r := &ProtocolRunner{Plugin: mod.Plugin, hub: hub, conns: make(map[*hostConn]struct{})}
+	r := &ProtocolRunner{Plugin: mod.Plugin, hub: hub, conns: make(map[*hostConn]struct{}), procs: make(map[*hostProc]struct{})}
 
 	var loadErr error
 	r.loop = eventloop.NewEventLoop(eventloop.EnableConsole(false))
@@ -91,9 +97,21 @@ func LoadProtocol(mod ProtocolModule, hub *transport.Hub) (*ProtocolRunner, erro
 		// Replaced or hub-closed: stop timers and conns so the loop can
 		// wind down. StopNoWait because this fires on hub goroutines that
 		// may hold the hub mutex — a blocking Stop could deadlock against
-		// a queued job calling back into the hub.
+		// a queued job calling back into the hub. Procs go first: they are
+		// killed outside the loop, and once the loop stops their exit
+		// callbacks could never run anyway.
+		r.closeProcs()
 		r.loop.StopNoWait()
 		r.closeConns()
+	})
+	// Fires on the hub goroutine under the hub lock: only a loop job may
+	// touch the VM, and RunOnLoop never blocks.
+	r.handle.SetOnClientGone(func() {
+		r.loop.RunOnLoop(func(*goja.Runtime) {
+			if r.closeCB != nil {
+				r.closeCB()
+			}
+		})
 	})
 
 	// Start() re-launches the loop in the background, running until Stop —
@@ -112,7 +130,7 @@ func readFileOrEmpty(path string) (string, error) {
 }
 
 // Close tears the runner down: hub registration first (clients see the pipe
-// drop), then connections, then the loop and its timers.
+// drop), then connections and processes, then the loop and its timers.
 func (r *ProtocolRunner) Close() {
 	r.mu.Lock()
 	r.dead = true
@@ -121,6 +139,7 @@ func (r *ProtocolRunner) Close() {
 		r.handle.Close()
 	}
 	r.closeConns()
+	r.closeProcs()
 	r.loop.Terminate()
 }
 
@@ -306,6 +325,13 @@ func (r *ProtocolRunner) registerGlobals(vm *goja.Runtime, config map[string]any
 		return err
 	}
 
+	// spawn(opts) → Promise<Proc> (Node child_process.spawn shape). A Promise
+	// for the same reason as dial: fork/exec runs off the loop so a slow
+	// exec never stalls the module, and a bad opts rejects like fetch.
+	if err := hostObj.Set("spawn", r.spawnFunc(vm)); err != nil {
+		return err
+	}
+
 	// channel(name?) → pipe object. The channel IS the plugin's single pipe
 	// (name is a label only — the client opens it as openChannel('<plugin>'),
 	// which must equal the plugin's manifest name).
@@ -324,6 +350,17 @@ func (r *ProtocolRunner) registerGlobals(vm *goja.Runtime, config map[string]any
 		_ = obj.Set("onMessage", func(call goja.FunctionCall) goja.Value {
 			if fn, ok := goja.AssertFunction(call.Argument(0)); ok {
 				r.frameCB = func(s string) { _, _ = fn(goja.Undefined(), r.vm.ToValue(s)) }
+			}
+			return goja.Undefined()
+		})
+		// onClose(cb): the bound client went away (card closed, WS dropped or
+		// taken over). Only the bound→unbound transition is reported; the
+		// channel outlives clients, so there is nothing to replay for a late
+		// registration. A non-function argument leaves any existing callback
+		// in place.
+		_ = obj.Set("onClose", func(call goja.FunctionCall) goja.Value {
+			if fn, ok := goja.AssertFunction(call.Argument(0)); ok {
+				r.closeCB = func() { _, _ = fn(goja.Undefined()) }
 			}
 			return goja.Undefined()
 		})

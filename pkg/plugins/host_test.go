@@ -811,6 +811,41 @@ func (c *captureHandler) Handle(_ context.Context, r slog.Record) error {
 func (c *captureHandler) WithAttrs([]slog.Attr) slog.Handler { return c }
 func (c *captureHandler) WithGroup(string) slog.Handler      { return c }
 
+// count snapshots how many captured messages equal want exactly.
+func (c *captureHandler) count(want string) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	n := 0
+	for _, m := range c.msgs {
+		if m == want {
+			n++
+		}
+	}
+	return n
+}
+
+// messages snapshots every captured message.
+func (c *captureHandler) messages() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]string(nil), c.msgs...)
+}
+
+// waitReal polls cond on REAL time until it holds or d elapses. The plugin
+// host bridges hub events onto its event loop from other goroutines, so there
+// is no channel to select on — a bounded poll is the only honest wait.
+func waitReal(t *testing.T, d time.Duration, cond func() bool, what string) {
+	t.Helper()
+	deadline := time.Now().Add(d)     // REAL-TIME
+	for time.Now().Before(deadline) { // REAL-TIME
+		if cond() {
+			return
+		}
+		time.Sleep(5 * time.Millisecond) // REAL-TIME
+	}
+	t.Fatalf("timeout waiting for %s", what)
+}
+
 func TestHostLogJoinsArgs(t *testing.T) {
 	capH := &captureHandler{}
 	old := slog.Default()
@@ -834,6 +869,84 @@ ch.onMessage(function(m) { ch.send(m) })
 	if !found {
 		t.Fatalf("log output not joined as expected: %q", capH.msgs)
 	}
+}
+
+// captureLogs swaps the default logger for a message capturer for the rest
+// of the test.
+func captureLogs(t *testing.T) *captureHandler {
+	t.Helper()
+	capH := &captureHandler{}
+	old := slog.Default()
+	slog.SetDefault(slog.New(capH))
+	t.Cleanup(func() { slog.SetDefault(old) })
+	return capH
+}
+
+// The channel's onClose is the module's only signal that its client is gone
+// (card closed, WS dropped): it must fire once per bound→unbound transition
+// and never for a binding that already dropped.
+func TestHostChannelOnCloseFiresOnClientClose(t *testing.T) {
+	capH := captureLogs(t)
+	e := loadWith(t, `
+var ch = host.channel()
+ch.onClose(function() { host.log('client-gone') })
+`)
+	e.hub.CloseChannel(e.id)
+	waitReal(t, 3*time.Second, func() bool { return capH.count("protocol: client-gone") == 1 }, "one onClose log")
+	if n := capH.count("protocol: client-gone"); n != 1 {
+		t.Fatalf("onClose fired %d times, want exactly 1", n)
+	}
+	e.hub.CloseChannel(e.id)
+	time.Sleep(200 * time.Millisecond) // REAL-TIME: settle window for "no second onClose"
+	if n := capH.count("protocol: client-gone"); n != 1 {
+		t.Fatalf("closing a dropped binding must not fire onClose again, got %d", n)
+	}
+}
+
+func TestHostChannelOnCloseFiresOnUnbindClient(t *testing.T) {
+	capH := captureLogs(t)
+	e := loadWith(t, `
+var ch = host.channel()
+ch.onClose(function() { host.log('client-gone') })
+`)
+	e.hub.UnbindClient(e.sink, "test")
+	waitReal(t, 3*time.Second, func() bool { return capH.count("protocol: client-gone") == 1 }, "one onClose log")
+	if n := capH.count("protocol: client-gone"); n != 1 {
+		t.Fatalf("onClose fired %d times, want exactly 1", n)
+	}
+}
+
+// A non-function argument is a module bug that must neither panic nor clear
+// a callback registered afterwards.
+func TestHostChannelOnCloseIgnoresNonFunction(t *testing.T) {
+	capH := captureLogs(t)
+	e := loadWith(t, `
+var ch = host.channel()
+ch.onClose(42)
+ch.onClose(function() { host.log('real-cb') })
+`)
+	e.hub.CloseChannel(e.id)
+	waitReal(t, 3*time.Second, func() bool { return capH.count("protocol: real-cb") == 1 }, "onClose log")
+	if n := capH.count("protocol: real-cb"); n != 1 {
+		t.Fatalf("onClose fired %d times, want exactly 1", n)
+	}
+}
+
+// Without onClose the client-gone path must still be a clean no-op and the
+// pipe must reopen for the next client.
+func TestHostChannelWithoutOnCloseReopensCleanly(t *testing.T) {
+	e := loadWith(t, `
+var ch = host.channel()
+ch.onMessage(function(m) { ch.send('back:' + m) })
+`)
+	e.hub.CloseChannel(e.id)
+	newID, err := e.hub.OpenChannel(e.sink, "plug")
+	if err != nil {
+		t.Fatalf("reopen after close: %v", err)
+	}
+	e.id = newID
+	e.send("again")
+	e.want(t, "back:again")
 }
 
 func TestHostFetchTruncatesLargeBody(t *testing.T) {

@@ -159,9 +159,9 @@ export function mount(container, ctx) {
   status.textContent = 'connecting…'
   container.append(canvas, hidden, status)
   // Keyboard toggle lives in the HOST header row (outside the viewport):
-  // the host hands over an empty slot via ctx.headerSlot(); this module
-  // takes over its layout (right-aligned, host-gap spacing) and drops the
-  // button in, keeping the focus-highlight logic.
+  // the host hands over the bar's flex-1 slot via ctx.headerSlot(); this
+  // module takes over its layout (host-gap spacing) and drops the button
+  // in, keeping the focus-highlight logic.
   // Focusing the hidden input summons the mobile soft keyboard. Not on
   // canvas taps — every scroll/pan would pop the keyboard.
   const kbBtn = el('button', 'cursor-pointer px-1 select-none flex items-center text-t2')
