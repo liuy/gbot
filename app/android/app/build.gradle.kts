@@ -50,6 +50,12 @@ android {
 			isIncludeAndroidResources = true
 		}
 	}
+	lint {
+		// targetSdk 28 is deliberate: it keeps the W^X exemption that the
+		// sideload-only APK depends on, and Play's target-API rule does not
+		// apply to apps distributed outside the store.
+		warning += "ExpiredTargetSdkVersion"
+	}
 }
 
 // Jacoco offline instrumentation.

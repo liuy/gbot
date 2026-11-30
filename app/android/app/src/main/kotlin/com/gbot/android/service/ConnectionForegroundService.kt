@@ -55,11 +55,12 @@ class ConnectionForegroundService : Service() {
 
         /**
          * Events URI for the loop to dial. Origin-form hosts (https://machine.ts.net)
-         * carry their own scheme and port: the event stream rides wss/ws alongside
-         * the page, and the port extra is ignored; bare hosts keep the legacy
-         * ws://host:port form. Trailing slashes are trimmed so an origin saved as
-         * "https://host/" cannot grow a "//ws" path. Null when the built URI does
-         * not parse — the caller backs off and retries instead of crashing.
+         * carry their own scheme: the event stream rides wss/ws alongside the page,
+         * and an authority without its own port takes the entered port (bare hosts
+         * keep the legacy ws://host:port form). Trailing slashes are trimmed so an
+         * origin saved as "https://host/" cannot grow a "//ws" path. Null when the
+         * built URI does not parse — the caller backs off and retries instead of
+         * crashing.
          */
         internal fun buildEventsUri(host: String, port: Int): URI? = try {
             // A scheme authority without its own port takes the entered port
@@ -84,10 +85,20 @@ class ConnectionForegroundService : Service() {
             null
         }
 
-        // Origin-form hosts carry their port inside the string, so appending
-        // the port extra there would be noise — logs show them verbatim.
-        internal fun targetLabel(host: String, port: Int): String =
-            if (host.contains("://")) host else "$host:$port"
+        // Connection label: bare hosts append the port; a scheme host whose
+        // authority lacks its own port dials the entered port (see
+        // buildEventsUri), so the label names what is actually dialed; an
+        // authority with its own port shows verbatim.
+        internal fun targetLabel(host: String, port: Int): String {
+            val scheme = Regex("^(https?://)([^/?#]+)((?:/.*)?)$").find(host)
+                ?: return "$host:$port"
+            val hostport = scheme.groupValues[2].substringAfterLast('@')
+            return if (Regex(":\\d*$").containsMatchIn(hostport) || port <= 0) {
+                host
+            } else {
+                "${scheme.groupValues[1]}${scheme.groupValues[2]}:$port"
+            }
+        }
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -135,10 +146,12 @@ class ConnectionForegroundService : Service() {
                     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
                 )
             )
-        // Origin-form hosts carry their port inside the string — "on port %d"
-        // would name a port the connection does not use.
+        // Bare hosts append the port. A scheme host whose authority lacks its
+        // own port dials the entered port (see buildEventsUri) — the
+        // notification then names the real origin, port included, via
+        // targetLabel's merged form.
         val contentText = if (host.contains("://")) {
-            getString(R.string.notification_text_origin, host)
+            getString(R.string.notification_text_origin, targetLabel(host, port))
         } else {
             getString(R.string.notification_text, port)
         }

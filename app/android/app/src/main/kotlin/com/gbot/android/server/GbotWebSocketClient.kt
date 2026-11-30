@@ -4,9 +4,11 @@ import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import android.util.Log
+import androidx.core.content.FileProvider
 import com.google.gson.Gson
 import com.google.gson.JsonObject
 import com.google.gson.JsonSyntaxException
@@ -82,8 +84,12 @@ class GbotWebSocketClient(
     private var transfer: FileTransferSession? = null
     private val transfersLock = Any()
 
+    // The download sink for receive_file_start. MediaStore.Downloads is API
+    // 29+; on API 28 the file lands in the app's external files dir and goes
+    // out as a FileProvider uri (file_paths.xml's "downloads" entry) so the
+    // installer/viewer still gets a content uri.
     internal var openDownloadStream: (name: String, size: Long) -> DownloadSink? =
-        { name, size -> openMediaStoreDownload(name, size) }
+        { name, size -> openDownloadTarget(name, size) }
     internal val downloads = mutableMapOf<String, OutputStream>()
     internal data class DownloadSink(val output: OutputStream, val uri: Uri)
 
@@ -252,9 +258,10 @@ class GbotWebSocketClient(
     // MediaStore.Downloads publishes the file under the public Downloads/gbot
     // directory so it shows in the user's file manager. RELATIVE_PATH places the
     // row; openOutputStream returns the streaming sink that binary frames write to.
-    private fun openMediaStoreDownload(name: String, size: Long): DownloadSink? {
+    private fun openDownloadTarget(name: String, size: Long): DownloadSink? {
         val ctx = appContext
             ?: throw IllegalStateException("appContext not set; call setContext() before connect")
+        if (Build.VERSION.SDK_INT < 29) return openLegacyDownload(ctx, name)
         val values = ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, name)
             put(MediaStore.MediaColumns.MIME_TYPE, mimeTypeFor(name))
@@ -266,6 +273,18 @@ class GbotWebSocketClient(
         ) ?: return null
         val output = ctx.contentResolver.openOutputStream(uri, "w") ?: return null
         return DownloadSink(output, uri)
+    }
+
+    // API-28 fallback: no MediaStore.Downloads, no storage permission needed —
+    // the app's own external files dir is always writable, and the FileProvider
+    // (file_paths.xml "downloads", which maps .../files/Download) hands the
+    // finished file to the installer/viewer as a content uri.
+    private fun openLegacyDownload(ctx: Context, name: String): DownloadSink? {
+        val dir = File(ctx.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "gbot")
+        if (!dir.exists() && !dir.mkdirs()) return null
+        val file = File(dir, name)
+        val uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", file)
+        return DownloadSink(file.outputStream(), uri)
     }
 
     private fun installFromUri(uri: Uri) {

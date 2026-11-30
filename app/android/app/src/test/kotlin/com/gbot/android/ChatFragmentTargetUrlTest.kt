@@ -43,6 +43,11 @@ class ChatFragmentTargetUrlTest {
             .isEqualTo("https://machine.ts.net:8443/")
         assertThat(ChatFragment.buildTargetUrl("remote", "http://nas.box:9000/base", 1))
             .isEqualTo("http://nas.box:9000/base/")
+        // Anchored: a scheme embedded mid-host is a bare host.
+        assertThat(ChatFragment.buildTargetUrl("remote", "evil.box/https://inner", 9000))
+            .isEqualTo("http://evil.box/https://inner:9000/")
+        assertThat(ChatFragment.buildTargetUrl("remote", "http://[::1]:9000", 1))
+            .isEqualTo("http://[::1]:9000/")
     }
 
     @Test

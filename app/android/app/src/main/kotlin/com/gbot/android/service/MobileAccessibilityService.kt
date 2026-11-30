@@ -415,6 +415,12 @@ class MobileAccessibilityService : AccessibilityService() {
     // --- Screenshot ---
 
     private fun executeScreenshot(params: JsonObject?): CommandResponse {
+        // takeScreenshot landed in API 30 and there is no accessibility
+        // screenshot API below it — degrade with an explicit error instead of
+        // crashing the service on older devices.
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            return CommandResponse.error(null, "Screenshot requires Android 11+")
+        }
         val quality = params?.get("quality")?.asInt ?: 80
         val latch = CountDownLatch(1)
         var resultBitmap: Bitmap? = null

@@ -166,12 +166,12 @@ class ConnectionForegroundServiceDownloadRenderTest {
 	}
 
 	@Test
-	fun buildStatusNotification_originHostRendersTheOriginNotThePort() {
-		// The port extra is meaningless for an origin host — naming it would
-		// point the user at a port the connection does not use.
+	fun buildStatusNotification_originHostRendersTheDialedOrigin() {
+		// A scheme authority without its own port dials the entered port —
+		// the status text names that real origin (targetLabel's merged form).
 		val idle = service.buildStatusNotification("https://machine.ts.net", 8765, ArtifactDownloader.DownloadState.Idle)
 		assertThat(idle.extras.getString(Notification.EXTRA_TEXT))
-			.isEqualTo("Connected to gbot at https://machine.ts.net")
+			.isEqualTo("Connected to gbot at https://machine.ts.net:8765")
 
 		val downloading = service.buildStatusNotification(
 			"https://machine.ts.net",
@@ -179,7 +179,7 @@ class ConnectionForegroundServiceDownloadRenderTest {
 			ArtifactDownloader.DownloadState.Downloading("big.bin", 10, 100, 123L),
 		)
 		assertThat(downloading.extras.getString(Notification.EXTRA_TEXT))
-			.isEqualTo("Connected to gbot at https://machine.ts.net")
+			.isEqualTo("Connected to gbot at https://machine.ts.net:8765")
 	}
 
 	private fun freeUnusedPort(): Int =

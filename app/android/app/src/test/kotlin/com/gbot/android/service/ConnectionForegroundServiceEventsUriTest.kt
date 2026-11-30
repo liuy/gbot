@@ -53,9 +53,13 @@ class ConnectionForegroundServiceEventsUriTest {
     }
 
     @Test
-    fun targetLabel_originHostShowsVerbatim_bareHostAppendsThePort() {
+    fun targetLabel_namesWhatIsActuallyDialed() {
+        // A scheme authority without its own port dials the entered port —
+        // the label carries it too.
         assertThat(ConnectionForegroundService.targetLabel("https://machine.ts.net", 8765))
-            .isEqualTo("https://machine.ts.net")
+            .isEqualTo("https://machine.ts.net:8765")
+        assertThat(ConnectionForegroundService.targetLabel("https://machine.ts.net:8443", 1))
+            .isEqualTo("https://machine.ts.net:8443")
         assertThat(ConnectionForegroundService.targetLabel("192.168.1.5", 9000))
             .isEqualTo("192.168.1.5:9000")
     }
