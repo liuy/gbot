@@ -37,6 +37,23 @@ Section "Install"
     ; PortableGit's cmd/ directory (git.cmd, etc.) contains Windows CMD
     ; wrappers; gbot invokes bash.exe directly via bin/, so cmd/ is omitted.
 
+    ; Plugins install to the user profile, not $INSTDIR: gbot scans
+    ; %USERPROFILE%\.gbot\plugins. Mirror semantics — RMDir before each copy
+    ; so files renamed or removed upstream never linger in the installed copy
+    ; (matches the rm+cp install-plugin behavior on Linux). data/ is user
+    ; data (OC volumes/keys) and is never touched here.
+    CreateDirectory "$PROFILE\.gbot"
+    CreateDirectory "$PROFILE\.gbot\plugins"
+    RMDir /r "$PROFILE\.gbot\plugins\apps"
+    SetOutPath "$PROFILE\.gbot\plugins\apps"
+    File /r "staging\plugins\apps\*.*"
+    RMDir /r "$PROFILE\.gbot\plugins\terminal"
+    SetOutPath "$PROFILE\.gbot\plugins\terminal"
+    File /r "staging\plugins\terminal\*.*"
+    RMDir /r "$PROFILE\.gbot\plugins\browser"
+    SetOutPath "$PROFILE\.gbot\plugins\browser"
+    File /r "staging\plugins\browser\*.*"
+
     ; Start Menu shortcut — runs gbot.exe -d (Wails GUI mode)
     CreateDirectory "$SMPROGRAMS\GBot"
     CreateShortCut "$SMPROGRAMS\GBot\GBot.lnk" "$INSTDIR\gbot.exe" "-d" "$INSTDIR\gbot.exe" 0
@@ -95,6 +112,12 @@ Section "Uninstall"
     RMDir /r "$INSTDIR\usr"
     RMDir /r "$INSTDIR\mingw64"
     RMDir /r "$INSTDIR\etc"
+
+    ; Remove plugin code dirs only: plugins\data (OC volumes/keys) and
+    ; .gbot itself (settings/sessions live there) must survive the uninstall.
+    RMDir /r "$PROFILE\.gbot\plugins\apps"
+    RMDir /r "$PROFILE\.gbot\plugins\terminal"
+    RMDir /r "$PROFILE\.gbot\plugins\browser"
 
     ; Remove shortcuts
     Delete "$SMPROGRAMS\GBot\GBot.lnk"

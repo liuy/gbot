@@ -84,13 +84,23 @@ if [ -z "${RG_EXE}" ]; then
 fi
 cp "${RG_EXE}" "${STAGING}/bin/rg.exe"
 
-# 5. Verify bundle
+# 5. Stage plugins — per-directory copy only: plugins/data holds user
+# data (OC volumes/keys) and must never enter the bundle.
+mkdir -p "${STAGING}/plugins"
+cp -r "${ROOT}/plugins/apps" "${STAGING}/plugins/apps"
+cp -r "${ROOT}/plugins/terminal" "${STAGING}/plugins/terminal"
+cp -r "${ROOT}/plugins/browser" "${STAGING}/plugins/browser"
+
+# 6. Verify bundle
 echo "Verifying bundle contents..."
-for f in gbot.exe bin/bash.exe bin/rg.exe bin/git.exe usr/bin/ls.exe mingw64/bin/git.exe; do
+for f in gbot.exe bin/bash.exe bin/rg.exe bin/git.exe usr/bin/ls.exe mingw64/bin/git.exe \
+    plugins/apps/plugin.json plugins/terminal/plugin.json plugins/browser/plugin.json; do
     [ -f "${STAGING}/${f}" ] || { echo "ERROR: missing ${f}" >&2; exit 1; }
 done
+# data/ is runtime state (OC volume, secrets) and must never ship.
+[ ! -e "${STAGING}/plugins/data" ] || { echo "ERROR: plugins/data must not ship" >&2; exit 1; }
 
-# 6. Build NSIS installer
+# 7. Build NSIS installer
 echo "Building NSIS installer..."
 makensis -V2 "${ROOT}/build/gbot.nsi"
 
