@@ -1183,11 +1183,11 @@ export function createSettingsPage(): SettingsPageHandles {
   remoteBackBtn.addEventListener('click', () => showRemoteForm(false))
   remoteAddBtn.addEventListener('click', () => openRemoteForm(-1))
 
-  // One save persists the WHOLE list (both backends are whole-list). Returns
-  // false when the save did not land — a bridge rejection (Kotlin toasted the
-  // reason) or a storage failure (toasted here); the caller must skip the
-  // saved-toast AND keep the form open.
-  const persistRemotes = (next: typeof remotes): boolean => {
+  // One save persists the WHOLE list (both backends are whole-list). A save
+  // that did not land returns early — a bridge rejection (Kotlin toasted the
+  // reason) or a storage failure (toasted here) — so the saved toast and the
+  // form close never run.
+  const persistRemotes = (next: typeof remotes): void => {
     const payload = next.map((r) => ({
       name: r.name,
       host: r.host,
@@ -1198,14 +1198,13 @@ export function createSettingsPage(): SettingsPageHandles {
       ok = targetStore.save(payload)
     } catch {
       toast(t('remoteSaveFailed'))
-      return false
+      return
     }
-    if (!ok) return false // the bridge toasted its own reason
+    if (!ok) return // the bridge toasted its own reason
     remotes = next
     renderRemoteList()
     showRemoteForm(false)
     toast(t('remoteSaved'))
-    return true
   }
 
   remoteSaveBtn.addEventListener('click', () => {
@@ -1261,15 +1260,15 @@ export function createSettingsPage(): SettingsPageHandles {
   remoteCard.append(remoteList, remoteAddBtn, remoteForm)
 
   // Prefill from the store's raw list (sync, JSON array string, '[]' on both
-  // backends when nothing is saved). Malformed payload leaves an empty list —
-  // the card is still usable via +.
+  // backends when nothing is saved). A malformed payload — unparseable, or
+  // valid JSON that is not an array (no .map) — leaves an empty list; the
+  // card is still usable via +.
   try {
     const parsed = JSON.parse(targetStore.rawList()) as {
       name?: string
       host?: string
       port?: number
     }[]
-    if (!Array.isArray(parsed)) throw new Error('malformed payload')
     remotes = parsed.map((e) => ({
       name: e.name ?? '',
       host: e.host ?? '',

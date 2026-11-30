@@ -2081,18 +2081,23 @@ describe('remote endpoints card (web store)', () => {
     expect(entries(page).map(entryName)).toEqual(['studio'])
   })
 
-  it('malformed stored JSON leaves an empty, still-usable list', async () => {
-    localStorage.setItem('wui_remotes', 'not json')
-    const page = await openPage(makeFetchHandler({ payload: PAYLOAD }))
-    expect(entries(page)).toHaveLength(0)
-    addBtn(page).click()
-    expect(formVisible(page)).toBe(true)
-    fill(page, 'nas', 'nas.box.local', '9000')
-    clickSave(page)
-    await flushMicrotasks()
-    expect(localStorage.getItem('wui_remotes')).toBe('[{"name":"nas","host":"nas.box.local","port":9000}]')
-    expect(toastText(page)).toBe('Saved')
-  })
+  // Unparseable text and valid JSON that is not an array (it has no .map)
+  // must land in the same place: an empty list the + form can still fill.
+  it.each(['not json', '{"not":"an array"}', 'null'])(
+    'malformed stored JSON (%j) leaves an empty, still-usable list',
+    async (stored) => {
+      localStorage.setItem('wui_remotes', stored)
+      const page = await openPage(makeFetchHandler({ payload: PAYLOAD }))
+      expect(entries(page)).toHaveLength(0)
+      addBtn(page).click()
+      expect(formVisible(page)).toBe(true)
+      fill(page, 'nas', 'nas.box.local', '9000')
+      clickSave(page)
+      await flushMicrotasks()
+      expect(localStorage.getItem('wui_remotes')).toBe('[{"name":"nas","host":"nas.box.local","port":9000}]')
+      expect(toastText(page)).toBe('Saved')
+    },
+  )
 
   it('a storage failure toasts Save failed and keeps the form open', async () => {
     const page = await openPage(makeFetchHandler({ payload: PAYLOAD }))
