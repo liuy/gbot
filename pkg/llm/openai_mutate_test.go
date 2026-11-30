@@ -1163,15 +1163,25 @@ func TestOpenAIStream_CanceledCtxChains(t *testing.T) {
 }
 
 // Zero idle timeout: no reader timeout; slow gaps survive; the parser
-// goroutine delivers events while the stream is in flight.
+// goroutine delivers events while the stream is in flight. The server holds
+// the tail until the test has the first event, so "in flight" is something
+// the test observes rather than a deadline it races: a parser that only
+// forwards after the stream ends can never see the stream end.
 func TestOpenAIStream_ZeroIdleTimeoutAndEarlyDelivery(t *testing.T) {
 	t.Parallel()
 
+	release := make(chan struct{})
 	p, srv := newOpenAIMutServer(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.(http.Flusher).Flush()
 		_, _ = w.Write([]byte(`data: {"choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]}` + "\n\n"))
 		w.(http.Flusher).Flush()
+		select {
+		case <-release:
+		case <-r.Context().Done():
+			return
+		}
+		// A gap the zero idle timeout must survive.
 		select {
 		case <-time.After(200 * time.Millisecond):
 		case <-r.Context().Done():
@@ -1191,9 +1201,10 @@ func TestOpenAIStream_ZeroIdleTimeoutAndEarlyDelivery(t *testing.T) {
 		if !ok || evt.Type != "message_start" {
 			t.Fatalf("first = %+v ok=%v, want message_start while in flight", evt, ok)
 		}
-	case <-time.After(200 * time.Millisecond):
+	case <-time.After(10 * time.Second):
 		t.Fatal("no early delivery — parser not concurrent")
 	}
+	close(release)
 	sawStop := false
 	for evt := range ch {
 		if evt.Error != nil {

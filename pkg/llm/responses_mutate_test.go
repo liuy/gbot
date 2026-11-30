@@ -1120,19 +1120,26 @@ func TestResponsesStream_ZeroIdleTimeout(t *testing.T) {
 	}
 }
 
-// The parser goroutine delivers events while the stream is in flight.
+// The parser goroutine delivers events while the stream is in flight. The
+// server holds the tail until the test has the first event, so "in flight"
+// is something the test observes rather than a deadline it races: a parser
+// that only forwards after the stream ends can never see the stream end.
 func TestResponsesStream_ParserDeliversEarly(t *testing.T) {
 	t.Parallel()
 
+	release := make(chan struct{})
 	p, srv := newResponsesMutServer(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		_, _ = w.Write([]byte("data: {\"type\":\"response.created\",\"response\":{\"id\":\"r\"}}\n\n"))
 		w.(http.Flusher).Flush()
-		// Hold scales with the client window (2:1): a parser that only
-		// forwards after the stream ends still cannot deliver inside the
-		// window, so the concurrency contract keeps its resolution.
 		select {
-		case <-time.After(2 * time.Second):
+		case <-release:
+		case <-r.Context().Done():
+			return
+		}
+		// A gap the zero idle timeout must survive.
+		select {
+		case <-time.After(200 * time.Millisecond):
 		case <-r.Context().Done():
 			return
 		}
@@ -1150,13 +1157,10 @@ func TestResponsesStream_ParserDeliversEarly(t *testing.T) {
 		if !ok || evt.Type != "message_start" {
 			t.Fatalf("first = %+v ok=%v, want message_start", evt, ok)
 		}
-		// 1s, not 200ms: under make-check's full load (race detector +
-		// parallel packages) the parser goroutine can lose 200ms to
-		// scheduling. Still half the server's 2s hold, so a batch-mode
-		// parser cannot sneak inside the window.
-	case <-time.After(1 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("no early delivery — parser not concurrent")
 	}
+	close(release)
 	for range ch {
 	}
 }
