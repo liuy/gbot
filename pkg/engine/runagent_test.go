@@ -401,7 +401,7 @@ func TestEngine_RunAgent_NestedSubAgent_Allowed(t *testing.T) {
 	mp := &mockProvider{}
 	// Sub-engine 1 turn 1: emit an Agent tool_use to spawn a grandchild.
 	mp.addResponse(toolUseStreamEvents("test", "call_sub1_agent", "Agent",
-		`{"description":"grandchild","prompt":"explore"}`), nil)
+		`{"description":"grandchild","prompt":"explore","subagent_type":"General"}`), nil)
 	// Grandchild turn: a single text response.
 	mp.addResponse(textStreamEvents("test", "grandchild done"), nil)
 	// Sub-engine 1 turn 2: final text after grandchild returns.

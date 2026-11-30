@@ -269,7 +269,7 @@ func TestWireEngine_ProducerOrigins(t *testing.T) {
 	eng.SetToolRefs(refs)
 
 	if _, err := refs.Agent.Call(context.Background(),
-		json.RawMessage(`{"prompt":"do it","description":"producer origin probe","run_in_background":true}`),
+		json.RawMessage(`{"prompt":"do it","description":"producer origin probe","subagent_type":"General","run_in_background":true}`),
 		&tool.ToolUseContext{ToolUseID: "tu-probe"}); err != nil {
 		t.Fatalf("Agent.Call(background): %v", err)
 	}
@@ -484,7 +484,7 @@ func TestWireEngine_AgentFactory_SimplePrompt(t *testing.T) {
 	// Trigger the factory via AgentTool.Run
 	agentInput, _ := json.Marshal(map[string]any{
 		"prompt":        "say hello",
-		"agent_type":    "General",
+		"subagent_type": "General",
 		"system_prompt": "You are a test agent.",
 	})
 	result, err := refs.Agent.Call(context.Background(), agentInput, &tool.ToolUseContext{
@@ -529,11 +529,11 @@ func TestWireEngine_AgentFactory_ForkMessages(t *testing.T) {
 	WireEngine(eng, refs, deps.McpReg)
 	eng.SetToolRefs(refs)
 
-	// Trigger factory with fork=true (which sets opts.ForkMessages via callFork)
+	// Trigger factory with fork=true (which sets opts.ForkMessages via callFork).
+	// No subagent_type: fork plus a type is contradictory input the tool rejects.
 	agentInput, _ := json.Marshal(map[string]any{
 		"fork":          true,
 		"description":   "test fork",
-		"subagent_type": "General",
 		"prompt":        "test prompt",
 		"system_prompt": "You are a forked agent.",
 	})
@@ -613,7 +613,7 @@ func TestWireEngine_AgentFactory_CancelledContext(t *testing.T) {
 
 	agentInput, _ := json.Marshal(map[string]any{
 		"prompt":        "should be cancelled",
-		"agent_type":    "General",
+		"subagent_type": "General",
 		"system_prompt": "test",
 	})
 	result, err := refs.Agent.Call(ctx, agentInput, &tool.ToolUseContext{
@@ -665,7 +665,7 @@ func TestWireEngine_AgentFactory_ToolFiltering(t *testing.T) {
 	// Trigger factory with a restricted tool set
 	agentInput, _ := json.Marshal(map[string]any{
 		"prompt":        "use only read",
-		"agent_type":    "Explore",
+		"subagent_type": "Explore",
 		"system_prompt": "test",
 		"tools": map[string]any{
 			"Read": map[string]any{},
@@ -800,7 +800,7 @@ func TestWireEngine_AgentFactory_GeneralSpawn(t *testing.T) {
 	const promptSentinel = "spawn-prompt-6b48"
 	agentInput, _ := json.Marshal(map[string]any{
 		"prompt":        promptSentinel,
-		"agent_type":    "General",
+		"subagent_type": "General",
 		"system_prompt": "test",
 	})
 	result, err := refs.Agent.Call(context.Background(), agentInput, &tool.ToolUseContext{
@@ -871,7 +871,7 @@ func TestWireEngine_AgentFactory_QueryError(t *testing.T) {
 
 	agentInput, _ := json.Marshal(map[string]any{
 		"prompt":        "trigger error",
-		"agent_type":    "General",
+		"subagent_type": "General",
 		"system_prompt": "test",
 	})
 	result, err := refs.Agent.Call(context.Background(), agentInput, &tool.ToolUseContext{
@@ -980,7 +980,7 @@ func TestWireEngine_McpReg_SetsMcpConnect(t *testing.T) {
 	// Trigger the factory — the sub-engine should have the MCP tool available.
 	agentInput, _ := json.Marshal(map[string]any{
 		"prompt":        "use mcp tool",
-		"agent_type":    "General",
+		"subagent_type": "General",
 		"system_prompt": "test",
 	})
 	result, err := refs.Agent.Call(context.Background(), agentInput, &tool.ToolUseContext{
@@ -1040,7 +1040,7 @@ func TestWireEngine_HooksAdditionalContext(t *testing.T) {
 	// Trigger the factory — SubagentStart hook should fire and inject context.
 	agentInput, _ := json.Marshal(map[string]any{
 		"prompt":        "test hooks",
-		"agent_type":    "General",
+		"subagent_type": "General",
 		"system_prompt": "test",
 	})
 	result, err := refs.Agent.Call(context.Background(), agentInput, &tool.ToolUseContext{
@@ -1753,11 +1753,12 @@ func TestWireEngine_ForkSpawnInheritsParentSystemPrompt(t *testing.T) {
 	const parentPrompt = "parent-system-prompt-7f3"
 	eng.SetSystemPrompt(parentPrompt)
 
+	// No subagent_type: fork plus a type is contradictory input the tool
+	// rejects, and the fork path supplies its own runtime type.
 	agentInput, _ := json.Marshal(map[string]any{
-		"fork":          true,
-		"description":   "sys prompt probe",
-		"subagent_type": "General",
-		"prompt":        "p",
+		"fork":        true,
+		"description": "sys prompt probe",
+		"prompt":      "p",
 	})
 	if _, err := refs.Agent.Call(context.Background(), agentInput, &tool.ToolUseContext{
 		Options: tool.ToolUseOptions{SessionID: "fork-sys-session"},

@@ -72,7 +72,7 @@ func TestRunAgent_SyncGrandchildInheritsJobID(t *testing.T) {
 	deps, mgr, _ := msgDeps(t)
 	mp := &mockProvider{}
 	mp.addResponse(toolUseStreamEvents("test", "tu_inner", "Agent",
-		`{"description":"gc","prompt":"gc"}`), nil)
+		`{"description":"gc","prompt":"gc","subagent_type":"General"}`), nil)
 	mp.addResponse(textStreamEvents("test", "gc text"), nil)
 	mp.addResponse(textStreamEvents("test", "job done"), nil)
 

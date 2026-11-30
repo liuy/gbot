@@ -33,8 +33,12 @@ func TestAgentToolDescription_PromptFallbackBoundaries(t *testing.T) {
 		{`{"description":"","prompt":"` + strings.Repeat("q", 79) + `"}`, strings.Repeat("q", 79)},
 		{`{"description":"","prompt":"` + strings.Repeat("q", 80) + `"}`, strings.Repeat("q", 80)},
 		{`{"description":"","prompt":"` + strings.Repeat("q", 81) + `"}`, strings.Repeat("q", 80) + "..."},
-		{`{"description":"","prompt":""}`, "Execute a sub-agent task"},
-		{`{"description":"unterminated`, "Execute a sub-agent task"},
+		{`{"description":"","prompt":""}`, "Execute a sub-agent task (subagent_type required unless fork is true)"},
+		{`{"description":"unterminated`, "Execute a sub-agent task (subagent_type required unless fork is true)"},
+		// A type error still populates the other fields ("unmarshals as best
+		// it can"), so the error branch must return the fallback before the
+		// populated Prompt can leak into the card description.
+		{`{"description":123,"prompt":"typed prompt"}`, "Execute a sub-agent task (subagent_type required unless fork is true)"},
 	} {
 		got, err := at.Description(json.RawMessage(tc.in))
 		if err != nil {
@@ -76,7 +80,7 @@ func TestCall_SubagentErrorWrapShape(t *testing.T) {
 		return nil, fmt.Errorf("engine crashed: %w", sentinel)
 	}})
 
-	_, err := at.Call(context.Background(), json.RawMessage(`{"description":"t","prompt":"p"}`), nil)
+	_, err := at.Call(context.Background(), json.RawMessage(`{"description":"t","prompt":"p","subagent_type":"General"}`), nil)
 	if err == nil {
 		t.Fatal("Call should propagate the engine error")
 	}
@@ -510,31 +514,40 @@ func TestAgentPrompt_GeneralReferencesFollowAllowedTypes(t *testing.T) {
 	globalLoader = nil
 	defer func() { globalLoader = prev }()
 
-	const omittedSentence = `If omitted, the General agent is used.`
+	// The required-unless-fork rule replaced the old General-default sentence;
+	// the rule sentence itself carries no General reference, so the only
+	// General mention left in the template is the example's type line.
+	const ruleSentence = `subagent_type is required unless fork is true`
 	const exampleLine = `  subagent_type: "General",`
 
 	unfiltered := AgentPrompt(nil)
-	if got := strings.Count(unfiltered, omittedSentence); got != 1 {
-		t.Errorf("unfiltered prompt has %d copies of %q, want 1", got, omittedSentence)
+	if got := strings.Count(unfiltered, ruleSentence); got != 1 {
+		t.Errorf("unfiltered prompt has %d copies of the rule sentence, want 1", got)
 	}
 	if got := strings.Count(unfiltered, exampleLine); got != 1 {
 		t.Errorf("unfiltered prompt has %d copies of %q, want 1", got, exampleLine)
 	}
 
 	withGeneral := AgentPrompt([]string{"Explore", "General"})
-	if got := strings.Count(withGeneral, omittedSentence); got != 1 {
-		t.Errorf("prompt allowing General has %d copies of %q, want 1", got, omittedSentence)
+	if got := strings.Count(withGeneral, ruleSentence); got != 1 {
+		t.Errorf("prompt allowing General has %d copies of the rule sentence, want 1", got)
 	}
 	if got := strings.Count(withGeneral, exampleLine); got != 1 {
 		t.Errorf("prompt allowing General has %d copies of %q, want 1", got, exampleLine)
 	}
 
+	// General filtered out: the example's type line swaps to an allowed type
+	// (an omitted-type example would now be an invalid call under the rule),
+	// and no General mention may survive anywhere.
 	exploreOnly := AgentPrompt([]string{"Explore"})
 	if strings.Contains(exploreOnly, "General") {
 		t.Errorf("prompt filtering out General still mentions it:\n%s", exploreOnly)
 	}
-	if got := strings.Count(exploreOnly, `  // subagent_type omitted`); got != 1 {
+	if got := strings.Count(exploreOnly, `  subagent_type: "Explore",`); got != 1 {
 		t.Errorf("filtered prompt has %d copies of the rewritten example line, want 1", got)
+	}
+	if got := strings.Count(exploreOnly, ruleSentence); got != 1 {
+		t.Errorf("filtered prompt has %d copies of the rule sentence, want 1", got)
 	}
 }
 
@@ -1164,7 +1177,9 @@ func TestBuiltInAgentDefinitionFields(t *testing.T) {
 }
 
 func TestGetAgentDefinition_ForkMapsToGeneral(t *testing.T) {
-	t.Parallel()
+	// Not parallel: this test writes the global loader while the parallel
+	// batch's Agent tool calls read it (validateSubagentType →
+	// GetAgentDefinition) — the restore used to race those readers.
 	prev := globalLoader
 	globalLoader = nil
 	defer func() { globalLoader = prev }()

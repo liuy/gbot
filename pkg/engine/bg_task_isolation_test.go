@@ -46,7 +46,7 @@ func TestBgTask_PerEngineIsolation(t *testing.T) {
 	refsA.Agent.SetEngine(stub)
 
 	res, err := refsA.Agent.Call(context.Background(),
-		json.RawMessage(`{"description":"d","prompt":"p","run_in_background":true}`),
+		json.RawMessage(`{"description":"d","prompt":"p","subagent_type":"General","run_in_background":true}`),
 		&tool.ToolUseContext{ToolUseID: "t1"})
 	if err != nil {
 		t.Fatalf("Agent.Call: %v", err)
@@ -148,7 +148,7 @@ func TestBgTask_SubAgentTaskSurvivesSubEngineEnd(t *testing.T) {
 	// Sub turn 1: the sub emits an Agent tool_use that spawns its own
 	// background grandchild and returns immediately.
 	mp.addResponse(toolUseStreamEvents("test", "call_bg", "Agent",
-		`{"description":"bg","prompt":"bg-grandchild-hang","run_in_background":true}`), nil)
+		`{"description":"bg","prompt":"bg-grandchild-hang","subagent_type":"General","run_in_background":true}`), nil)
 	// Grandchild turn: hangs mid-stream (no message_stop — that event ends
 	// the turn) until release closes or the kill cancels the context.
 	mp.addHangingStream([]llm.StreamEvent{

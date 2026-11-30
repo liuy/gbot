@@ -824,7 +824,7 @@ func TestEngineAdapter_BgTaskOwnership(t *testing.T) {
 
 	// (a) Isolation: a bg agent spawned by A exists for A alone.
 	res, err := refsA.Agent.Call(context.Background(),
-		json.RawMessage(`{"description":"d","prompt":"p","run_in_background":true}`),
+		json.RawMessage(`{"description":"d","prompt":"p","subagent_type":"General","run_in_background":true}`),
 		&tool.ToolUseContext{ToolUseID: "t1"})
 	if err != nil {
 		t.Fatalf("Agent.Call: %v", err)

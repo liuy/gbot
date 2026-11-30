@@ -262,7 +262,7 @@ func TestSyncSub_LateBgAgentNotification_SelfDrivenBySubEngine(t *testing.T) {
 	// Sub turn 1: spawn a background grandchild agent. Unmatched slot — the
 	// sub's first request is the only contender.
 	mp.addResponse(toolUseStreamEvents("test", "call_gc", "Agent",
-		`{"description":"gc","prompt":"gc-work","run_in_background":true}`), nil)
+		`{"description":"gc","prompt":"gc-work","subagent_type":"General","run_in_background":true}`), nil)
 	// Grandchild's own turn.
 	addMatchedResponse(mp, textStreamEvents("test", "gc done"), func(req *llm.Request) bool {
 		return requestHasTextBlock(req, "gc-work")
@@ -337,7 +337,7 @@ func TestBgParentAgent_WokenByOwnBgJobCompletion(t *testing.T) {
 	_, parentRefs := msgWiredParent(t, mp, "waker-root", deps)
 
 	res, err := parentRefs.Agent.Call(context.Background(),
-		[]byte(`{"description":"bg parent","prompt":"bgparent-go","run_in_background":true}`),
+		[]byte(`{"description":"bg parent","prompt":"bgparent-go","subagent_type":"General","run_in_background":true}`),
 		&tool.ToolUseContext{ToolUseID: "t-bg"})
 	if err != nil {
 		t.Fatalf("Agent.Call(background): %v", err)

@@ -116,6 +116,14 @@ func TestAgentPrompt(t *testing.T) {
 	if !strings.Contains(prompt, "Launch a new agent") {
 		t.Error("agentPrompt should contain launch instructions")
 	}
+	// The rule sentence must replace the retired General-default phrasing —
+	// if it regresses, the LLM goes back to omitting the type.
+	if !strings.Contains(prompt, "subagent_type is required unless fork is true") {
+		t.Error("agentPrompt should state the required-unless-fork rule")
+	}
+	if strings.Contains(prompt, "If omitted, the General agent is used") {
+		t.Error("agentPrompt must not offer the silent General default")
+	}
 }
 
 func TestAgentPrompt_WithAllowedTypes(t *testing.T) {

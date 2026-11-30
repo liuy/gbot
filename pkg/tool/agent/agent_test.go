@@ -90,24 +90,218 @@ func TestAgentInputMissingFields(t *testing.T) {
 		t.Errorf("Prompt should be empty, got %q", parsed.Prompt)
 	}
 }
-func TestCallEmptySubagentTypeDefaults(t *testing.T) {
-	var capturedOpts AgentOpts
-	factory := func(ctx context.Context, opts AgentOpts) (*types.SubQueryResult, error) {
-		capturedOpts = opts
-		return &types.SubQueryResult{AgentType: "General", Content: "ok"}, nil
-	}
 
-	_ = makeTestTools("Bash")
+// An orchestration prompt once omitted subagent_type and the spawn silently
+// ran as General, so a "review" task lost Reviewer discipline. The tool must
+// reject the omission instead, naming every available type so the retry can
+// pick one.
+func TestCall_MissingSubagentType_RejectedWithAvailableTypes(t *testing.T) {
+	prev := globalLoader
+	globalLoader = nil
+	defer func() { globalLoader = prev }()
+
+	engineRan := false
 	at := New()
-	at.SetEngine(&mockSubEngine{runFn: factory})
+	at.SetEngine(&mockSubEngine{runFn: func(ctx context.Context, opts AgentOpts) (*types.SubQueryResult, error) {
+		engineRan = true
+		return &types.SubQueryResult{AgentType: "General", Content: "ok"}, nil
+	}})
+	at.SetRegistry(NewAgentRegistry())
+	at.SetNotifyFn(func(xml string) {}, func() string { return "" })
 
-	// Empty subagent_type → defaults to "General"
-	input := json.RawMessage(`{"description":"test","prompt":"do it"}`)
-	_, err := at.Call(context.Background(), input, nil)
-	if err != nil {
-		t.Fatalf("Call returned error: %v", err)
+	_, err := at.Call(context.Background(), json.RawMessage(`{"description":"test","prompt":"do it"}`), nil)
+	if err == nil {
+		t.Fatal("Call accepted a missing subagent_type")
 	}
-	_ = capturedOpts.AgentType // AgentType resolution moved to Engine.RunAgent
+	msg := err.Error()
+	for _, want := range []string{
+		"subagent_type is required",
+		"unless fork is true",
+		"Available:",
+		"General",
+		"Explore",
+	} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("missing-type error lacks %q, got: %s", want, msg)
+		}
+	}
+
+	// The background path must fail before the registry launch: the error
+	// reaches the caller synchronously, not as a failed job notification.
+	_, err = at.Call(context.Background(), json.RawMessage(`{"description":"test","prompt":"do it","run_in_background":true}`), nil)
+	if err == nil {
+		t.Fatal("background Call accepted a missing subagent_type")
+	}
+	if !strings.Contains(err.Error(), "subagent_type is required") {
+		t.Errorf("background error = %q, want the missing-type rejection", err.Error())
+	}
+
+	if engineRan {
+		t.Error("engine must not run when subagent_type is missing")
+	}
+	if len(at.bgReg.List()) != 0 {
+		t.Errorf("registry holds %d agents, want 0 (no launch may happen)", len(at.bgReg.List()))
+	}
+}
+
+// A missing type with fork:true stays legal — forks inherit the parent role
+// and do not select a type.
+func TestCall_MissingSubagentType_ForkAllowed(t *testing.T) {
+	t.Parallel()
+	var captured AgentOpts
+	at := New()
+	at.SetEngine(&mockSubEngine{runFn: func(ctx context.Context, opts AgentOpts) (*types.SubQueryResult, error) {
+		captured = opts
+		return &types.SubQueryResult{Content: "ok"}, nil
+	}})
+	at.SetRegistry(NewAgentRegistry())
+	at.SetNotifyFn(func(xml string) {}, func() string { return "" })
+
+	if _, err := at.Call(context.Background(), json.RawMessage(`{"description":"test","prompt":"do it","fork":true}`), nil); err != nil {
+		t.Fatalf("fork with no subagent_type must stay allowed: %v", err)
+	}
+	if captured.AgentType != "fork" {
+		t.Errorf("AgentType = %q, want %q (fork inherits the parent role)", captured.AgentType, "fork")
+	}
+}
+
+// General stays a legal explicit choice — the rule kills only the implicit
+// default, not the type.
+func TestCall_ExplicitGeneralTypeAllowed(t *testing.T) {
+	t.Parallel()
+	var captured AgentOpts
+	at := New()
+	at.SetEngine(&mockSubEngine{runFn: func(ctx context.Context, opts AgentOpts) (*types.SubQueryResult, error) {
+		captured = opts
+		return &types.SubQueryResult{Content: "ok"}, nil
+	}})
+
+	if _, err := at.Call(context.Background(), json.RawMessage(`{"description":"test","prompt":"do it","subagent_type":"General"}`), nil); err != nil {
+		t.Fatalf("explicit General must stay allowed: %v", err)
+	}
+	if captured.AgentType != "General" {
+		t.Errorf("AgentType = %q, want %q", captured.AgentType, "General")
+	}
+}
+
+// A typo'd type (e.g. "reviewr") used to fail deep inside engine RunAgent —
+// after the background launch, as a failed notification, with no type list.
+// The input layer must reject it up front with the available types.
+func TestCall_UnknownSubagentType_RejectedWithAvailableTypes(t *testing.T) {
+	prev := globalLoader
+	globalLoader = nil
+	defer func() { globalLoader = prev }()
+
+	engineRan := false
+	at := New()
+	at.SetEngine(&mockSubEngine{runFn: func(ctx context.Context, opts AgentOpts) (*types.SubQueryResult, error) {
+		engineRan = true
+		return &types.SubQueryResult{Content: "ok"}, nil
+	}})
+
+	_, err := at.Call(context.Background(), json.RawMessage(`{"description":"test","prompt":"do it","subagent_type":"reviewr"}`), nil)
+	if err == nil {
+		t.Fatal("Call accepted an unknown subagent_type")
+	}
+	msg := err.Error()
+	for _, want := range []string{
+		`unknown subagent_type "reviewr"`,
+		"Available:",
+		"General",
+		"Explore",
+	} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("unknown-type error lacks %q, got: %s", want, msg)
+		}
+	}
+	if engineRan {
+		t.Error("engine must not run for an unknown subagent_type")
+	}
+
+	// Case-insensitive resolution stays legal (the engine's built-in fallback
+	// has always accepted "explore").
+	if _, err := at.Call(context.Background(), json.RawMessage(`{"description":"test","prompt":"do it","subagent_type":"explore"}`), nil); err != nil {
+		t.Errorf("case-insensitive type must stay allowed: %v", err)
+	}
+}
+
+// subagent_type:"fork" without fork:true used to pass validation and run
+// General — GetAgentDefinition maps the string "fork" to the General
+// definition, so the spawn only looked like a fork. The validator must
+// reject the string and point the caller at the boolean parameter.
+func TestCall_ForkStringType_Rejected(t *testing.T) {
+	prev := globalLoader
+	globalLoader = nil
+	defer func() { globalLoader = prev }()
+
+	engineRan := false
+	at := New()
+	at.SetEngine(&mockSubEngine{runFn: func(ctx context.Context, opts AgentOpts) (*types.SubQueryResult, error) {
+		engineRan = true
+		return &types.SubQueryResult{Content: "ok"}, nil
+	}})
+	at.SetRegistry(NewAgentRegistry())
+	at.SetNotifyFn(func(xml string) {}, func() string { return "" })
+
+	for _, in := range []string{
+		`{"description":"test","prompt":"do it","subagent_type":"fork"}`,
+		`{"description":"test","prompt":"do it","subagent_type":"fork","run_in_background":true}`,
+	} {
+		_, err := at.Call(context.Background(), json.RawMessage(in), nil)
+		if err == nil {
+			t.Fatalf("Call accepted the fork string as a type: %s", in)
+		}
+		for _, want := range []string{
+			"fork is a boolean parameter, not a type",
+			"set fork:true or choose a real subagent_type",
+		} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("fork-string error lacks %q, got: %s", want, err.Error())
+			}
+		}
+	}
+	if engineRan {
+		t.Error("engine must not run when subagent_type is the fork string")
+	}
+	if len(at.bgReg.List()) != 0 {
+		t.Errorf("registry holds %d agents, want 0 (no launch may happen)", len(at.bgReg.List()))
+	}
+}
+
+// fork:true plus a non-empty subagent_type is contradictory input: the fork
+// inherits the parent conversation, a subagent_type starts a fresh agent —
+// the fork path used to quietly prefer the type and discard the fork
+// semantics. run_in_background stays orthogonal and combines legally with
+// either form.
+func TestCall_ForkWithSubagentType_Rejected(t *testing.T) {
+	t.Parallel()
+	engineRan := false
+	at := New()
+	at.SetEngine(&mockSubEngine{runFn: func(ctx context.Context, opts AgentOpts) (*types.SubQueryResult, error) {
+		engineRan = true
+		return &types.SubQueryResult{Content: "ok"}, nil
+	}})
+	at.SetRegistry(NewAgentRegistry())
+	at.SetNotifyFn(func(xml string) {}, func() string { return "" })
+
+	for _, in := range []string{
+		`{"description":"test","prompt":"do it","fork":true,"subagent_type":"Explore"}`,
+		`{"description":"test","prompt":"do it","fork":true,"run_in_background":true,"subagent_type":"General"}`,
+	} {
+		_, err := at.Call(context.Background(), json.RawMessage(in), nil)
+		if err == nil {
+			t.Fatalf("Call accepted fork plus subagent_type: %s", in)
+		}
+		if !strings.Contains(err.Error(), "pass either fork or subagent_type, not both") {
+			t.Errorf("error = %q, want the either-or rejection for %s", err.Error(), in)
+		}
+	}
+	if engineRan {
+		t.Error("engine must not run when fork and subagent_type are both set")
+	}
+	if len(at.bgReg.List()) != 0 {
+		t.Errorf("registry holds %d agents, want 0 (no launch may happen)", len(at.bgReg.List()))
+	}
 }
 func TestCallFactoryError(t *testing.T) {
 	factory := func(ctx context.Context, opts AgentOpts) (*types.SubQueryResult, error) {
@@ -118,7 +312,7 @@ func TestCallFactoryError(t *testing.T) {
 	at := New()
 	at.SetEngine(&mockSubEngine{runFn: factory})
 
-	input := json.RawMessage(`{"description":"test","prompt":"do it"}`)
+	input := json.RawMessage(`{"description":"test","prompt":"do it","subagent_type":"General"}`)
 	_, err := at.Call(context.Background(), input, nil)
 	if err == nil {
 		t.Fatal("expected error when factory returns error")
@@ -301,7 +495,7 @@ func TestCallPassesToolUseID(t *testing.T) {
 	at := New()
 	at.SetEngine(&mockSubEngine{runFn: factory})
 
-	input := json.RawMessage(`{"description":"test","prompt":"do it"}`)
+	input := json.RawMessage(`{"description":"test","prompt":"do it","subagent_type":"General"}`)
 	tctx := &tool.ToolUseContext{
 		ToolUseID: "call_abc123",
 	}
@@ -381,6 +575,30 @@ func TestInputSchema_NoModelProperty(t *testing.T) {
 	for _, r := range schema.Required {
 		if r == "model" {
 			t.Error("schema required contains \"model\", want it removed")
+		}
+	}
+}
+
+// The schema must tell the LLM the omission is fatal — the old "Agent type to
+// use" phrasing left the parameter looking optional, which is exactly how the
+// silent General default kept surviving.
+func TestInputSchema_SubagentTypeDocumentedAsRequired(t *testing.T) {
+	at := New()
+	var schema struct {
+		Properties map[string]struct {
+			Description string `json:"description"`
+		} `json:"properties"`
+	}
+	if err := json.Unmarshal(at.InputSchema(), &schema); err != nil {
+		t.Fatalf("unmarshal InputSchema: %v", err)
+	}
+	desc, ok := schema.Properties["subagent_type"]
+	if !ok {
+		t.Fatal("InputSchema has no subagent_type property")
+	}
+	for _, want := range []string{"Required unless fork is true", "error"} {
+		if !strings.Contains(desc.Description, want) {
+			t.Errorf("subagent_type description lacks %q, got: %q", want, desc.Description)
 		}
 	}
 }
@@ -679,37 +897,9 @@ func TestCallFork_LaunchesInBackground(t *testing.T) {
 	}
 }
 
-func TestCallFork_AgentTypeSubagentType(t *testing.T) {
-	t.Parallel()
-	var mu sync.Mutex
-	var capturedOpts AgentOpts
-	factory := func(ctx context.Context, opts AgentOpts) (*types.SubQueryResult, error) {
-		mu.Lock()
-		capturedOpts = opts
-		mu.Unlock()
-		return &types.SubQueryResult{Content: "ok"}, nil
-	}
-
-	_ = makeTestTools("Bash")
-	at := New()
-	at.SetEngine(&mockSubEngine{runFn: factory})
-	at.SetRegistry(NewAgentRegistry())
-	at.SetNotifyFn(func(xml string) {}, func() string { return "" })
-
-	// subagent_type="Explore" should override default "fork"
-	input := json.RawMessage(`{"description":"explore","prompt":"search","fork":true,"run_in_background":true,"subagent_type":"Explore"}`)
-	result, _ := at.Call(context.Background(), input, &tool.ToolUseContext{ToolUseID: "call_exp"})
-	sqr := result.Data.(*types.SubQueryResult)
-	at.bgReg.Wait(sqr.AgentID)
-
-	mu.Lock()
-	opts := capturedOpts
-	mu.Unlock()
-	if opts.AgentType != "Explore" {
-		t.Errorf("AgentType = %q, want %q", opts.AgentType, "Explore")
-	}
-}
-
+// name does NOT select an agent type — name is only a display label (TUI +
+// completion notification); addressing is by ID via the message tool. With
+// fork set the spawned AgentType stays "fork" whatever the name says.
 func TestCallFork_AgentTypeName(t *testing.T) {
 	t.Parallel()
 	var mu sync.Mutex
@@ -727,18 +917,19 @@ func TestCallFork_AgentTypeName(t *testing.T) {
 	at.SetRegistry(NewAgentRegistry())
 	at.SetNotifyFn(func(xml string) {}, func() string { return "" })
 
-	// name does NOT override subagent_type — name is only a display label
-	// (TUI + completion notification); addressing is by ID via the message tool
-	input := json.RawMessage(`{"description":"audit","prompt":"check","fork":true,"run_in_background":true,"subagent_type":"Explore","name":"ship-audit"}`)
-	result, _ := at.Call(context.Background(), input, &tool.ToolUseContext{ToolUseID: "call_audit"})
+	input := json.RawMessage(`{"description":"audit","prompt":"check","fork":true,"run_in_background":true,"name":"ship-audit"}`)
+	result, err := at.Call(context.Background(), input, &tool.ToolUseContext{ToolUseID: "call_audit"})
+	if err != nil {
+		t.Fatalf("Call returned error: %v", err)
+	}
 	sqr := result.Data.(*types.SubQueryResult)
 	at.bgReg.Wait(sqr.AgentID)
 
 	mu.Lock()
 	opts := capturedOpts
 	mu.Unlock()
-	if opts.AgentType != "Explore" {
-		t.Errorf("AgentType = %q, want %q", opts.AgentType, "Explore")
+	if opts.AgentType != "fork" {
+		t.Errorf("AgentType = %q, want %q (name is a display label, not a type)", opts.AgentType, "fork")
 	}
 }
 
@@ -1993,7 +2184,7 @@ func TestCallSubagent_BackgroundNoRegistryError(t *testing.T) {
 	}})
 	// SetNotifyFn NOT called — background registry not initialized.
 
-	input := json.RawMessage(`{"description":"bg no reg","prompt":"p","run_in_background":true}`)
+	input := json.RawMessage(`{"description":"bg no reg","prompt":"p","subagent_type":"General","run_in_background":true}`)
 	_, err := at.Call(context.Background(), input, nil)
 	if err == nil {
 		t.Fatal("expected error when run_in_background=true but registry not initialized")
@@ -2003,46 +2194,29 @@ func TestCallSubagent_BackgroundNoRegistryError(t *testing.T) {
 	}
 }
 
-func TestCallSubagent_BackgroundDefaultsToGeneral(t *testing.T) {
+// A background spawn with no subagent_type used to label itself General and
+// resolve the default inside the engine — the silent default this package
+// removed. The launch must be rejected up front instead.
+func TestCallSubagent_BackgroundMissingTypeError(t *testing.T) {
 	t.Parallel()
-	var mu sync.Mutex
-	var captured AgentOpts
-	var notifications []string
-	factory := func(ctx context.Context, opts AgentOpts) (*types.SubQueryResult, error) {
-		mu.Lock()
-		captured = opts
-		mu.Unlock()
-		return &types.SubQueryResult{Content: "done"}, nil
-	}
-
 	at := New()
-	at.SetEngine(&mockSubEngine{runFn: factory})
+	at.SetEngine(&mockSubEngine{runFn: func(ctx context.Context, opts AgentOpts) (*types.SubQueryResult, error) {
+		t.Error("engine must not run for a missing subagent_type")
+		return &types.SubQueryResult{Content: "done"}, nil
+	}})
 	at.SetRegistry(NewAgentRegistry())
-	at.SetNotifyFn(func(xml string) {
-		mu.Lock()
-		defer mu.Unlock()
-		notifications = append(notifications, xml)
-	}, func() string { return "" })
+	at.SetNotifyFn(func(xml string) {}, func() string { return "" })
 
 	input := json.RawMessage(`{"description":"no type","prompt":"p","run_in_background":true}`)
-	sqr := launchBackground(t, at, input, &tool.ToolUseContext{ToolUseID: "call_def"})
-	at.bgReg.Wait(sqr.AgentID)
-
-	if sqr.AgentType != "General" {
-		t.Errorf("launch AgentType = %q, want %q", sqr.AgentType, "General")
+	_, err := at.Call(context.Background(), input, nil)
+	if err == nil {
+		t.Fatal("expected error when run_in_background=true with no subagent_type")
 	}
-
-	mu.Lock()
-	defer mu.Unlock()
-	if len(notifications) != 1 {
-		t.Fatalf("notifications = %d, want 1", len(notifications))
+	if !strings.Contains(err.Error(), "subagent_type is required") {
+		t.Errorf("error = %q, want the missing-type rejection", err.Error())
 	}
-	if !strings.Contains(notifications[0], "<agent-type>General</agent-type>") {
-		t.Errorf("notification should default agent-type to General, got:\n%s", notifications[0])
-	}
-	// opts.AgentType stays raw — Engine.RunAgent owns type resolution.
-	if captured.AgentType != "" {
-		t.Errorf("opts.AgentType = %q, want empty (engine resolves the default)", captured.AgentType)
+	if len(at.bgReg.List()) != 0 {
+		t.Errorf("registry holds %d agents, want 0 (no launch may happen)", len(at.bgReg.List()))
 	}
 }
 

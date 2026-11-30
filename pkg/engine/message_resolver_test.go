@@ -560,7 +560,7 @@ func TestEngine_SyncSubIdentityFallsBackToParent(t *testing.T) {
 
 	mp := &mockProvider{}
 	// Parent turn 1: foreground Agent call — the sub runs inside its tool exec.
-	mp.addResponse(toolUseStreamEvents("test", "t1", "Agent", `{"description":"probe","prompt":"report to e2"}`), nil)
+	mp.addResponse(toolUseStreamEvents("test", "t1", "Agent", `{"description":"probe","prompt":"report to e2","subagent_type":"General"}`), nil)
 	// Sub turn 1: message e2.
 	mp.addResponse(toolUseStreamEvents("test", "t2", "Message", `{"to":"e2","message":"hello e2"}`), nil)
 	// Sub turn 2: final text — returns to the parent's tool exec.
@@ -601,9 +601,9 @@ func TestEngine_GrandchildSpawnIdentityLine(t *testing.T) {
 
 	mp := &mockProvider{}
 	// Parent turn 1: spawn background agent (MaxTurns 1 ends the parent here).
-	mp.addResponse(toolUseStreamEvents("test", "p1", "Agent", `{"description":"worker","prompt":"work","run_in_background":true}`), nil)
+	mp.addResponse(toolUseStreamEvents("test", "p1", "Agent", `{"description":"worker","prompt":"work","subagent_type":"General","run_in_background":true}`), nil)
 	// agent-1 turn 1: spawn its own background grandchild.
-	mp.addResponse(toolUseStreamEvents("test", "a1", "Agent", `{"description":"gc","prompt":"help","run_in_background":true,"name":"gc"}`), nil)
+	mp.addResponse(toolUseStreamEvents("test", "a1", "Agent", `{"description":"gc","prompt":"help","subagent_type":"General","run_in_background":true,"name":"gc"}`), nil)
 	// Grandchild and agent-1 follow-ups: text either way — the two slots may
 	// race, but text responses are side-effect-free for the scan.
 	mp.addResponse(textStreamEvents("test", "gc done"), nil)

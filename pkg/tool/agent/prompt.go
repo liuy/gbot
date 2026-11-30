@@ -43,10 +43,17 @@ func AgentPrompt(allowedAgentTypes []string) string {
 		lines = append(lines, FormatAgentLine(def))
 	}
 	result := fmt.Sprintf(agentToolPrompt, strings.Join(lines, "\n"))
-	// Remove General references if General is not in allowed types
+	// General filtered out of the allow list: the example's type line swaps to
+	// an allowed type. The rule sentence carries no General reference, so the
+	// example is the only General mention left to strip — and under the
+	// required-unless-fork rule an omitted-type example would be an invalid
+	// call, so the rewrite must name a type rather than drop the line. Every
+	// occurrence is replaced: a custom agent's description can quote the
+	// example line verbatim, and the whitelist guarantee is no General
+	// anywhere in the prompt.
 	if len(allowedAgentTypes) > 0 && !slices.Contains(allowedAgentTypes, "General") {
-		result = strings.Replace(result, " If omitted, the General agent is used.", "", 1)
-		result = strings.Replace(result, `  subagent_type: "General",`, `  // subagent_type omitted`, 1)
+		result = strings.ReplaceAll(result, `  subagent_type: "General",`,
+			fmt.Sprintf(`  subagent_type: %q,`, allowedAgentTypes[0]))
 	}
 	return result
 }
@@ -107,7 +114,7 @@ The Agent tool launches specialized agents (subprocesses) that autonomously hand
 Available agent types and the tools they have access to:
 %s
 
-When using the Agent tool, specify a subagent_type parameter to select which agent type to use. If omitted, the General agent is used.
+When using the Agent tool, specify a subagent_type parameter to select which agent type to use. subagent_type is required unless fork is true — omitting it (or naming an unknown type) is an error.
 
 ## When to fork
 

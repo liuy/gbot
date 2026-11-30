@@ -162,12 +162,17 @@ func (t *AgentTool) Name() string { return "Agent" }
 // Aliases returns no aliases.
 func (t *AgentTool) Aliases() []string { return nil }
 
+// agentToolFallbackDescription carries the type rule so even the degenerate
+// card description states it — the rule exists because the silent General
+// default let orchestration prompts drop agent discipline.
+const agentToolFallbackDescription = "Execute a sub-agent task (subagent_type required unless fork is true)"
+
 // Description returns the tool description for the given input.
 // Source: AgentTool.tsx — description pre-computed from input.
 func (t *AgentTool) Description(input json.RawMessage) (string, error) {
 	var parsed types.AgentInput
 	if err := json.Unmarshal(input, &parsed); err != nil {
-		return "Execute a sub-agent task", nil
+		return agentToolFallbackDescription, nil
 	}
 	if parsed.Description != "" {
 		return parsed.Description, nil
@@ -178,7 +183,7 @@ func (t *AgentTool) Description(input json.RawMessage) (string, error) {
 		}
 		return parsed.Prompt, nil
 	}
-	return "Execute a sub-agent task", nil
+	return agentToolFallbackDescription, nil
 }
 
 // InputSchema returns the JSON schema for Agent tool input.
@@ -189,7 +194,7 @@ func (t *AgentTool) InputSchema() json.RawMessage {
   "properties": {
     "description": {"type": "string", "description": "A short (3-5 word) description of the task"},
     "prompt": {"type": "string", "description": "The task for the agent to perform"},
-    "subagent_type": {"type": "string", "description": "Agent type to use"},
+    "subagent_type": {"type": "string", "description": "Agent type to use. Required unless fork is true — omitting it (or naming an unknown type) is an error that lists the available types."},
     "name": {"type": "string", "description": "Name for the spawned agent (display label in the TUI and in its completion notification)."},
     "run_in_background": {"type": "boolean", "description": "Set to true to run this agent in the background. Returns immediately with an agent ID; the result arrives as a job notification when the agent finishes. Applies to both fork and subagent_type agents."},
     "fork": {"type": "boolean", "description": "Set to true to inherit parent agent's conversation context"},
@@ -217,7 +222,13 @@ func (t *AgentTool) Call(ctx context.Context, input json.RawMessage, tctx *tool.
 		return nil, fmt.Errorf("cannot spawn agents from within a fork agent")
 	}
 
-	// Step 1.6: Fork routing — inherit parent context
+	// Step 1.6: subagent_type discipline — checked before any routing so a
+	// background spawn fails synchronously instead of as a failed notification.
+	if err := validateSubagentType(agentInput); err != nil {
+		return nil, err
+	}
+
+	// Step 1.7: Fork routing — inherit parent context
 	if agentInput.Fork {
 		if t.bgReg == nil {
 			return nil, fmt.Errorf("fork mode is not available: fork agent registry not initialized")
@@ -264,6 +275,50 @@ func (t *AgentTool) Call(ctx context.Context, input json.RawMessage, tctx *tool.
 		return nil, fmt.Errorf("sub-agent execution failed: %w", err)
 	}
 	return &tool.ToolResult{Data: result}, nil
+}
+
+// validateSubagentType enforces the Agent tool's input-layer discipline: the
+// caller must name an agent type, or fork — never both. Omitting
+// subagent_type used to silently default to General, which let an
+// orchestration prompt drop Reviewer discipline, so the omission is rejected
+// with the full type list to make the retry one-shot. A named type must
+// resolve through the same lookup the engine will use — the engine's
+// case-insensitive fallback and test-injected definitions stay valid here.
+func validateSubagentType(input types.AgentInput) error {
+	// Fork inherits the parent conversation while a subagent_type starts a
+	// fresh agent; both set is contradictory, and the fork path used to
+	// quietly prefer the type, discarding the fork semantics.
+	if input.Fork && input.SubagentType != "" {
+		return fmt.Errorf("agent tool: pass either fork or subagent_type, not both")
+	}
+	if input.SubagentType != "" {
+		// GetAgentDefinition maps the string "fork" to the General definition
+		// (it is the runtime type fork spawns resolve internally), so letting
+		// it through would run a General agent that only looks like a fork.
+		if input.SubagentType == "fork" {
+			return fmt.Errorf("agent tool: fork is a boolean parameter, not a type; set fork:true or choose a real subagent_type. Available: %s", availableAgentTypes())
+		}
+		if _, err := GetAgentDefinition(input.SubagentType); err != nil {
+			return fmt.Errorf("agent tool: unknown subagent_type %q. Available: %s", input.SubagentType, availableAgentTypes())
+		}
+		return nil
+	}
+	if input.Fork {
+		return nil
+	}
+	return fmt.Errorf("agent tool: subagent_type is required unless fork is true. Available: %s", availableAgentTypes())
+}
+
+// availableAgentTypes renders the same definition set the tool prompt embeds
+// (formatAgentList's source), so the error's list cannot drift from the
+// advertised types.
+func availableAgentTypes() string {
+	defs := ListAgentDefinitions()
+	names := make([]string, 0, len(defs))
+	for _, def := range defs {
+		names = append(names, def.AgentType)
+	}
+	return strings.Join(names, ", ")
 }
 
 // CheckPermissions always allows — the engine handles permission checks
@@ -420,18 +475,15 @@ func (t *AgentTool) callFork(ctx context.Context, input types.AgentInput, tctx *
 		parentToolUseID = tctx.ToolUseID
 	}
 
-	agentType := "fork"
-	if input.SubagentType != "" {
-		agentType = input.SubagentType
-	}
-
+	// The fork path's runtime agent type. SubagentType is always empty here:
+	// validateSubagentType rejects fork plus a named type as contradictory.
 	opts := AgentOpts{
 		// Prompt intentionally left empty — it's already embedded in
 		// forkMessages via buildForkDirective. See: forkSubagent.ts:163.
 		ForkMessages:    forkMessages,
 		SystemPrompt:    systemPrompt,
 		MaxTurns:        forkMaxTurns,
-		AgentType:       agentType,
+		AgentType:       "fork",
 		ParentToolUseID: parentToolUseID,
 		Cwd:             input.Cwd,
 	}
