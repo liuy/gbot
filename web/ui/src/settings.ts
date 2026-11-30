@@ -1223,7 +1223,8 @@ export function createSettingsPage(): SettingsPageHandles {
     }
     // Mirror Kotlin's charset rule so the likeliest paste (a full URL) gets
     // an i18n toast here instead of the hardcoded-Chinese backstop there.
-    // Full-origin hosts (http(s)://…) carry scheme+port in the string; the
+    // Full-origin hosts (http(s)://…) carry their own scheme — the port may
+    // live in the string or be merged from the field at navigation time; the
     // colon/slash ban applies to bare hostnames only.
     if (/\s/.test(host) || (!/^https?:\/\//.test(host) && (host.includes('/') || host.includes(':')))) {
       toast(t('remoteHostInvalid'))

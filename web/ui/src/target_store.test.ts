@@ -69,19 +69,47 @@ describe('target_store pure helpers', () => {
     )
   })
 
-  it('buildRemoteUrl: full-origin hosts are used verbatim (trailing slashes collapsed, path kept)', () => {
-    expect(buildRemoteUrl({ name: 'tail', host: 'https://machine.ts.net', port: 8765 }, 'http://localhost:8765')).toBe(
-      'https://machine.ts.net/#from=http%3A%2F%2Flocalhost%3A8765',
+  it('buildRemoteUrl: a scheme host without its own port takes the entered port — it must not be dropped', () => {
+    // http://IP + a port field used to navigate to scheme-default 80, where
+    // no daemon listens; the two fields describe one origin.
+    expect(buildRemoteUrl({ name: 'srv', host: 'http://100.127.196.67', port: 8765 }, 'http://localhost:18765')).toBe(
+      'http://100.127.196.67:8765/#from=http%3A%2F%2Flocalhost%3A18765',
     )
+    expect(buildRemoteUrl({ name: 'tail', host: 'https://machine.ts.net', port: 443 }, 'http://localhost:8765')).toBe(
+      'https://machine.ts.net:443/#from=http%3A%2F%2Flocalhost%3A8765',
+    )
+    expect(buildRemoteUrl({ name: 'nas', host: 'http://nas.local/base', port: 9000 }, 'http://localhost:8765')).toBe(
+      'http://nas.local:9000/base/#from=http%3A%2F%2Flocalhost%3A8765',
+    )
+    // The port separator test runs on the userinfo-stripped hostport: [::1]'s
+    // colons and user:pass@'s colon are not port separators.
+    expect(buildRemoteUrl({ name: 'v6', host: 'http://[::1]', port: 8765 }, 'http://localhost:8765')).toBe(
+      'http://[::1]:8765/#from=http%3A%2F%2Flocalhost%3A8765',
+    )
+    expect(buildRemoteUrl({ name: 'u', host: 'http://user:pass@nas.local', port: 9000 }, 'http://localhost:8765')).toBe(
+      'http://user:pass@nas.local:9000/#from=http%3A%2F%2Flocalhost%3A8765',
+    )
+  })
+
+  it('buildRemoteUrl: a scheme authority with its own port wins over the field (slashes collapsed, path kept)', () => {
     expect(buildRemoteUrl({ name: 'nas', host: 'http://nas.local:9000/base', port: 1 }, 'http://localhost:8765')).toBe(
       'http://nas.local:9000/base/#from=http%3A%2F%2Flocalhost%3A8765',
     )
-    expect(buildRemoteUrl({ name: 'tail', host: 'https://machine.ts.net///', port: 8765 }, 'http://localhost:8765')).toBe(
-      'https://machine.ts.net/#from=http%3A%2F%2Flocalhost%3A8765',
+    expect(buildRemoteUrl({ name: 'v6', host: 'http://[::1]:9000', port: 1 }, 'http://localhost:8765')).toBe(
+      'http://[::1]:9000/#from=http%3A%2F%2Flocalhost%3A8765',
+    )
+    expect(buildRemoteUrl({ name: 'tail', host: 'https://machine.ts.net:8443///', port: 1 }, 'http://localhost:8765')).toBe(
+      'https://machine.ts.net:8443/#from=http%3A%2F%2Flocalhost%3A8765',
     )
     // The scheme test is anchored: a scheme embedded mid-host is a bare host.
     expect(buildRemoteUrl({ name: 'x', host: 'evil.box/https://inner', port: 9000 }, 'http://localhost:8765')).toBe(
       'http://evil.box/https://inner:9000/#from=http%3A%2F%2Flocalhost%3A8765',
+    )
+  })
+
+  it('buildRemoteUrl: a scheme host with a missing port (0) keeps the scheme default', () => {
+    expect(buildRemoteUrl({ name: 'tail', host: 'https://machine.ts.net', port: 0 }, 'http://localhost:8765')).toBe(
+      'https://machine.ts.net/#from=http%3A%2F%2Flocalhost%3A8765',
     )
   })
 

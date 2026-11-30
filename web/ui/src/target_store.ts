@@ -33,11 +33,23 @@ export function parseFromHash(hash: string): string | null {
   }
 }
 
-/** Navigation URL for an endpoint — mirrors Kotlin buildTargetUrl (full-origin hosts carry scheme/port/path). */
+/** Navigation URL for an endpoint — mirrors Kotlin buildTargetUrl (full-origin hosts carry scheme/port/path), except an authority without its own port takes the entered one. */
 export function buildRemoteUrl(entry: RemoteTarget, fromOrigin: string): string {
-  const base = /^https?:\/\//.test(entry.host)
-    ? entry.host.replace(/\/+$/, '') + '/'
-    : `http://${entry.host}:${entry.port}/`
+  const scheme = /^(https?:\/\/)([^/?#]+)((?:\/.*)?)$/.exec(entry.host)
+  let base: string
+  if (scheme) {
+    // The port field and a scheme host describe ONE origin: an authority
+    // without its own port takes the entered port — dropping it points the
+    // switch at scheme-default 80/443, where no daemon listens. "Own port"
+    // is tested on the userinfo-stripped hostport: [::1]'s colons and
+    // user:pass@'s are not port separators. An authority that already has
+    // a port wins (the field is stale there).
+    const hostport = scheme[2].slice(scheme[2].lastIndexOf('@') + 1)
+    const authority = /:\d*$/.test(hostport) || entry.port <= 0 ? scheme[2] : `${scheme[2]}:${entry.port}`
+    base = `${scheme[1]}${authority}${scheme[3] ?? ''}`.replace(/\/+$/, '') + '/'
+  } else {
+    base = `http://${entry.host}:${entry.port}/`
+  }
   return `${base}#from=${encodeURIComponent(fromOrigin)}`
 }
 
