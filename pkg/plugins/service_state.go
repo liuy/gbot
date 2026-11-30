@@ -3,6 +3,7 @@ package plugins
 import (
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"time"
@@ -22,12 +23,12 @@ type serviceStateFile struct {
 	UpdatedAt  string `json:"updatedAt"`
 }
 
-func serviceStatePath(plugin, id string) string {
-	return filepath.Join(PluginDataDir(plugin), "services", id, "state.json")
+func serviceStatePath(dataDir, id string) string {
+	return filepath.Join(dataDir, "services", id, "state.json")
 }
 
-func readServiceState(plugin, id string) (serviceStateFile, error) {
-	return readServiceStateFile(serviceStatePath(plugin, id))
+func readServiceState(dataDir, id string) (serviceStateFile, error) {
+	return readServiceStateFile(serviceStatePath(dataDir, id))
 }
 
 func readServiceStateFile(path string) (serviceStateFile, error) {
@@ -45,8 +46,8 @@ func readServiceStateFile(path string) (serviceStateFile, error) {
 // writeServiceState rewrites state.json only when a persisted field changed,
 // so an idempotent reconcile leaves the file byte-identical (the timestamp
 // would otherwise differ on every pass).
-func writeServiceState(plugin, id string, st serviceStateFile) error {
-	path := serviceStatePath(plugin, id)
+func writeServiceState(dataDir, id string, st serviceStateFile) error {
+	path := serviceStatePath(dataDir, id)
 	if prev, err := readServiceStateFile(path); err == nil {
 		st.UpdatedAt = prev.UpdatedAt
 		if st == prev {
@@ -59,4 +60,22 @@ func writeServiceState(plugin, id string, st serviceStateFile) error {
 		return fmt.Errorf("plugins: encode service state: %w", err)
 	}
 	return utils.AtomicWriteFile(path, data, 0o600)
+}
+
+// dropForeignVolumeFrom clears VolumeFrom when it lexically sits outside
+// dataDir: state.json can carry a path written under a different HOME (the
+// drain goroutine races the caller's HOME, and a test cleanup restoring HOME
+// once sent a TempDir path into the production state.json). The field only
+// feeds teardown's removeVolume, which refuses such paths anyway; dropping it
+// here warns at the corruption site and the next ready reconcile writes the
+// local path back. Lexical on purpose: a same-root symlink is not a foreign
+// HOME artifact and stays with removeVolume's resolve-time guard.
+func dropForeignVolumeFrom(plugin, id, dataDir string, st serviceStateFile) serviceStateFile {
+	if st.VolumeFrom == "" || cleanWithin(dataDir, st.VolumeFrom) {
+		return st
+	}
+	slog.Warn("plugins: state volumeFrom outside the plugin data dir, dropping it",
+		"plugin", plugin, "service", id, "path", st.VolumeFrom)
+	st.VolumeFrom = ""
+	return st
 }

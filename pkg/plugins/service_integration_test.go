@@ -285,7 +285,7 @@ func TestDockerLifecycle(t *testing.T) {
 		if got := compose(t, "exec", "-T", "oc", "id", "-u"); got != strconv.Itoa(os.Getuid()) {
 			t.Fatalf("container uid = %q, want %d", got, os.Getuid())
 		}
-		token, ok := readSecret("apps", "adminToken")
+		token, ok := readSecret(PluginDataDir("apps"), "adminToken")
 		if !ok {
 			t.Fatalf("secrets/adminToken was not generated")
 		}

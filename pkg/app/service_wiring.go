@@ -53,9 +53,11 @@ type serviceFrame struct {
 // env holder. Every state change is pushed to the module of the same plugin;
 // ready and stopped first sync MCP so the ready frame already says whether
 // only new engines will see the tools. Nothing here blocks startup: the
-// startup scan is reconcileAllFromDisk, run on its own goroutine.
-func wireServices(runner plugins.CommandRunner, holder *reload.EnvHolder, runners []*plugins.ProtocolRunner, workingDir string) *plugins.Manager {
-	mgr := plugins.NewServiceManager(runner, plugins.ManagerOpts{})
+// startup scan is reconcileAllFromDisk, run on its own goroutine. opts
+// carries the Manager's data roots (tests pin theirs; production leaves them
+// empty for the constructor's one-time HOME lookup).
+func wireServices(runner plugins.CommandRunner, holder *reload.EnvHolder, runners []*plugins.ProtocolRunner, workingDir string, opts plugins.ManagerOpts) *plugins.Manager {
+	mgr := plugins.NewServiceManager(runner, opts)
 	mgr.OnState(func(plugin string, st plugins.ServiceState) {
 		var late bool
 		if st.State == stateReady || st.State == stateStopped {

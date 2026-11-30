@@ -166,7 +166,15 @@ func newServicesEnv(t *testing.T, env *reload.Env) *servicesEnv {
 		runner.Close()
 		hub.Close()
 	})
-	e.mgr = wireServices(e.fake, e.holder, []*plugins.ProtocolRunner{runner}, e.wd)
+	// The roots pin the Manager's writes to this env's HOME: the drain
+	// goroutine can run after the test restored HOME, and the Manager never
+	// re-reads HOME. Passing the strings keeps that contract explicit rather
+	// than leaning on the constructor's own HOME lookup.
+	opts := plugins.ManagerOpts{
+		DataDir:  filepath.Join(home, ".gbot", "plugins", "data"),
+		CacheDir: filepath.Join(home, ".gbot", "cache"),
+	}
+	e.mgr = wireServices(e.fake, e.holder, []*plugins.ProtocolRunner{runner}, e.wd, opts)
 	return e
 }
 

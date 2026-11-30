@@ -13,16 +13,16 @@ import (
 	"github.com/liuy/gbot/pkg/utils"
 )
 
-func secretPath(plugin, name string) string {
-	return filepath.Join(PluginDataDir(plugin), "secrets", name)
+func secretPath(dataDir, name string) string {
+	return filepath.Join(dataDir, "secrets", name)
 }
 
 // readSecret returns the secret file's content. false for a missing file, an
 // empty value, or any quote/control character: the value lands in a
 // single-quoted compose.env line, where one `'` closes the literal and lets
 // the rest of the value inject another line.
-func readSecret(plugin, name string) (string, bool) {
-	data, err := os.ReadFile(secretPath(plugin, name))
+func readSecret(dataDir, name string) (string, bool) {
+	data, err := os.ReadFile(secretPath(dataDir, name))
 	if err != nil {
 		return "", false
 	}
@@ -75,9 +75,9 @@ func generateSecret(path string) (string, error) {
 // first reconcile needs them: missing or blank files get a
 // generated value, a user file with a quote or control character is an error
 // and is left untouched. The secrets directory must already exist.
-func ensureSecrets(plugin string, refs []string) error {
+func ensureSecrets(dataDir string, refs []string) error {
 	for _, name := range refs {
-		path := secretPath(plugin, name)
+		path := secretPath(dataDir, name)
 		data, err := os.ReadFile(path)
 		switch {
 		case os.IsNotExist(err):

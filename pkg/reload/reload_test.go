@@ -1249,6 +1249,18 @@ func (r *recordingRunner) has(sub string) bool {
 	return false
 }
 
+func (r *recordingRunner) count(sub string) int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	n := 0
+	for _, c := range r.calls {
+		if strings.Contains(c, sub) {
+			n++
+		}
+	}
+	return n
+}
+
 const servicesPluginJSON = `{"name":"svcplug","version":"1.0.0","services":{"oc":{"image":"img:1","ports":[{"container":3000,"hostIp":"127.0.0.1"}]}}}`
 
 func findServicesRows(rep *Report, plugin string) []*FileEntry {
@@ -1287,7 +1299,12 @@ func TestReload_ServicesRowAndBackgroundReconcile(t *testing.T) {
 	env.writePlugin(t, "keepplug", map[string]string{"plugin.json": keep})
 	env.writePlugin(t, "plain", map[string]string{"plugin.json": `{"name":"plain","version":"1.0.0"}`})
 	runner := &recordingRunner{}
-	mgr := plugins.NewServiceManager(runner, plugins.ManagerOpts{})
+	// The drain outlives t.Setenv's HOME restore: pin the roots to the test
+	// home so a late reconcile cannot write into the real HOME.
+	mgr := plugins.NewServiceManager(runner, plugins.ManagerOpts{
+		DataDir:  filepath.Join(env.home, ".gbot", "plugins", "data"),
+		CacheDir: filepath.Join(env.home, ".gbot", "cache"),
+	})
 	t.Cleanup(mgr.Close)
 	o := NewOrchestrator(Deps{WorkingDir: env.work, ProjectDir: env.work, PluginsDir: env.plugins,
 		EngineMgr: env.engineMgr, Hooks: env.hookSys, SkillReg: env.skillReg, Env: env.holder, Services: mgr})
@@ -1327,6 +1344,18 @@ func TestReload_ServicesRowAndBackgroundReconcile(t *testing.T) {
 	requireServicesRows(t, rep, "keepplug", 1)
 	requireServicesRows(t, rep, "svcplug", 1)
 	requireServicesRows(t, rep, "plain", 0)
+	// No write may outlive the test's TempDirs: the second drain stops the
+	// removed plugin (its down -v; the stopped state itself is unobservable,
+	// stopTrackedNotIn drops the managed entry) and keepplug's second pass
+	// ends at its "ps --all" (third overall), so both seen means nothing that
+	// writes is still pending.
+	deadline = time.Now().Add(3 * time.Second)                                         // REAL-TIME: the drain has no completion signal
+	for runner.count(" down -v") != 1 || runner.count("ps --all --format json") != 3 { // REAL-TIME: polling deadline
+		if time.Now().After(deadline) { // REAL-TIME
+			t.Fatal("the second reload's reconcile never converged")
+		}
+		time.Sleep(5 * time.Millisecond) // REAL-TIME
+	}
 }
 
 // Without a Manager in Deps nothing reconciles in the background, so neither

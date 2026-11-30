@@ -40,7 +40,7 @@ const appsServiceManifestJSON = `{
 
 func writeSecret(t *testing.T, plugin, name, value string) {
 	t.Helper()
-	path := secretPath(plugin, name)
+	path := secretPath(PluginDataDir(plugin), name)
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		t.Fatalf("mkdir secrets: %v", err)
 	}
@@ -51,7 +51,7 @@ func writeSecret(t *testing.T, plugin, name, value string) {
 
 func writeServiceStateFile(t *testing.T, plugin, id, body string) string {
 	t.Helper()
-	path := serviceStatePath(plugin, id)
+	path := serviceStatePath(PluginDataDir(plugin), id)
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		t.Fatalf("mkdir service state dir: %v", err)
 	}
@@ -191,7 +191,7 @@ func TestResolveManifestVars(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got, unresolved := resolveManifestVars(tc.raw, "apps")
+			got, unresolved := resolveManifestVars(tc.raw, PluginDataDir("apps"))
 			if got != tc.want {
 				t.Errorf("resolved = %q, want %q", got, tc.want)
 			}
@@ -206,23 +206,23 @@ func TestResolveManifestVars(t *testing.T) {
 		t.Run(tc.field+" zero and one", func(t *testing.T) {
 			ph := "${service.oc." + tc.field + "}"
 			writeServiceStateFile(t, "apps", "oc", `{"hostPort":0,"proxyPort":0}`)
-			got, unresolved := resolveManifestVars(ph, "apps")
+			got, unresolved := resolveManifestVars(ph, PluginDataDir("apps"))
 			if got != ph || !reflect.DeepEqual(unresolved, []string{ph}) {
 				t.Errorf("zero %s: resolved = %q unresolved = %v; want the placeholder unresolved", tc.field, got, unresolved)
 			}
 			writeServiceStateFile(t, "apps", "oc", `{"hostPort":1,"proxyPort":1}`)
-			if got, ok := serviceVar("apps", "oc", tc.field); !ok || got != tc.one {
+			if got, ok := serviceVar(PluginDataDir("apps"), "oc", tc.field); !ok || got != tc.one {
 				t.Errorf("serviceVar(%s) = %q, %v; want %q, true", tc.field, got, ok, tc.one)
 			}
 		})
 	}
-	if _, ok := serviceVar("apps", "gone", "hostPort"); ok {
+	if _, ok := serviceVar(PluginDataDir("apps"), "gone", "hostPort"); ok {
 		t.Errorf("serviceVar without state.json ok = true, want false")
 	}
-	if _, ok := serviceVar("apps", "oc", "image"); ok {
+	if _, ok := serviceVar(PluginDataDir("apps"), "oc", "image"); ok {
 		t.Errorf("serviceVar(unknown field) ok = true, want false")
 	}
-	if _, unresolved := resolveManifestVars("${service.gone.hostPort}", "apps"); !reflect.DeepEqual(unresolved, []string{"${service.gone.hostPort}"}) {
+	if _, unresolved := resolveManifestVars("${service.gone.hostPort}", PluginDataDir("apps")); !reflect.DeepEqual(unresolved, []string{"${service.gone.hostPort}"}) {
 		t.Errorf("unresolved = %v, want the service-less placeholder listed", unresolved)
 	}
 }
@@ -259,19 +259,19 @@ func TestParseMcpServers_MarshalFailure(t *testing.T) {
 // The secret value becomes a single-quoted compose.env literal.
 func TestReadSecret(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	if _, ok := readSecret("apps", "missing"); ok {
+	if _, ok := readSecret(PluginDataDir("apps"), "missing"); ok {
 		t.Errorf("missing secret ok = true, want false")
 	}
 	for name, content := range map[string]string{
 		"quote": "R'x", "newline": "R\nx", "carriage": "R\rx", "tab": "R\tx", "blank": "  ",
 	} {
 		writeSecret(t, "apps", name, content)
-		if v, ok := readSecret("apps", name); ok {
+		if v, ok := readSecret(PluginDataDir("apps"), name); ok {
 			t.Errorf("readSecret(%q) = %q, true; want false", content, v)
 		}
 	}
 	writeSecret(t, "apps", "trailing", "R\n")
-	if v, ok := readSecret("apps", "trailing"); !ok || v != "R" {
+	if v, ok := readSecret(PluginDataDir("apps"), "trailing"); !ok || v != "R" {
 		t.Errorf("readSecret(trailing newline) = %q, %v; want \"R\", true", v, ok)
 	}
 }
@@ -389,12 +389,12 @@ func TestLoadPluginPiecesTolerant_KeepsPluginWithBrokenHooks(t *testing.T) {
 
 func TestReadServiceState(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	_, err := readServiceState("apps", "oc")
+	_, err := readServiceState(PluginDataDir("apps"), "oc")
 	if err == nil || !strings.Contains(err.Error(), "plugins: read service state") || !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("readServiceState without a file = %v, want a wrapped read error", err)
 	}
 	writeServiceStateFile(t, "apps", "oc", `{"hostPort":`)
-	_, err = readServiceState("apps", "oc")
+	_, err = readServiceState(PluginDataDir("apps"), "oc")
 	if err == nil || !strings.Contains(err.Error(), "plugins: parse service state") {
 		t.Errorf("readServiceState with invalid JSON = %v, want a parse error", err)
 	}
@@ -402,7 +402,7 @@ func TestReadServiceState(t *testing.T) {
 		t.Errorf("error %v must keep the syntax error reachable via errors.As", err)
 	}
 	writeServiceStateFile(t, "apps", "oc", `{"hostPort":34567,"proxyPort":41001,"image":"img","keepData":true,"volumeFrom":"/v","updatedAt":"T"}`)
-	st, err := readServiceState("apps", "oc")
+	st, err := readServiceState(PluginDataDir("apps"), "oc")
 	if err != nil {
 		t.Fatalf("readServiceState: %v", err)
 	}

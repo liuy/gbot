@@ -118,7 +118,10 @@ func substitutePluginVars(s, pluginRoot, pluginData, cacheDir string) string {
 	return s
 }
 
-// pluginEnvVars returns environment variable entries for a plugin.
+// pluginEnvVars returns environment variable entries for a plugin. It reads
+// HOME at call time on purpose: it only runs on the synchronous boot/reload
+// path, whose lifetime is bounded by the call — unlike the Manager's drain
+// goroutine, which can run after the launching HOME is gone.
 func pluginEnvVars(pluginRoot, pluginName string) []string {
 	dataDir := PluginDataDir(pluginName)
 	return []string{
@@ -149,13 +152,23 @@ func PluginsDir() (string, error) {
 }
 
 // PluginDataDir returns the plugin data directory (~/.gbot/plugins/data/{name}/).
+// It resolves HOME on every call, so only caller-bounded synchronous paths may
+// use it (plugin env, manifest validation, MCP loading). The Manager's drain
+// goroutine outlives the HOME it was built under and must go through the root
+// captured in NewServiceManager (Manager.dataDir) instead — which is why the
+// root itself is a separate lookup.
 func PluginDataDir(pluginName string) string {
+	return filepath.Join(pluginDataRoot(), pluginName)
+}
+
+func pluginDataRoot() string {
 	home, _ := os.UserHomeDir()
-	return filepath.Join(home, ".gbot", "plugins", "data", pluginName)
+	return filepath.Join(home, ".gbot", "plugins", "data")
 }
 
 // CacheDir returns the gbot cache directory (~/.gbot/cache/), same root as
-// pkg/media's Store so plugin artifacts share the 30-day LRU sweep.
+// pkg/media's Store so plugin artifacts share the 30-day LRU sweep. Same HOME
+// caveat as PluginDataDir: synchronous paths only.
 func CacheDir() string {
 	home, _ := os.UserHomeDir()
 	return filepath.Join(home, ".gbot", "cache")

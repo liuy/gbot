@@ -587,7 +587,7 @@ func Start(opts Options) (*Instance, error) {
 	// Managed plugin services: wired here because it needs the holder (the
 	// late MCP registration swaps into it) and must precede the orchestrator,
 	// whose reload re-reconciles after every apply.
-	svcMgr := wireServices(serviceRunner(), holder, protocolRunners, workingDir)
+	svcMgr := wireServices(serviceRunner(), holder, protocolRunners, workingDir, plugins.ManagerOpts{})
 
 	// Orchestrator after the skills/hooks/agent wiring and the manager: its
 	// baseline snapshot reads the just-wired state. LSPReg/ShortStore match

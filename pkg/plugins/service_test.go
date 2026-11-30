@@ -349,14 +349,14 @@ func TestServiceSecrets_FirstRunGenerates(t *testing.T) {
 	if err := mgr.Reconcile(context.Background(), pieceFromManifest(t, "apps", "", nil)); err != nil {
 		t.Fatalf("Reconcile: %v", err)
 	}
-	adminPath := secretPath("apps", "adminToken")
+	adminPath := secretPath(PluginDataDir("apps"), "adminToken")
 	admin := strings.TrimSpace(string(readBytes(t, adminPath)))
-	runtimeToken := strings.TrimSpace(string(readBytes(t, secretPath("apps", "runtimeToken"))))
+	runtimeToken := strings.TrimSpace(string(readBytes(t, secretPath(PluginDataDir("apps"), "runtimeToken"))))
 	if len(admin) != 44 || len(runtimeToken) != 44 {
 		t.Errorf("secret lengths = %d/%d, want 44 each", len(admin), len(runtimeToken))
 	}
-	if filePerm(t, adminPath) != 0o600 || filePerm(t, secretPath("apps", "runtimeToken")) != 0o600 {
-		t.Errorf("secret mode = %o/%o, want 600", filePerm(t, adminPath), filePerm(t, secretPath("apps", "runtimeToken")))
+	if filePerm(t, adminPath) != 0o600 || filePerm(t, secretPath(PluginDataDir("apps"), "runtimeToken")) != 0o600 {
+		t.Errorf("secret mode = %o/%o, want 600", filePerm(t, adminPath), filePerm(t, secretPath(PluginDataDir("apps"), "runtimeToken")))
 	}
 	if got := filePerm(t, filepath.Dir(adminPath)); got != 0o700 {
 		t.Errorf("secrets dir mode = %o, want 700", got)
@@ -376,7 +376,7 @@ func TestServiceSecrets_FirstRunGenerates(t *testing.T) {
 	if err := mgr.Reconcile(context.Background(), pieceFromManifest(t, "other", "", nil)); err != nil {
 		t.Fatalf("Reconcile(other): %v", err)
 	}
-	other := strings.TrimSpace(string(readBytes(t, secretPath("other", "adminToken"))))
+	other := strings.TrimSpace(string(readBytes(t, secretPath(PluginDataDir("other"), "adminToken"))))
 	if len(other) != 44 || other == admin {
 		t.Errorf("other/adminToken = %q, want a distinct 44-char value", other)
 	}
@@ -385,7 +385,7 @@ func TestServiceSecrets_FirstRunGenerates(t *testing.T) {
 func TestServiceSecrets_BadAndBlank(t *testing.T) {
 	fake := newFakeRunner()
 	mgr, rec, _ := newManager(t, fake)
-	adminPath := secretPath("apps", "adminToken")
+	adminPath := secretPath(PluginDataDir("apps"), "adminToken")
 	writeSecret(t, "apps", "adminToken", "a'b")
 
 	err := mgr.Reconcile(context.Background(), pieceFromManifest(t, "apps", "", nil))
@@ -405,7 +405,7 @@ func TestServiceSecrets_BadAndBlank(t *testing.T) {
 	if got := rec.states(); !reflect.DeepEqual(got, []string{stateCrashed}) {
 		t.Errorf("frames = %v, want exactly [crashed]", got)
 	}
-	if _, err := os.Stat(secretPath("apps", "runtimeToken")); !os.IsNotExist(err) {
+	if _, err := os.Stat(secretPath(PluginDataDir("apps"), "runtimeToken")); !os.IsNotExist(err) {
 		t.Errorf("a later secret must not be generated after the failure: %v", err)
 	}
 
@@ -521,7 +521,7 @@ func TestServiceStateMachine_ImagePresentAndReadyFrame(t *testing.T) {
 		t.Errorf("starting frame = %+v", frames[0])
 	}
 	ready := frames[1].st
-	admin := strings.TrimSpace(string(readBytes(t, secretPath("apps", "adminToken"))))
+	admin := strings.TrimSpace(string(readBytes(t, secretPath(PluginDataDir("apps"), "adminToken"))))
 	if ready.Env["OOMOL_CONNECT_ADMIN_TOKEN"] != admin || ready.Env["OOMOL_CONNECT_RUNTIME_TOKEN"] == "" {
 		t.Errorf("ready Env = %v, want the generated secrets resolved", ready.Env)
 	}
@@ -539,7 +539,7 @@ func TestServiceStateMachine_ImagePresentAndReadyFrame(t *testing.T) {
 	}
 
 	// state.json is exact and the env file is what compose will read.
-	statePath := serviceStatePath("apps", "oc")
+	statePath := serviceStatePath(PluginDataDir("apps"), "oc")
 	var persisted serviceStateFile
 	if err := json.Unmarshal(readBytes(t, statePath), &persisted); err != nil {
 		t.Fatalf("state.json: %v", err)
@@ -553,7 +553,7 @@ func TestServiceStateMachine_ImagePresentAndReadyFrame(t *testing.T) {
 	}
 	envPath := filepath.Join(dataDirOf("apps"), "services", "oc", "compose.env")
 	wantEnv := fmt.Sprintf("OOMOL_CONNECT_ADMIN_TOKEN='%s'\nOOMOL_CONNECT_ORIGIN='http://127.0.0.1:%d'\nOOMOL_CONNECT_RUNTIME_TOKEN='%s'\n",
-		admin, ready.ProxyPort, strings.TrimSpace(string(readBytes(t, secretPath("apps", "runtimeToken")))))
+		admin, ready.ProxyPort, strings.TrimSpace(string(readBytes(t, secretPath(PluginDataDir("apps"), "runtimeToken")))))
 	if got := string(readBytes(t, envPath)); got != wantEnv {
 		t.Errorf("compose.env = %q, want %q", got, wantEnv)
 	}
@@ -641,7 +641,7 @@ func TestServiceStateMachine_Failures(t *testing.T) {
 					t.Errorf("frame %d = %+v, want the oc service", i, fr.st)
 				}
 			}
-			if _, err := os.Stat(serviceStatePath("apps", "oc")); !os.IsNotExist(err) {
+			if _, err := os.Stat(serviceStatePath(PluginDataDir("apps"), "oc")); !os.IsNotExist(err) {
 				t.Errorf("state.json must not be written for a crashed service")
 			}
 			// A listener created in the failed pass is closed and forgotten,
@@ -738,7 +738,7 @@ func TestServiceProxyReuse(t *testing.T) {
 	}
 	first := requireReady(t, mgr)
 	envPath := filepath.Join(dataDirOf("apps"), "services", "oc", "compose.env")
-	statePath := serviceStatePath("apps", "oc")
+	statePath := serviceStatePath(PluginDataDir("apps"), "oc")
 	envBefore, stateBefore := readBytes(t, envPath), readBytes(t, statePath)
 	if lis.count() != 1 {
 		t.Fatalf("listen calls = %d, want 1", lis.count())
@@ -1191,8 +1191,10 @@ func TestServiceStopRefusesOutOfTreeVolume(t *testing.T) {
 	if _, err := os.Stat(marker); err != nil {
 		t.Errorf("the out-of-tree volume was touched: %v", err)
 	}
-	if !strings.Contains(buf.String(), "must be inside") {
-		t.Errorf("log missing the refusal; got:\n%s", buf.String())
+	// The read drops a foreign volumeFrom before teardown; the drop warning is
+	// the visible half (removeVolume's own refusal only sees in-root paths).
+	if !strings.Contains(buf.String(), "outside the plugin data dir") {
+		t.Errorf("log missing the foreign-volumeFrom drop; got:\n%s", buf.String())
 	}
 }
 
@@ -1512,7 +1514,12 @@ func TestServiceClose_CancelsDrain(t *testing.T) {
 // helpers
 // ---------------------------------------------------------------------------
 
+// Empty roots are not a fallback left for the resolvers: the constructor
+// resolves them from HOME right there, so a HOME change afterwards moves
+// nothing a Manager built earlier will write.
 func TestNewServiceManagerDefaults(t *testing.T) {
+	homeA := t.TempDir()
+	t.Setenv("HOME", homeA)
 	mgr := NewServiceManager(newFakeRunner(), ManagerOpts{})
 	defer mgr.Close()
 	if mgr.opts.ProjectPrefix != defaultProjectPrefix {
@@ -1520,6 +1527,13 @@ func TestNewServiceManagerDefaults(t *testing.T) {
 	}
 	if mgr.opts.UID != os.Getuid() || mgr.opts.GID != os.Getgid() {
 		t.Errorf("UID/GID = %d/%d, want the daemon's %d/%d", mgr.opts.UID, mgr.opts.GID, os.Getuid(), os.Getgid())
+	}
+	t.Setenv("HOME", t.TempDir())
+	if got, want := mgr.dataDir("apps"), filepath.Join(homeA, ".gbot", "plugins", "data", "apps"); got != want {
+		t.Errorf("dataDir = %q, want the construction-time HOME %q", got, want)
+	}
+	if got, want := mgr.cacheDir(), filepath.Join(homeA, ".gbot", "cache"); got != want {
+		t.Errorf("cacheDir = %q, want the construction-time HOME %q", got, want)
 	}
 }
 
@@ -1537,19 +1551,19 @@ func TestCmdFailure(t *testing.T) {
 func TestResolveServiceEnv_Unresolvable(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	spec := validServiceManifest().Services["oc"]
-	if _, err := resolveServiceEnv("apps", "oc", spec, 41001); err == nil || !strings.Contains(err.Error(), "is not readable") {
+	if _, err := resolveServiceEnv(PluginDataDir("apps"), "oc", spec, 41001); err == nil || !strings.Contains(err.Error(), "is not readable") {
 		t.Errorf("resolveServiceEnv without secrets = %v, want the missing secret named", err)
 	}
 	if err := os.MkdirAll(filepath.Join(PluginDataDir("apps"), "secrets"), 0o700); err != nil {
 		t.Fatalf("mkdir secrets: %v", err)
 	}
-	if err := ensureSecrets("apps", []string{"adminToken", "runtimeToken"}); err != nil {
+	if err := ensureSecrets(PluginDataDir("apps"), []string{"adminToken", "runtimeToken"}); err != nil {
 		t.Fatalf("ensureSecrets: %v", err)
 	}
-	if _, err := resolveServiceEnv("apps", "oc", spec, 0); err == nil || !strings.Contains(err.Error(), "needs a console proxy") {
+	if _, err := resolveServiceEnv(PluginDataDir("apps"), "oc", spec, 0); err == nil || !strings.Contains(err.Error(), "needs a console proxy") {
 		t.Errorf("resolveServiceEnv without a proxy = %v, want the proxy error", err)
 	}
-	env, err := resolveServiceEnv("apps", "oc", spec, 41001)
+	env, err := resolveServiceEnv(PluginDataDir("apps"), "oc", spec, 41001)
 	if err != nil {
 		t.Fatalf("resolveServiceEnv: %v", err)
 	}
@@ -1558,7 +1572,7 @@ func TestResolveServiceEnv_Unresolvable(t *testing.T) {
 	}
 	// proxyPort is the bare number, the other service placeholder an env may carry.
 	spec.Env["OOMOL_CONNECT_PROXY_PORT"] = "${service.oc.proxyPort}"
-	if env, err = resolveServiceEnv("apps", "oc", spec, 41001); err != nil {
+	if env, err = resolveServiceEnv(PluginDataDir("apps"), "oc", spec, 41001); err != nil {
 		t.Fatalf("resolveServiceEnv(proxyPort): %v", err)
 	}
 	if env["OOMOL_CONNECT_PROXY_PORT"] != "41001" {

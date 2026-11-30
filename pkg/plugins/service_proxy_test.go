@@ -370,7 +370,7 @@ func TestServiceProxyWiring_TargetAndToken(t *testing.T) {
 	if len(got) != 1 {
 		t.Fatalf("upstream saw %d requests, want 1", len(got))
 	}
-	admin := strings.TrimSpace(string(readBytes(t, secretPath("apps", "adminToken"))))
+	admin := strings.TrimSpace(string(readBytes(t, secretPath(PluginDataDir("apps"), "adminToken"))))
 	if admin != "admin-from-file" {
 		t.Fatalf("adminToken = %q, want the value written above", admin)
 	}

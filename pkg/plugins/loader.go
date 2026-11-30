@@ -144,7 +144,7 @@ func parseMcpServers(pluginName, pluginRoot string, m *PluginManifest, strict bo
 			continue
 		}
 		expanded := substitutePluginVars(string(raw), pluginRoot, pluginData, CacheDir())
-		resolved, unresolved := resolveManifestVars(expanded, pluginName)
+		resolved, unresolved := resolveManifestVars(expanded, pluginData)
 		if len(unresolved) > 0 {
 			slog.Warn("plugins: mcp server waits for service/secret", "plugin", pluginName, "server", serverName, "placeholders", unresolved)
 			continue
@@ -202,16 +202,16 @@ var manifestVarRe = regexp.MustCompile(`\$\{(secret:([A-Za-z0-9_-]+)|service\.([
 // (secret files, state.json); loading never generates anything. A ${service.*}
 // whose container is not up yet stays unresolved and the server is skipped.
 // Anything else that looks like ${VAR} is left for mcp.ExpandConfigEnv.
-func resolveManifestVars(raw, plugin string) (string, []string) {
+func resolveManifestVars(raw, dataDir string) (string, []string) {
 	var unresolved []string
 	out := manifestVarRe.ReplaceAllStringFunc(raw, func(ph string) string {
 		m := manifestVarRe.FindStringSubmatch(ph)
 		var value string
 		var ok bool
 		if m[2] != "" {
-			value, ok = readSecret(plugin, m[2])
+			value, ok = readSecret(dataDir, m[2])
 		} else {
-			value, ok = serviceVar(plugin, m[3], m[4])
+			value, ok = serviceVar(dataDir, m[3], m[4])
 		}
 		if ok {
 			return value
@@ -227,8 +227,8 @@ func resolveManifestVars(raw, plugin string) (string, []string) {
 // serviceVar reads one field of the service's persisted state. A missing or
 // unreadable state.json yields the zero value, which no field accepts (ports
 // are positive), so the read error needs no separate branch.
-func serviceVar(plugin, id, field string) (string, bool) {
-	st, _ := readServiceState(plugin, id)
+func serviceVar(dataDir, id, field string) (string, bool) {
+	st, _ := readServiceState(dataDir, id)
 	switch field {
 	case "hostPort":
 		if st.HostPort > 0 {

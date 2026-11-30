@@ -67,10 +67,18 @@ type pendingJob struct {
 	pieces []*PluginPieces
 }
 
-// ManagerOpts carries the compose naming and the container user.
+// ManagerOpts carries the compose naming, the container user and the data
+// roots (DataDir: the plugins data root, CacheDir: the cache root). The roots
+// are consumed in NewServiceManager and never again: the drain goroutine
+// outlives the caller, and a per-call os.UserHomeDir() lands a reconcile's
+// writes in whatever HOME is current when it runs — a test cleanup restoring
+// HOME sent a TempDir path into the production state.json. Empty roots mean
+// the HOME lookup runs once, in the constructor; tests pass theirs explicitly.
 type ManagerOpts struct {
 	ProjectPrefix string
 	UID, GID      int
+	DataDir       string
+	CacheDir      string
 }
 
 var ErrReconcileInFlight = errors.New("plugins: service reconcile already in progress")
@@ -82,10 +90,14 @@ var ErrReconcileInFlight = errors.New("plugins: service reconcile already in pro
 // runs on the goja loop and must never wait on a docker pull. Only the
 // goroutine holding `running` writes rt fields, always under mu.
 type Manager struct {
-	mu           sync.Mutex
-	runner       CommandRunner
-	opts         ManagerOpts
-	listenFn     func(preferred int) (*ConsoleProxy, error)
+	mu       sync.Mutex
+	runner   CommandRunner
+	opts     ManagerOpts
+	listenFn func(preferred int) (*ConsoleProxy, error)
+	// pluginsDirFn is resolved per call on purpose, unlike the roots: it
+	// returns an error this error-less constructor could not surface, and it
+	// only feeds the read-only orphan scan, so no write can land under a
+	// foreign HOME through it.
 	pluginsDirFn func() (string, error)
 	managed      map[string]*pluginRuntime
 	onState      func(plugin string, st ServiceState)
@@ -95,9 +107,11 @@ type Manager struct {
 	closed       bool
 }
 
-// NewServiceManager builds a Manager over runner. Data directories always
-// come from PluginDataDir (the same rule manifest validation uses); tests
-// redirect them with HOME.
+// NewServiceManager builds a Manager over runner. The data roots are resolved
+// once here — opts first, else the HOME lookup — and never again: only this
+// constructor is guaranteed to run under the caller's HOME, while the drain
+// goroutine it starts can run after a test restored the real one. Tests pass
+// their roots through opts explicitly.
 func NewServiceManager(runner CommandRunner, opts ManagerOpts) *Manager {
 	if opts.ProjectPrefix == "" {
 		opts.ProjectPrefix = defaultProjectPrefix
@@ -108,6 +122,12 @@ func NewServiceManager(runner CommandRunner, opts ManagerOpts) *Manager {
 	if opts.GID == 0 {
 		opts.GID = os.Getgid()
 	}
+	if opts.DataDir == "" {
+		opts.DataDir = pluginDataRoot()
+	}
+	if opts.CacheDir == "" {
+		opts.CacheDir = CacheDir()
+	}
 	return &Manager{
 		runner:       runner,
 		opts:         opts,
@@ -115,6 +135,28 @@ func NewServiceManager(runner CommandRunner, opts ManagerOpts) *Manager {
 		pluginsDirFn: PluginsDir,
 		managed:      map[string]*pluginRuntime{},
 	}
+}
+
+// dataDir is PluginDataDir against the root captured at construction: no HOME
+// read, so a late drain cannot land a write under whatever HOME is current.
+func (m *Manager) dataDir(plugin string) string {
+	return filepath.Join(m.opts.DataDir, plugin)
+}
+
+// cacheDir is CacheDir against the captured root, for the same reason.
+func (m *Manager) cacheDir() string {
+	return m.opts.CacheDir
+}
+
+// healedState reads the service's state.json with a foreign volumeFrom
+// dropped (dropForeignVolumeFrom); ok=false for a missing or unreadable file.
+func (m *Manager) healedState(plugin, id string) (serviceStateFile, bool) {
+	dataDir := m.dataDir(plugin)
+	st, err := readServiceState(dataDir, id)
+	if err != nil {
+		return serviceStateFile{}, false
+	}
+	return dropForeignVolumeFrom(plugin, id, dataDir, st), true
 }
 
 // OnState registers the per-change callback. Called without m.mu held.
@@ -408,7 +450,7 @@ func (m *Manager) reconcileOne(ctx context.Context, p *PluginPieces) error {
 // then the bind-mount sources. A failure here is a local misconfiguration, so
 // it is reported before any docker command runs.
 func (m *Manager) preparePlugin(ctx context.Context, plugin string, p *PluginPieces, ids []string) error {
-	dataDir := PluginDataDir(plugin)
+	dataDir := m.dataDir(plugin)
 	err := errors.Join(
 		os.MkdirAll(dataDir, 0o700),
 		os.MkdirAll(filepath.Join(dataDir, "secrets"), 0o700),
@@ -418,13 +460,13 @@ func (m *Manager) preparePlugin(ctx context.Context, plugin string, p *PluginPie
 		err = errors.Join(err, os.MkdirAll(filepath.Join(dataDir, "services", id), 0o700))
 	}
 	if err == nil {
-		err = ensureSecrets(plugin, p.Manifest.SecretRefs())
+		err = ensureSecrets(dataDir, p.Manifest.SecretRefs())
 	}
 	for _, id := range ids {
 		if err != nil {
 			break
 		}
-		err = prepareVolume(plugin, p, id)
+		err = m.prepareVolume(plugin, p, id)
 	}
 	if err != nil {
 		m.emitAll(ctx, plugin, ids, ServiceState{State: stateCrashed, Error: err.Error()})
@@ -433,25 +475,26 @@ func (m *Manager) preparePlugin(ctx context.Context, plugin string, p *PluginPie
 	return nil
 }
 
-// volumeSource resolves one service's bind-mount source path.
-func volumeSource(plugin string, p *PluginPieces, id string) string {
+// volumeSource resolves one service's bind-mount source path against the
+// Manager's captured roots.
+func (m *Manager) volumeSource(plugin string, p *PluginPieces, id string) string {
 	spec := p.Manifest.Services[id]
 	if spec == nil || spec.Volume == nil {
 		return ""
 	}
-	return substitutePluginVars(spec.Volume.From, p.RootPath, PluginDataDir(plugin), CacheDir())
+	return substitutePluginVars(spec.Volume.From, p.RootPath, m.dataDir(plugin), m.cacheDir())
 }
 
 // prepareVolume checks the bind-mount source is inside the plugin data dir
 // before creating it: a symlinked ancestor would otherwise let the creation
 // land outside (the manifest check is lexical only). The final component may
 // not be a symlink even when it points inside.
-func prepareVolume(plugin string, p *PluginPieces, id string) error {
-	from := volumeSource(plugin, p, id)
+func (m *Manager) prepareVolume(plugin string, p *PluginPieces, id string) error {
+	from := m.volumeSource(plugin, p, id)
 	if from == "" {
 		return nil
 	}
-	dataDir := PluginDataDir(plugin)
+	dataDir := m.dataDir(plugin)
 	if _, ok := resolveWithin(dataDir, from); !ok {
 		return fmt.Errorf("service %s: volume.from must be inside %s", id, dataDir)
 	}
@@ -470,13 +513,13 @@ func prepareVolume(plugin string, p *PluginPieces, id string) error {
 func (m *Manager) reconcileService(ctx context.Context, p *PluginPieces, id string) error {
 	plugin := p.Name
 	spec := p.Manifest.Services[id]
-	dataDir := PluginDataDir(plugin)
+	dataDir := m.dataDir(plugin)
 	svcDir := filepath.Join(dataDir, "services", id)
 	composePath := filepath.Join(svcDir, "compose.yml")
 	project := m.project(plugin)
 	row := m.row(plugin, id)
 
-	volumeFrom := volumeSource(plugin, p, id)
+	volumeFrom := m.volumeSource(plugin, p, id)
 	composeYAML, err := renderCompose(project, plugin, id, spec, dataDir, m.opts.UID, m.opts.GID)
 	if err == nil {
 		err = writeIfChanged(composePath, composeYAML, 0o600)
@@ -486,7 +529,7 @@ func (m *Manager) reconcileService(ctx context.Context, p *PluginPieces, id stri
 	}
 
 	// Reuse the listener across reconciles so the origin stays put.
-	prev, _ := readServiceState(plugin, id)
+	prev, _ := m.healedState(plugin, id)
 	proxyPort := 0
 	var created *ConsoleProxy
 	if spec.Console != nil {
@@ -509,7 +552,7 @@ func (m *Manager) reconcileService(ctx context.Context, p *PluginPieces, id stri
 		}
 	}
 
-	env, err := resolveServiceEnv(plugin, id, spec, proxyPort)
+	env, err := resolveServiceEnv(m.dataDir(plugin), id, spec, proxyPort)
 	if err == nil {
 		err = writeIfChanged(filepath.Join(svcDir, "compose.env"), renderEnvFile(spec, env), 0o600)
 	}
@@ -561,7 +604,7 @@ func (m *Manager) reconcileService(ctx context.Context, p *PluginPieces, id stri
 // finishReady is the tail of a ready reconcile: persist state, point the proxy
 // at the container, start serving once, report ready with the resolved env.
 func (m *Manager) finishReady(ctx context.Context, plugin, id string, spec *ServiceSpec, row *serviceRuntime, proxyPort, hostPort int, volumeFrom string, env map[string]string) error {
-	if err := writeServiceState(plugin, id, serviceStateFile{
+	if err := writeServiceState(m.dataDir(plugin), id, serviceStateFile{
 		HostPort: hostPort, ProxyPort: proxyPort, Image: spec.Image, KeepData: spec.KeepData, VolumeFrom: volumeFrom,
 	}); err != nil {
 		return m.crash(ctx, plugin, row, nil, err)
@@ -579,7 +622,7 @@ func (m *Manager) finishReady(ctx context.Context, plugin, id string, spec *Serv
 			if err := proxy.SetTarget("http://127.0.0.1:" + strconv.Itoa(hostPort)); err != nil {
 				return m.crash(ctx, plugin, row, nil, err)
 			}
-			if token, ok := readSecret(plugin, spec.Console.Token); ok {
+			if token, ok := readSecret(m.dataDir(plugin), spec.Console.Token); ok {
 				proxy.SetToken(token)
 			}
 		}
@@ -615,14 +658,14 @@ func (m *Manager) crash(ctx context.Context, plugin string, row *serviceRuntime,
 // resolveServiceEnv resolves the placeholders in the service's env: secrets
 // from disk, the service's own proxy coordinates from this pass. Anything
 // else was rejected by manifest validation.
-func resolveServiceEnv(plugin, id string, spec *ServiceSpec, proxyPort int) (map[string]string, error) {
+func resolveServiceEnv(dataDir, id string, spec *ServiceSpec, proxyPort int) (map[string]string, error) {
 	out := make(map[string]string, len(spec.Env))
 	for key, value := range spec.Env {
 		var unresolved error
 		resolved := manifestVarRe.ReplaceAllStringFunc(value, func(ph string) string {
 			m := manifestVarRe.FindStringSubmatch(ph)
 			if m[2] != "" {
-				if secret, ok := readSecret(plugin, m[2]); ok {
+				if secret, ok := readSecret(dataDir, m[2]); ok {
 					return secret
 				}
 				unresolved = fmt.Errorf("secret %s is not readable", m[2])
@@ -696,9 +739,9 @@ func (m *Manager) stopPlugin(ctx context.Context, plugin string) {
 		if spec := svc.spec; spec != nil && rt.pieces != nil && rt.pieces.Manifest != nil {
 			stop.keepData = spec.KeepData
 			if spec.Volume != nil {
-				stop.volumeFrom = substitutePluginVars(spec.Volume.From, rt.pieces.RootPath, PluginDataDir(plugin), CacheDir())
+				stop.volumeFrom = substitutePluginVars(spec.Volume.From, rt.pieces.RootPath, m.dataDir(plugin), m.cacheDir())
 			}
-		} else if st, err := readServiceState(plugin, id); err == nil {
+		} else if st, ok := m.healedState(plugin, id); ok {
 			stop.keepData = st.KeepData
 			stop.volumeFrom = st.VolumeFrom
 		}
@@ -729,7 +772,7 @@ func (m *Manager) stopPlugin(ctx context.Context, plugin string) {
 // downService runs `compose down` when the file exists; without it there is
 // nothing compose could stop (a service that never came up has no file).
 func (m *Manager) downService(ctx context.Context, plugin, id string, keepData bool) {
-	composePath := filepath.Join(PluginDataDir(plugin), "services", id, "compose.yml")
+	composePath := filepath.Join(m.dataDir(plugin), "services", id, "compose.yml")
 	if _, err := os.Stat(composePath); err != nil {
 		if !os.IsNotExist(err) {
 			slog.Warn("plugins: stat compose.yml", "path", composePath, "error", err)
@@ -750,9 +793,10 @@ func (m *Manager) downService(ctx context.Context, plugin, id string, keepData b
 // inside the plugin data dir (state.json or a symlink may have been tampered
 // with since the reconcile that wrote it).
 func (m *Manager) removeVolume(plugin, volumeFrom string) {
-	resolved, ok := resolveWithin(PluginDataDir(plugin), volumeFrom)
+	dataDir := m.dataDir(plugin)
+	resolved, ok := resolveWithin(dataDir, volumeFrom)
 	if !ok {
-		slog.Warn("plugins: volume.from must be inside the plugin data dir, not removing", "plugin", plugin, "path", volumeFrom, "error", fmt.Errorf("volume.from must be inside %s", PluginDataDir(plugin)))
+		slog.Warn("plugins: volume.from must be inside the plugin data dir, not removing", "plugin", plugin, "path", volumeFrom, "error", fmt.Errorf("volume.from must be inside %s", dataDir))
 		return
 	}
 	if err := os.RemoveAll(resolved); err != nil {
@@ -815,7 +859,7 @@ func (m *Manager) pluginUnloadable(plugin string) (bool, error) {
 // removeOrphan removes one plugin's containers and data; each step's failure
 // only warns and the next step still runs.
 func (m *Manager) removeOrphan(ctx context.Context, plugin, project string) {
-	dataDir := PluginDataDir(plugin)
+	dataDir := m.dataDir(plugin)
 	keepData := true
 	var volumes []string
 	states, _ := filepath.Glob(filepath.Join(dataDir, "services", "*", "state.json"))
@@ -825,6 +869,7 @@ func (m *Manager) removeOrphan(ctx context.Context, plugin, project string) {
 			keepData = true
 			continue
 		}
+		st = dropForeignVolumeFrom(plugin, filepath.Base(filepath.Dir(path)), dataDir, st)
 		keepData = keepData && st.KeepData
 		if st.VolumeFrom != "" {
 			volumes = append(volumes, st.VolumeFrom)
