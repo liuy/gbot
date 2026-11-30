@@ -71,26 +71,12 @@ func LoadProtocol(mod ProtocolModule, hub *transport.Hub) (*ProtocolRunner, erro
 		return nil, fmt.Errorf("protocol %s: %w", mod.Plugin, err)
 	}
 	r := &ProtocolRunner{Plugin: mod.Plugin, hub: hub, conns: make(map[*hostConn]struct{}), procs: make(map[*hostProc]struct{})}
-
-	var loadErr error
 	r.loop = eventloop.NewEventLoop(eventloop.EnableConsole(false))
-	// Run() executes the callback, drains immediate jobs, then STOPS the
-	// loop — globals setup AND module evaluation both belong inside it
-	// (RunOnLoop on a stopped loop silently drops the job).
-	r.loop.Run(func(vm *goja.Runtime) {
-		r.vm = vm
-		require.NewRegistry().Enable(vm)
-		loadErr = r.registerGlobals(vm, mod.Config)
-		if loadErr == nil {
-			_, loadErr = vm.RunString(src)
-		}
-	})
-	if loadErr != nil {
-		return nil, fmt.Errorf("protocol %s: %w", mod.Plugin, loadErr)
-	}
-
-	// The channel exists before the module runs so its top-level code can
-	// grab it. Client frames arrive as JS calls via RunOnLoop.
+	// The hub handle exists before any module code runs: the callbacks of
+	// promises the top level settles synchronously run inside the load, and
+	// a frame they send must take the ordinary no-client drop rather than
+	// hit a nil handle. A frame arriving before the module has its handler
+	// is dropped by the loop the same way (RunOnLoop on a not-yet-run loop).
 	r.handle = hub.RegisterInproc(mod.Plugin, func(payload []byte) {
 		r.Notify(string(payload))
 	}, func() {
@@ -113,6 +99,23 @@ func LoadProtocol(mod ProtocolModule, hub *transport.Hub) (*ProtocolRunner, erro
 			}
 		})
 	})
+	var loadErr error
+	// Run() executes the callback, drains immediate jobs, then STOPS the
+	// loop — globals setup AND module evaluation both belong inside it
+	// (RunOnLoop on a stopped loop silently drops the job).
+	r.loop.Run(func(vm *goja.Runtime) {
+		r.vm = vm
+		require.NewRegistry().Enable(vm)
+		loadErr = r.registerGlobals(vm, mod.Config)
+		if loadErr == nil {
+			_, loadErr = vm.RunString(src)
+		}
+	})
+	if loadErr != nil {
+		// No provider outlives the runner it was registered for.
+		r.handle.Close()
+		return nil, fmt.Errorf("protocol %s: %w", mod.Plugin, loadErr)
+	}
 
 	// Start() re-launches the loop in the background, running until Stop —
 	// the module's callbacks and timers live here for the daemon's lifetime.

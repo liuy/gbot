@@ -932,6 +932,41 @@ ch.onClose(function() { host.log('real-cb') })
 	}
 }
 
+// A module's top-level code runs before any client can exist, but so do the
+// callbacks of promises it settles synchronously — and a frame sent from
+// there used to hit a nil hub handle and take the daemon down. The handle
+// now exists for the runner's whole life: such frames take the ordinary
+// no-client drop and the module loads.
+func TestHostChannelSendAtTopLevelIsSafe(t *testing.T) {
+	e := loadWith(t, `
+var ch = host.channel()
+ch.send('top')
+Promise.resolve().then(function () { ch.send('then') })
+host.fetch('http://127.0.0.1:1/x', 42).then(null, function () { ch.send('rej') })
+ch.onMessage(function (m) { ch.send('echo:' + m) })
+`)
+	if got := e.sink.waitFrames(1, 200*time.Millisecond); len(got) != 0 {
+		t.Fatalf("frames from the load = %q, want none (no client was bound)", got)
+	}
+	e.send("hi")
+	e.want(t, "echo:hi")
+}
+
+// A module that fails to load takes its hub registration with it: no
+// provider outlives the runner it was registered for.
+func TestLoadProtocolFailureLeavesNoHubRegistration(t *testing.T) {
+	hub := transport.New()
+	defer hub.Close()
+	_, err := LoadProtocol(writeMod(t, `throw new Error('boom')`), hub)
+	if err == nil || !strings.Contains(err.Error(), "boom") {
+		t.Fatalf("LoadProtocol err = %v, want the module error", err)
+	}
+	_, err = hub.OpenChannel(&testSink{}, "plug")
+	if err == nil || !strings.Contains(err.Error(), "no provider") {
+		t.Fatalf("OpenChannel after a failed load = %v, want no provider", err)
+	}
+}
+
 // Without onClose the client-gone path must still be a clean no-op and the
 // pipe must reopen for the next client.
 func TestHostChannelWithoutOnCloseReopensCleanly(t *testing.T) {
