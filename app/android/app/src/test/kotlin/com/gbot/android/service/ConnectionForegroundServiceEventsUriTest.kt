@@ -8,9 +8,16 @@ import org.junit.Test
 class ConnectionForegroundServiceEventsUriTest {
 
     @Test
-    fun httpsOrigin_mapsToWss_andIgnoresThePortExtra() {
+    fun httpsOriginWithoutItsOwnPort_takesTheEnteredPort_insteadOfSchemeDefault() {
         assertThat(ConnectionForegroundService.buildEventsUri("https://machine.ts.net", 8765))
-            .isEqualTo(java.net.URI("wss://machine.ts.net/ws"))
+            .isEqualTo(java.net.URI("wss://machine.ts.net:8765/ws"))
+        assertThat(ConnectionForegroundService.buildEventsUri("http://nas.box", 9000))
+            .isEqualTo(java.net.URI("ws://nas.box:9000/ws"))
+        // The separator test runs on the userinfo-stripped hostport.
+        assertThat(ConnectionForegroundService.buildEventsUri("http://[::1]", 8765))
+            .isEqualTo(java.net.URI("ws://[::1]:8765/ws"))
+        assertThat(ConnectionForegroundService.buildEventsUri("http://user:pass@nas.box", 9000))
+            .isEqualTo(java.net.URI("ws://user:pass@nas.box:9000/ws"))
     }
 
     @Test
@@ -26,11 +33,16 @@ class ConnectionForegroundServiceEventsUriTest {
     }
 
     @Test
-    fun originTrailingSlashes_areTrimmedBeforeThePath() {
-        assertThat(ConnectionForegroundService.buildEventsUri("https://machine.ts.net/", 8765))
+    fun schemeAuthorityWithItsOwnPort_wins_slashesTrimmedBeforeThePath() {
+        assertThat(ConnectionForegroundService.buildEventsUri("https://machine.ts.net:8443/", 1))
+            .isEqualTo(java.net.URI("wss://machine.ts.net:8443/ws"))
+        assertThat(ConnectionForegroundService.buildEventsUri("http://nas.box:9000//", 1))
+            .isEqualTo(java.net.URI("ws://nas.box:9000/ws"))
+    }
+    @Test
+    fun schemeHostWithMissingPort_zeroKeepsTheSchemeDefault() {
+        assertThat(ConnectionForegroundService.buildEventsUri("https://machine.ts.net", 0))
             .isEqualTo(java.net.URI("wss://machine.ts.net/ws"))
-        assertThat(ConnectionForegroundService.buildEventsUri("http://nas.box//", 8765))
-            .isEqualTo(java.net.URI("ws://nas.box/ws"))
     }
 
     @Test

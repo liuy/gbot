@@ -62,12 +62,23 @@ class ConnectionForegroundService : Service() {
          * not parse — the caller backs off and retries instead of crashing.
          */
         internal fun buildEventsUri(host: String, port: Int): URI? = try {
+            // A scheme authority without its own port takes the entered port
+            // (userinfo-stripped hostport test) — dropping it dials
+            // scheme-default 80/443, where no daemon listens. Mirrors
+            // buildTargetUrl and web/ui target_store.ts.
+            val scheme = Regex("^(https?://)([^/?#]+)((?:/.*)?)$").find(host)
             when {
-                host.startsWith("https://") ->
-                    URI("wss://" + host.removePrefix("https://").trimEnd('/') + "/ws")
-                host.startsWith("http://") ->
-                    URI("ws://" + host.removePrefix("http://").trimEnd('/') + "/ws")
-                else -> URI("ws://$host:$port/ws")
+                scheme == null -> URI("ws://$host:$port/ws")
+                else -> {
+                    val hostport = scheme.groupValues[2].substringAfterLast('@')
+                    val authority = if (Regex(":\\d*$").containsMatchIn(hostport) || port <= 0) {
+                        scheme.groupValues[2]
+                    } else {
+                        "${scheme.groupValues[2]}:$port"
+                    }
+                    val wsScheme = if (scheme.groupValues[1] == "https://") "wss" else "ws"
+                    URI("$wsScheme://$authority${scheme.groupValues[3].trimEnd('/')}/ws")
+                }
             }
         } catch (_: URISyntaxException) {
             null

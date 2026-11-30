@@ -265,14 +265,25 @@ class ChatFragment : Fragment() {
         // than a malformed URL.
         internal fun buildTargetUrl(target: String, host: String, port: Int): String {
             if (target != TARGET_REMOTE || host.isBlank()) return LOCAL_URL
-            // Full-origin hosts carry their own scheme and port: getUserMedia
-            // (mic) requires a secure context, so tailscale-serve entries are
-            // entered as https://machine.ts.net — bare hosts keep the legacy
-            // http://host:port form (insecure: no mic, everything else works).
-            if (host.startsWith("https://") || host.startsWith("http://")) {
-                return host.trimEnd('/') + "/"
+            // Full-origin hosts carry their own scheme: getUserMedia (mic)
+            // requires a secure context, so tailscale-serve entries are
+            // entered as https://machine.ts.net. Bare hosts keep the legacy
+            // http://host:port form (insecure: no mic, everything else
+            // works). The port field and a scheme host describe ONE origin:
+            // an authority without its own port takes the entered port —
+            // dropping it points the switch at scheme-default 80/443, where
+            // no daemon listens. "Own port" is tested on the
+            // userinfo-stripped hostport: [::1]'s colons and user:pass@'s
+            // are not port separators. Mirrors web/ui target_store.ts.
+            val scheme = Regex("^(https?://)([^/?#]+)((?:/.*)?)$").find(host)
+                ?: return "http://$host:$port/"
+            val hostport = scheme.groupValues[2].substringAfterLast('@')
+            val authority = if (Regex(":\\d*$").containsMatchIn(hostport) || port <= 0) {
+                scheme.groupValues[2]
+            } else {
+                "${scheme.groupValues[2]}:$port"
             }
-            return "http://$host:$port/"
+            return (scheme.groupValues[1] + authority + scheme.groupValues[3]).trimEnd('/') + "/"
         }
         // Unlike the helpers above this one goes through android.net.Uri, which
         // is stubbed (throws) in plain JUnit — its test runs on Robolectric.

@@ -36,19 +36,37 @@ class ChatFragmentTargetUrlTest {
 	}
 
     @Test
-    fun remoteTarget_httpsOrigin_passesThroughWithASingleTrailingSlash() {
-        assertThat(ChatFragment.buildTargetUrl("remote", "https://machine.ts.net", 8765))
-            .isEqualTo("https://machine.ts.net/")
-        assertThat(ChatFragment.buildTargetUrl("remote", "https://machine.ts.net/", 8765))
-            .isEqualTo("https://machine.ts.net/")
-        assertThat(ChatFragment.buildTargetUrl("remote", "https://machine.ts.net//", 8765))
-            .isEqualTo("https://machine.ts.net/")
+    fun schemeAuthorityWithItsOwnPort_winsOverThePortField_slashesCollapsed() {
+        assertThat(ChatFragment.buildTargetUrl("remote", "https://machine.ts.net:8443", 1))
+            .isEqualTo("https://machine.ts.net:8443/")
+        assertThat(ChatFragment.buildTargetUrl("remote", "https://machine.ts.net:8443///", 1))
+            .isEqualTo("https://machine.ts.net:8443/")
+        assertThat(ChatFragment.buildTargetUrl("remote", "http://nas.box:9000/base", 1))
+            .isEqualTo("http://nas.box:9000/base/")
     }
 
     @Test
-    fun remoteTarget_httpOrigin_passesThrough_theInsecureForm() {
-        assertThat(ChatFragment.buildTargetUrl("remote", "http://nas.box", 9000))
-            .isEqualTo("http://nas.box/")
+    fun schemeHostWithoutItsOwnPort_takesTheEnteredPort_theFieldsDescribeOneOrigin() {
+        // http://IP + a port field used to navigate to scheme-default 80,
+        // where no daemon listens.
+        assertThat(ChatFragment.buildTargetUrl("remote", "http://100.127.196.67", 1234))
+            .isEqualTo("http://100.127.196.67:1234/")
+        assertThat(ChatFragment.buildTargetUrl("remote", "https://machine.ts.net", 443))
+            .isEqualTo("https://machine.ts.net:443/")
+        assertThat(ChatFragment.buildTargetUrl("remote", "http://nas.box/base", 9000))
+            .isEqualTo("http://nas.box:9000/base/")
+        // The port separator test runs on the userinfo-stripped hostport:
+        // [::1]'s colons and user:pass@'s are not port separators.
+        assertThat(ChatFragment.buildTargetUrl("remote", "http://[::1]", 8765))
+            .isEqualTo("http://[::1]:8765/")
+        assertThat(ChatFragment.buildTargetUrl("remote", "http://user:pass@nas.box", 9000))
+            .isEqualTo("http://user:pass@nas.box:9000/")
+    }
+
+    @Test
+    fun schemeHostWithMissingPort_zeroKeepsTheSchemeDefault() {
+        assertThat(ChatFragment.buildTargetUrl("remote", "https://machine.ts.net", 0))
+            .isEqualTo("https://machine.ts.net/")
     }
 
     @Test
