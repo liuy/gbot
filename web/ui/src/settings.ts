@@ -16,6 +16,7 @@ import {
 import { openAvatarCropper } from './avatar_crop'
 import { refuseUpgrade } from './upgrade_mode'
 import { markUpgrading } from './ws'
+import { createTargetStore, isLoopbackHost } from './target_store'
 
 // Settings page — provider CRUD against /api/settings/*. The page is a
 // full-screen overlay (z above sidebar and artifact sheet) opened from the
@@ -101,8 +102,7 @@ export function nativeRestartAvailable(): boolean {
   // remote server via POST — firing the bridge there would silently
   // restart the phone's daemon while the page waits for the remote's
   // 1012 close, stuck in "upgrading" forever.
-  const h = location.hostname
-  if (h !== '127.0.0.1' && h !== 'localhost' && h !== '::1') return false
+  if (!isLoopbackHost(location.hostname)) return false
   return typeof window.GBotNative?.restartDaemon === 'function'
 }
 
@@ -1070,19 +1070,14 @@ export function createSettingsPage(): SettingsPageHandles {
   })
 
   // ------------------------------------------------------------ remote endpoints
-  // Card list + detail form for the header's target-switch popup — Android
-  // shell only (window.GBotNative, registered by ChatFragment). Kotlin
-  // SharedPreferences is the single source of truth; the daemon API is not
-  // involved. Same drill-in idiom as the provider cards: the master list
-  // shows one card per endpoint; a card (or +) opens a detail form whose
-  // save persists the WHOLE list through setRemoteTargets. Desktop browser:
-  // no card at all, same degradation rule as the app-log card below.
-  interface RemoteTargetsBridge {
-    getRemoteTargets?: () => string
-    setRemoteTargets?: (json: string) => boolean
-  }
-  const remoteBridge = (): RemoteTargetsBridge | undefined =>
-    (window as unknown as Record<string, RemoteTargetsBridge | undefined>).GBotNative
+  // Card list + detail form for the header's target-switch popup. WHERE the
+  // list lives is the store's concern — Android prefs through the bridge,
+  // this origin's localStorage in a browser / wails window — so the daemon
+  // API is never involved and the card renders everywhere. Same drill-in
+  // idiom as the provider cards: the master list shows one card per
+  // endpoint; a card (or +) opens a detail form whose save persists the
+  // WHOLE list through the store.
+  const targetStore = createTargetStore()
 
   const remoteCard = createElement('div', '')
   remoteCard.setAttribute('data-remote-card', '')
@@ -1188,17 +1183,24 @@ export function createSettingsPage(): SettingsPageHandles {
   remoteBackBtn.addEventListener('click', () => showRemoteForm(false))
   remoteAddBtn.addEventListener('click', () => openRemoteForm(-1))
 
-  // One save persists the WHOLE list (the bridge is whole-list). Returns
-  // false when Kotlin's own validation rejected — it toasts the reason; the
-  // caller must skip the saved-toast AND keep the form open.
+  // One save persists the WHOLE list (both backends are whole-list). Returns
+  // false when the save did not land — a bridge rejection (Kotlin toasted the
+  // reason) or a storage failure (toasted here); the caller must skip the
+  // saved-toast AND keep the form open.
   const persistRemotes = (next: typeof remotes): boolean => {
     const payload = next.map((r) => ({
       name: r.name,
       host: r.host,
       port: Number.parseInt(r.port, 10),
     }))
-    const ok = remoteBridge()?.setRemoteTargets?.(JSON.stringify(payload))
-    if (ok === false) return false
+    let ok: boolean
+    try {
+      ok = targetStore.save(payload)
+    } catch {
+      toast(t('remoteSaveFailed'))
+      return false
+    }
+    if (!ok) return false // the bridge toasted its own reason
     remotes = next
     renderRemoteList()
     showRemoteForm(false)
@@ -1258,26 +1260,25 @@ export function createSettingsPage(): SettingsPageHandles {
   )
   remoteCard.append(remoteList, remoteAddBtn, remoteForm)
 
-  if (remoteBridge()) {
-    // Prefill from the bridge getter (sync, JSON array string). Malformed
-    // payload leaves an empty list — the card is still usable via +.
-    try {
-      const parsed = JSON.parse(remoteBridge()!.getRemoteTargets?.() ?? '[]') as {
-        name?: string
-        host?: string
-        port?: number
-      }[]
-      if (!Array.isArray(parsed)) throw new Error('malformed payload')
-      remotes = parsed.map((e) => ({
-        name: e.name ?? '',
-        host: e.host ?? '',
-        port: e.port === undefined ? '' : String(e.port),
-      }))
-    } catch {
-      remotes = []
-    }
-    renderRemoteList()
+  // Prefill from the store's raw list (sync, JSON array string, '[]' on both
+  // backends when nothing is saved). Malformed payload leaves an empty list —
+  // the card is still usable via +.
+  try {
+    const parsed = JSON.parse(targetStore.rawList()) as {
+      name?: string
+      host?: string
+      port?: number
+    }[]
+    if (!Array.isArray(parsed)) throw new Error('malformed payload')
+    remotes = parsed.map((e) => ({
+      name: e.name ?? '',
+      host: e.host ?? '',
+      port: e.port === undefined ? '' : String(e.port),
+    }))
+  } catch {
+    remotes = []
   }
+  renderRemoteList()
 
   // --------------------------------------------------------- remote desktop
   // Settings-managed VNC device list persisted through the daemon's
@@ -1664,7 +1665,7 @@ export function createSettingsPage(): SettingsPageHandles {
     sttDefaultCard.card,
     ttsDefaultCard.card,
   )
-  if (remoteBridge()) homeScreen.append(remoteSectionLabel, remoteCard)
+  homeScreen.append(remoteSectionLabel, remoteCard)
   homeScreen.append(sectionLabel('remoteDesktopSection'), rdCard)
   // GENERAL closes the page as the catch-all section (iOS Settings shape):
   // language/theme/hljs, then the log viewer, then version+restart as the

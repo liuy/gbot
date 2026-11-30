@@ -12,7 +12,7 @@
     "fileName": "reports/mutation/mutation.html"
   },
   "mutate": ["src/**/*.ts", "!src/**/*.test.ts", "!src/vitest-setup.ts", "plugins-browser/*.js"],
-  "ignorePatterns": ["node_modules", "dist", ".stryker-tmp", "reports"],
+  "ignorePatterns": ["node_modules", "dist", ".stryker-tmp", "reports", "plugins-terminal/assets"],
   "tempDirName": ".stryker-tmp",
   "allowConsoleColors": true,
   "concurrency": 8

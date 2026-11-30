@@ -3,6 +3,7 @@ import { setLocale, initLocale, localeOptions, t } from './i18n'
 import { pushDebugLog } from './log'
 import { AVATAR_TOO_LARGE, refreshAvatar, resetAvatarStateForTest } from './avatar'
 import { openAvatarCropper } from './avatar_crop'
+import { createHeader } from './header'
 import type { RemoteDevice } from './vnc'
 import {
   fetchSettings,
@@ -1346,9 +1347,9 @@ describe('createSettingsPage', () => {
     const labels = [...home.children]
       .filter((c) => c.className.includes('text-t3'))
       .map((c) => c.textContent)
-    // The 工具 (TOOLS) section sits between DESKTOPS and CONFIG — the Web
-    // card's home slot.
-    expect(labels).toEqual(['提供方', '默认模型', '桌面', '工具', '配置', '通用'])
+    // 远程端点 renders on every backend (not bridge-gated); the 工具 (TOOLS)
+    // section sits between DESKTOPS and CONFIG — the Web card's home slot.
+    expect(labels).toEqual(['提供方', '默认模型', '远程端点', '桌面', '工具', '配置', '通用'])
     // Protocol identifiers stay literal — only UI copy is translated.
     const cards = [...page.root.querySelectorAll('[data-provider-card]')] as HTMLElement[]
     expect(cards[0].querySelector('[data-type-badge]')?.textContent).toBe('AUTO')
@@ -1823,9 +1824,13 @@ describe('remote endpoints card list + detail form', () => {
   const toastText = (page: { root: HTMLElement }): string =>
     (page.root.querySelector('[data-toast]') as HTMLElement).textContent ?? ''
 
-  it('does not render without the GBotNative bridge (desktop browser)', async () => {
+  it('renders without the GBotNative bridge (web store) with an empty list', async () => {
     const page = await openPage(makeFetchHandler({ payload: PAYLOAD }))
-    expect(page.root.querySelector('[data-remote-card]')).toBeNull()
+    expect(card(page)).not.toBeNull()
+    expect(entries(page)).toHaveLength(0)
+    expect(card(page).querySelector('[data-remote-add]')).not.toBeNull()
+    // sectionLabel puts the text in the wrap's inner span, so the wrap's textContent is the key.
+    expect(card(page).previousElementSibling?.textContent).toBe(t('remoteSection'))
   })
 
   it('renders one card per stored endpoint — name + host:port subtitle', async () => {
@@ -1992,6 +1997,177 @@ describe('remote endpoints card list + detail form', () => {
     await flushMicrotasks()
     expect(native.setRemoteTargets).toHaveBeenCalledTimes(1)
     expect(toastText(page)).toBe('')
+  })
+})
+
+describe('remote endpoints card (web store)', () => {
+  // No GBotNative stub: the card persists to this origin's localStorage.
+  beforeEach(() => {
+    localStorage.removeItem('wui_remotes')
+    setLocale('en')
+  })
+  afterEach(() => {
+    localStorage.removeItem('wui_remotes')
+    vi.restoreAllMocks()
+  })
+
+  const card = (page: { root: HTMLElement }): HTMLElement =>
+    page.root.querySelector('[data-remote-card]') as HTMLElement
+  const entries = (page: { root: HTMLElement }): HTMLElement[] =>
+    Array.from(card(page).querySelectorAll('[data-remote-entry]')) as HTMLElement[]
+  const entryName = (e: HTMLElement): string => (e.children[0].children[0] as HTMLElement).textContent ?? ''
+  const entrySubtitle = (e: HTMLElement): string => (e.children[1] as HTMLElement).textContent ?? ''
+  const formInput = (page: { root: HTMLElement }, sel: string): HTMLInputElement =>
+    card(page).querySelector(sel) as HTMLInputElement
+  const formVisible = (page: { root: HTMLElement }): boolean =>
+    !(card(page).querySelector('[data-remote-form]') as HTMLElement).classList.contains('hidden')
+  const addBtn = (page: { root: HTMLElement }): HTMLElement =>
+    card(page).querySelector('[data-remote-add]') as HTMLElement
+  const clickSave = (page: { root: HTMLElement }) =>
+    (card(page).querySelector('[data-remote-save]') as HTMLElement).click()
+  const toastText = (page: { root: HTMLElement }): string =>
+    (page.root.querySelector('[data-toast]') as HTMLElement).textContent ?? ''
+
+  const fill = (page: { root: HTMLElement }, name: string, host: string, port: string) => {
+    input(formInput(page, '[data-remote-name]'), name)
+    input(formInput(page, '[data-remote-host]'), host)
+    input(formInput(page, '[data-remote-port]'), port)
+  }
+
+  it('prefills from localStorage wui_remotes — names and host:port subtitles verbatim', async () => {
+    localStorage.setItem(
+      'wui_remotes',
+      JSON.stringify([
+        { name: '桌面', host: '192.168.1.5', port: 8765 },
+        { name: 'nas', host: 'nas.box.local', port: 9000 },
+      ]),
+    )
+    const page = await openPage(makeFetchHandler({ payload: PAYLOAD }))
+    expect(entries(page)).toHaveLength(2)
+    expect(entries(page).map(entryName)).toEqual(['桌面', 'nas'])
+    expect(entries(page).map(entrySubtitle)).toEqual(['192.168.1.5:8765', 'nas.box.local:9000'])
+  })
+
+  it('+ save writes the whole list to localStorage and toasts Saved', async () => {
+    localStorage.setItem('wui_remotes', JSON.stringify([{ name: 'nas', host: 'nas.box.local', port: 9000 }]))
+    const page = await openPage(makeFetchHandler({ payload: PAYLOAD }))
+    addBtn(page).click()
+    expect(formVisible(page)).toBe(true)
+    fill(page, 'studio', '192.168.2.7', '9001')
+    clickSave(page)
+    await flushMicrotasks()
+    expect(localStorage.getItem('wui_remotes')).toBe(
+      '[{"name":"nas","host":"nas.box.local","port":9000},{"name":"studio","host":"192.168.2.7","port":9001}]',
+    )
+    expect(toastText(page)).toBe('Saved')
+    expect(formVisible(page)).toBe(false)
+    expect(entries(page).map(entryName)).toEqual(['nas', 'studio'])
+  })
+
+  it('delete persists the shortened list', async () => {
+    localStorage.setItem(
+      'wui_remotes',
+      JSON.stringify([
+        { name: 'nas', host: 'nas.box.local', port: 9000 },
+        { name: 'studio', host: '192.168.2.7', port: 9001 },
+      ]),
+    )
+    const page = await openPage(makeFetchHandler({ payload: PAYLOAD }))
+    entries(page)[0].click()
+    ;(card(page).querySelector('[data-remote-delete]') as HTMLElement).click()
+    await flushMicrotasks()
+    expect(localStorage.getItem('wui_remotes')).toBe('[{"name":"studio","host":"192.168.2.7","port":9001}]')
+    expect(toastText(page)).toBe('Saved')
+    expect(entries(page).map(entryName)).toEqual(['studio'])
+  })
+
+  it('malformed stored JSON leaves an empty, still-usable list', async () => {
+    localStorage.setItem('wui_remotes', 'not json')
+    const page = await openPage(makeFetchHandler({ payload: PAYLOAD }))
+    expect(entries(page)).toHaveLength(0)
+    addBtn(page).click()
+    expect(formVisible(page)).toBe(true)
+    fill(page, 'nas', 'nas.box.local', '9000')
+    clickSave(page)
+    await flushMicrotasks()
+    expect(localStorage.getItem('wui_remotes')).toBe('[{"name":"nas","host":"nas.box.local","port":9000}]')
+    expect(toastText(page)).toBe('Saved')
+  })
+
+  it('a storage failure toasts Save failed and keeps the form open', async () => {
+    const page = await openPage(makeFetchHandler({ payload: PAYLOAD }))
+    addBtn(page).click()
+    fill(page, 'nas', 'nas.box.local', '9000')
+    // Installed after open() so only the save path's setItem throws.
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new DOMException('quota', 'QuotaExceededError')
+    })
+    clickSave(page)
+    await flushMicrotasks()
+    expect(toastText(page)).toBe(t('remoteSaveFailed'))
+    expect(formVisible(page)).toBe(true)
+    expect(localStorage.getItem('wui_remotes')).toBeNull()
+  })
+})
+
+describe('remote targets: settings → header round trip (web store)', () => {
+  // The file-level afterEach only unstubs globals; this store is the ONLY
+  // thing that clears wui_remotes, which would otherwise leak into every
+  // later bridge-less settings/header test in this file.
+  beforeEach(() => {
+    localStorage.removeItem('wui_remotes')
+    document.body.innerHTML = ''
+    setLocale('en')
+  })
+  afterEach(() => {
+    localStorage.removeItem('wui_remotes')
+  })
+  const stubLocation = (loc: Record<string, unknown>) => {
+    const assign = vi.fn()
+    vi.stubGlobal('location', { ...loc, assign })
+    return assign
+  }
+  const HOME = { hostname: 'localhost', host: 'localhost:8765', origin: 'http://localhost:8765', hash: '' }
+
+  it('an endpoint saved in settings appears in the header popup; clicking it navigates to it', async () => {
+    const assign = stubLocation(HOME)
+    const page = await openPage(makeFetchHandler({ payload: PAYLOAD }))
+    ;(page.root.querySelector('[data-remote-add]') as HTMLElement).click()
+    const cardEl = page.root.querySelector('[data-remote-card]') as HTMLElement
+    input(cardEl.querySelector('[data-remote-name]') as HTMLInputElement, 'studio')
+    input(cardEl.querySelector('[data-remote-host]') as HTMLInputElement, '192.168.2.7')
+    input(cardEl.querySelector('[data-remote-port]') as HTMLInputElement, '9001')
+    ;(cardEl.querySelector('[data-remote-save]') as HTMLElement).click()
+    await flushMicrotasks()
+    expect(localStorage.getItem('wui_remotes')).toBe('[{"name":"studio","host":"192.168.2.7","port":9001}]')
+
+    const header = createHeader({ onModelSelect: () => {}, onEngineSwitch: () => {}, onEngineNew: () => {} })
+    document.body.appendChild(header.root)
+    ;(header.root.querySelector('[data-testid="gbot-wordmark"]') as HTMLElement).dispatchEvent(
+      new MouseEvent('click', { bubbles: true }),
+    )
+    const entry = document.body.querySelector('[data-testid="target-entry"][data-target-name="studio"]') as HTMLElement
+    expect(entry).not.toBeNull()
+    expect(entry.textContent).toBe('studio192.168.2.7:9001')
+    entry.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    expect(assign).toHaveBeenCalledTimes(1)
+    expect(assign).toHaveBeenCalledWith('http://192.168.2.7:9001/#from=http%3A%2F%2Flocalhost%3A8765')
+  })
+
+  it('cold start: a fresh header on a fresh page reads wui_remotes from storage (no in-memory handoff)', () => {
+    stubLocation(HOME)
+    localStorage.setItem(
+      'wui_remotes',
+      JSON.stringify([{ name: 'nas', host: 'nas.box.local', port: 9000 }]),
+    )
+    const header = createHeader({ onModelSelect: () => {}, onEngineSwitch: () => {}, onEngineNew: () => {} })
+    document.body.appendChild(header.root)
+    ;(header.root.querySelector('[data-testid="gbot-wordmark"]') as HTMLElement).dispatchEvent(
+      new MouseEvent('click', { bubbles: true }),
+    )
+    const entry = document.body.querySelector('[data-testid="target-entry"][data-target-name="nas"]') as HTMLElement
+    expect(entry.textContent).toBe('nasnas.box.local:9000')
+    expect(document.body.querySelectorAll('[data-testid="target-entry"]')).toHaveLength(1)
   })
 })
 
@@ -3414,6 +3590,10 @@ describe('wire helpers', () => {
     expect(nativeRestartAvailable()).toBe(true)
 
     vi.stubGlobal('location', { hostname: '::1' })
+    expect(nativeRestartAvailable()).toBe(true)
+
+    // WHATWG URL keeps the brackets on IPv6 hostnames — this is what the browser really reports.
+    vi.stubGlobal('location', { hostname: '[::1]' })
     expect(nativeRestartAvailable()).toBe(true)
 
     vi.stubGlobal('location', { hostname: '100.117.35.55' })

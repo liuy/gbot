@@ -43,6 +43,7 @@ export const dict: Dict = {
   remoteHostRequired: '主機不能為空',
   remoteHostInvalid: '主機格式無效（僅主機名，不含連接埠或路徑）',
   remotePortInvalid: '連接埠必須是 1-65535',
+  remoteSaveFailed: '儲存失敗',
   remoteDesktopSection: '桌面',
   sidebarRemoteDesktop: '桌面',
   sidebarPlugins: '插件',

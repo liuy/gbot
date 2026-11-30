@@ -65,6 +65,7 @@ export const dict = {
   remoteHostRequired: 'Host is required',
   remoteHostInvalid: 'Invalid host (hostname only — no port or path)',
   remotePortInvalid: 'Port must be 1-65535',
+  remoteSaveFailed: 'Save failed',
   remoteDesktopSection: 'DESKTOPS',
   sidebarRemoteDesktop: 'Desktops',
   sidebarPlugins: 'Plugins',

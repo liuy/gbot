@@ -43,6 +43,7 @@ export const dict: Dict = {
   remoteHostRequired: '主机不能为空',
   remoteHostInvalid: '主机格式无效（仅主机名，不含端口或路径）',
   remotePortInvalid: '端口必须是 1-65535',
+  remoteSaveFailed: '保存失败',
   remoteDesktopSection: '桌面',
   sidebarRemoteDesktop: '桌面',
   sidebarPlugins: '插件',

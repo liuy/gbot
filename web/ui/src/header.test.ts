@@ -1813,23 +1813,36 @@ describe('Header context popover lifecycle', () => {
   })
 })
 
+// Shared by both target-switch describes below (bridge and web store).
+interface TargetPayload {
+  target: string
+  current: string
+  remotes: { name: string; host: string; port: number }[]
+}
+const REMOTES: TargetPayload['remotes'] = [
+  { name: '桌面', host: '192.168.1.5', port: 8765 },
+  { name: 'nas', host: 'nas.box.local', port: 9000 },
+]
+// The testid sits on the wrapping button (the click target); the text and
+// the connected-state class live on the inner wordmark span.
+const wordmark = (header: ReturnType<typeof createHeader>): HTMLElement =>
+  header.root.querySelector('[data-testid="gbot-wordmark"]') as HTMLElement
+const popup = (): HTMLElement | null =>
+  document.body.querySelector('[data-testid="target-picker-panel"]') as HTMLElement | null
+const clickWordmark = (header: ReturnType<typeof createHeader>) =>
+  wordmark(header).dispatchEvent(new MouseEvent('click', { bubbles: true }))
+
+const row = (testid: string, name?: string): HTMLElement => {
+  const rows = document.body.querySelectorAll(`[data-testid="${testid}"]`)
+  for (const r of rows) {
+    if (name === undefined || (r as HTMLElement).dataset.targetName === name) return r as HTMLElement
+  }
+  return rows[0] as HTMLElement
+}
+
 describe('Header target switch (multi-endpoint WUI)', () => {
-  // The testid sits on the wrapping button (the click target); the text and
-  // the connected-state class live on the inner wordmark span.
-  const wordmark = (header: ReturnType<typeof createHeader>): HTMLElement =>
-    header.root.querySelector('[data-testid="gbot-wordmark"]') as HTMLElement
   const markText = (header: ReturnType<typeof createHeader>): HTMLElement =>
     wordmark(header).querySelector('span') as HTMLElement
-
-  interface TargetPayload {
-    target: string
-    current: string
-    remotes: { name: string; host: string; port: number }[]
-  }
-  const REMOTES: TargetPayload['remotes'] = [
-    { name: '桌面', host: '192.168.1.5', port: 8765 },
-    { name: 'nas', host: 'nas.box.local', port: 9000 },
-  ]
 
   const applyTarget = (payload: TargetPayload | string): void => {
     ;(window as unknown as Record<string, unknown>).__gbotApplyTarget(
@@ -1846,22 +1859,9 @@ describe('Header target switch (multi-endpoint WUI)', () => {
     return native
   }
 
-  const popup = (): HTMLElement | null =>
-    document.body.querySelector('[data-testid="target-picker-panel"]') as HTMLElement | null
-
-  const clickWordmark = (header: ReturnType<typeof createHeader>) =>
-    wordmark(header).dispatchEvent(new MouseEvent('click', { bubbles: true }))
-
-  const row = (testid: string, name?: string): HTMLElement => {
-    const rows = document.body.querySelectorAll(`[data-testid="${testid}"]`)
-    for (const r of rows) {
-      if (name === undefined || (r as HTMLElement).dataset.targetName === name) return r as HTMLElement
-    }
-    return rows[0] as HTMLElement
-  }
-
   beforeEach(() => {
     document.body.innerHTML = ''
+    localStorage.removeItem('wui_remotes')
     // zh pins the popup copy ('本地') regardless of jsdom's en-US navigator —
     // the same pinning convention the settings tests use.
     setLocale('zh')
@@ -1872,7 +1872,7 @@ describe('Header target switch (multi-endpoint WUI)', () => {
     delete (window as unknown as Record<string, unknown>).__gbotApplyTarget
   })
 
-  it('browser degradation: no GBotNative → static "GBot" wordmark, no hook, inert click', () => {
+  it('browser (no GBotNative): web store at home — "GBot" wordmark, no injection hook, popup lists only 本地', () => {
     const header = createHeader({
       onModelSelect: () => {},
       onEngineSwitch: () => {},
@@ -1882,7 +1882,13 @@ describe('Header target switch (multi-endpoint WUI)', () => {
     expect(wordmark(header).textContent).toBe('GBot')
     expect((window as unknown as Record<string, unknown>).__gbotApplyTarget).toBeUndefined()
     expect(() => clickWordmark(header)).not.toThrow()
-    expect(popup()).toBeNull()
+    const p = popup()
+    expect(p).not.toBeNull()
+    const locals = p!.querySelectorAll('[data-testid="target-local"]')
+    expect(locals).toHaveLength(1)
+    expect((locals[0] as HTMLElement).querySelector('.bg-blue')).not.toBeNull()
+    expect((locals[0] as HTMLElement).textContent).toBe('本地')
+    expect(p!.querySelectorAll('[data-testid="target-entry"]')).toHaveLength(0)
     expect(wordmark(header).textContent).toBe('GBot')
   })
 
@@ -2029,6 +2035,25 @@ describe('Header target switch (multi-endpoint WUI)', () => {
     expect(native.getRemoteTargets).toHaveBeenCalledTimes(2)
     expect(row('target-entry', 'nas').textContent).toContain('nas')
   })
+
+  it('clicking the wordmark while the popup is open only closes it — no getRemoteTargets re-read', () => {
+    // master read the bridge in onOpen alone, so a close click never reached
+    // getRemoteTargets; the Kotlin bridge is pinned to zero change.
+    const native = stubNative()
+    const header = createHeader({
+      onModelSelect: () => {},
+      onEngineSwitch: () => {},
+      onEngineNew: () => {},
+    })
+    document.body.appendChild(header.root)
+    applyTarget({ target: 'remote', current: '桌面', remotes: REMOTES })
+    clickWordmark(header)
+    expect(popup()!.classList.contains('hidden')).toBe(false)
+    clickWordmark(header)
+    expect(native.getRemoteTargets).toHaveBeenCalledTimes(1)
+    expect(popup()!.classList.contains('hidden')).toBe(true)
+  })
+
   it('opens the target popup without remote rows when the bridge lacks getRemoteTargets', () => {
     // Older Kotlin builds expose GBotNative without this method — pin the
     // fallback path (empty list, popup intact). The catch below makes the
@@ -2128,6 +2153,132 @@ describe('Header target switch (multi-endpoint WUI)', () => {
     header.setStatus(false)
     expect(markText(header).className).not.toContain('pulse')
     expect(markText(header).className).toContain('text-t3')
+  })
+})
+
+describe('Header target switch (web store)', () => {
+  const stubLocation = (loc: Record<string, unknown>) => {
+    const assign = vi.fn()
+    vi.stubGlobal('location', { ...loc, assign })
+    return assign
+  }
+  const HOME = { hostname: 'localhost', host: 'localhost:8765', origin: 'http://localhost:8765', hash: '' }
+  const REMOTE = (hash: string) => ({
+    hostname: '192.168.1.5',
+    host: '192.168.1.5:8765',
+    origin: 'http://192.168.1.5:8765',
+    hash,
+  })
+  const FROM_HOME = '#from=http%3A%2F%2Flocalhost%3A8765'
+  const NAS_FROM_HOME = 'http://nas.box.local:9000/#from=http%3A%2F%2Flocalhost%3A8765'
+  const mount = () => {
+    const header = createHeader({
+      onModelSelect: () => {},
+      onEngineSwitch: () => {},
+      onEngineNew: () => {},
+    })
+    document.body.appendChild(header.root)
+    return header
+  }
+  const clickRow = (testid: string, name?: string) =>
+    row(testid, name).dispatchEvent(new MouseEvent('click', { bubbles: true }))
+
+  beforeEach(() => {
+    setLocale('zh')
+    localStorage.removeItem('wui_remotes')
+    document.body.innerHTML = ''
+  })
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    localStorage.removeItem('wui_remotes')
+  })
+
+  it('home with saved endpoints: 本地 active + one row per endpoint with host:port; wordmark stays GBot', () => {
+    localStorage.setItem('wui_remotes', JSON.stringify(REMOTES))
+    stubLocation(HOME)
+    const header = mount()
+    expect(wordmark(header).textContent).toBe('GBot')
+    clickWordmark(header)
+    expect(row('target-local').textContent).toBe('本地')
+    expect(row('target-local').querySelector('.bg-blue')).not.toBeNull()
+    expect(row('target-entry', '桌面').textContent).toBe('桌面192.168.1.5:8765')
+    expect(row('target-entry', 'nas').textContent).toBe('nasnas.box.local:9000')
+    expect(row('target-entry', 'nas').querySelector('.bg-blue')).toBeNull()
+    expect(document.body.querySelectorAll('[data-testid="target-entry"]')).toHaveLength(2)
+  })
+
+  it('home: clicking a remote row assigns http://host:port/#from=<home origin> and closes the popup', () => {
+    localStorage.setItem('wui_remotes', JSON.stringify(REMOTES))
+    const assign = stubLocation(HOME)
+    const header = mount()
+    clickWordmark(header)
+    clickRow('target-entry', 'nas')
+    expect(assign).toHaveBeenCalledTimes(1)
+    expect(assign).toHaveBeenCalledWith(NAS_FROM_HOME)
+    expect(popup()!.classList.contains('hidden')).toBe(true)
+  })
+
+  it('home: clicking 本地 reloads the home origin (same as the Kotlin reload)', () => {
+    const assign = stubLocation(HOME)
+    const header = mount()
+    clickWordmark(header)
+    clickRow('target-local')
+    expect(assign).toHaveBeenCalledTimes(1)
+    expect(assign).toHaveBeenCalledWith('http://localhost:8765/')
+  })
+
+  it('remote page reached via #from: wordmark shows host:port; popup offers 切回本地 with the from-host, inactive', () => {
+    const assign = stubLocation(REMOTE(FROM_HOME))
+    const header = mount()
+    expect(wordmark(header).textContent).toBe('192.168.1.5:8765')
+    clickWordmark(header)
+    expect(document.body.querySelectorAll('[data-testid="target-entry"]')).toHaveLength(0)
+    const local = row('target-local')
+    expect(local.textContent).toBe('切回本地localhost:8765')
+    expect(local.querySelector('.bg-blue')).toBeNull()
+    expect(local.getAttribute('data-target-name')).toBeNull()
+    clickRow('target-local')
+    expect(assign).toHaveBeenCalledTimes(1)
+    expect(assign).toHaveBeenCalledWith('http://localhost:8765/')
+  })
+
+  it('remote page without #from and no list: wordmark click is inert (no popup)', () => {
+    const assign = stubLocation(REMOTE(''))
+    const header = mount()
+    expect(() => clickWordmark(header)).not.toThrow()
+    expect(popup()).toBeNull()
+    expect(assign).not.toHaveBeenCalled()
+  })
+
+  it('remote page with #from and its own list: rows come from that origin; switching carries the home origin as from', () => {
+    localStorage.setItem('wui_remotes', JSON.stringify(REMOTES))
+    const assign = stubLocation(REMOTE(FROM_HOME))
+    const header = mount()
+    clickWordmark(header)
+    expect(row('target-local').textContent).toBe('切回本地localhost:8765')
+    expect(row('target-entry', '桌面').textContent).toBe('桌面192.168.1.5:8765')
+    clickRow('target-entry', 'nas')
+    expect(assign).toHaveBeenCalledTimes(1)
+    expect(assign).toHaveBeenCalledWith(NAS_FROM_HOME)
+  })
+
+  it('remote page without #from and its own list: switching carries the current origin as from', () => {
+    localStorage.setItem('wui_remotes', JSON.stringify(REMOTES))
+    const assign = stubLocation(REMOTE(''))
+    const header = mount()
+    clickWordmark(header)
+    expect(document.body.querySelector('[data-testid="target-local"]')).toBeNull()
+    clickRow('target-entry', 'nas')
+    expect(assign).toHaveBeenCalledTimes(1)
+    expect(assign).toHaveBeenCalledWith('http://nas.box.local:9000/#from=http%3A%2F%2F192.168.1.5%3A8765')
+  })
+
+  it('a non-#from hash is ignored (model-viewer sigil)', () => {
+    stubLocation(REMOTE('#no-ar'))
+    const header = mount()
+    expect(wordmark(header).textContent).toBe('192.168.1.5:8765')
+    clickWordmark(header)
+    expect(document.body.querySelector('[data-testid="target-local"]')).toBeNull()
   })
 })
 
