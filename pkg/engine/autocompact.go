@@ -336,6 +336,8 @@ func (c *AutoCompactor) summarizeMessages(ctx context.Context, messages []*short
 		System:    sysPrompt,
 		Messages:  apiMsgs,
 		Stream:    false,
+		// Off — reasoning burns the maxTokens budget and starves the text.
+		Thinking: llm.EffortNone,
 	}
 
 	resp, err := c.engine.Provider().Complete(ctx, req)

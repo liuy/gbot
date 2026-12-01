@@ -1547,6 +1547,45 @@ func TestAutoCompact_Summarize_EnsuresToolResultPairing(t *testing.T) {
 	}
 }
 
+// TestAutoCompact_Summarize_DisablesThinking pins Thinking=EffortNone on the
+// summarize request: glm-5.3-flash burned the whole maxTokens budget on
+// reasoning and returned zero text (2026-12-01 compact failure). The chat
+// dialect has no separate thinking budget to raise, so hard-off is the only
+// safe pairing.
+func TestAutoCompact_Summarize_DisablesThinking(t *testing.T) {
+	t.Parallel()
+
+	tmpDir := t.TempDir()
+	store, err := short.NewStore(filepath.Join(tmpDir, "test.db"))
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	defer store.Close()
+
+	session, err := store.CreateSession(tmpDir, "test-model")
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+
+	storeMsgs := []*short.TranscriptMessage{
+		{UUID: "msg-0", Type: "user", Content: `[{"type":"text","text":"hello"}]`},
+	}
+	p := &compactCaptureProvider{}
+	compactor := NewAutoCompactor(&testEngineMeta{model: "test-model", sessionID: session.SessionID, contextWindow: 100000, provider: p})
+	if _, err := compactor.summarizeMessages(context.Background(), storeMsgs, ""); err != nil {
+		t.Fatalf("summarizeMessages error: %v", err)
+	}
+	if p.lastReq == nil {
+		t.Fatal("Complete was not called")
+	}
+	if p.lastReq.Thinking != llm.EffortNone {
+		t.Errorf("summarize request Thinking = %q, want EffortNone", p.lastReq.Thinking)
+	}
+	if p.lastReq.Stream {
+		t.Errorf("summarize request Stream = true, want false (non-streaming contract)")
+	}
+}
+
 // TestAutoCompactor_CompactWithInstructions verifies that custom instructions
 // are threaded into the compact prompt sent to the LLM. GetCompactPrompt
 // appends "\n\nAdditional Instructions:\n<custom text>" when non-empty
