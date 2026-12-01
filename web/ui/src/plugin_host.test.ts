@@ -91,7 +91,8 @@ describe('plugin host', () => {
     expect(slotA).not.toBeNull()
     expect(slotB).toBe(slotA)
     const bar = document.querySelector('.vnc-sheet')!.firstElementChild as HTMLElement
-    expect(bar.className).toBe('flex items-center gap-[7px] px-3.5 pb-2 pt-2 text-[11px] text-t2')
+    // Fixed 44px row (h-11) matching the chat header; no vertical padding.
+    expect(bar.className).toBe('flex items-center gap-[7px] px-3.5 h-11 text-[11px] text-t2')
     const close = bar.lastElementChild as HTMLElement
     expect(close.textContent).toBe('✕')
     // Slot sits right after the separator dot: name · dot · slot · ✕.
@@ -298,5 +299,237 @@ describe('plugin host', () => {
       getChannel: () => ({ openChannel }),
     })
     expect(openChannel).toHaveBeenCalledWith('browser')
+  })
+})
+
+describe('hosted pane mode', () => {
+  beforeEach(() => {
+    closePluginCard()
+    document.body.innerHTML = ''
+  })
+  afterEach(() => {
+    closePluginCard()
+    vi.unstubAllGlobals()
+  })
+
+  function makeHost(): HTMLElement {
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    return host
+  }
+
+  it('hosted mount: sheet lands in the host with the pane-hosted class, no veil', async () => {
+    const mount = vi.fn((_c: HTMLElement, _ctx: unknown) => () => {})
+    const host = makeHost()
+    await openPluginCard({ name: 'browser', ui: '/x.js', running: true }, {
+      host,
+      loader: async () => ({ mount }),
+    })
+    const sheet = host.querySelector('.vnc-sheet') as HTMLElement
+    expect(sheet).not.toBeNull()
+    expect(sheet.className).toBe('vnc-sheet pane-hosted')
+    expect(document.querySelector('.vnc-veil')).toBeNull()
+    expect(mount).toHaveBeenCalledTimes(1)
+  })
+
+  it('hosted close: cleanup once, onClosed once, sheet removed from the host; re-close is a no-op', async () => {
+    const cleanup = vi.fn()
+    const onClosed = vi.fn()
+    const host = makeHost()
+    await openPluginCard({ name: 'browser', ui: '/x.js', running: true }, {
+      host,
+      onClosed,
+      loader: async () => ({ mount: () => cleanup }),
+    })
+    closePluginCard()
+    expect(cleanup).toHaveBeenCalledTimes(1)
+    expect(onClosed).toHaveBeenCalledTimes(1)
+    expect(host.querySelector('.vnc-sheet')).toBeNull()
+    closePluginCard()
+    expect(onClosed).toHaveBeenCalledTimes(1)
+    expect(cleanup).toHaveBeenCalledTimes(1)
+  })
+
+  it('hosted reopen swaps: the old card fires onClosed once, exactly one sheet stays in the host', async () => {
+    const onClosedA = vi.fn()
+    const cleanupA = vi.fn()
+    const host = makeHost()
+    await openPluginCard({ name: 'terminal', ui: '/a.js', running: true }, {
+      host,
+      onClosed: onClosedA,
+      loader: async () => ({ mount: () => cleanupA }),
+    })
+    await openPluginCard({ name: 'browser', ui: '/b.js', running: true }, {
+      host,
+      loader: async () => ({ mount: () => {} }),
+    })
+    expect(onClosedA).toHaveBeenCalledTimes(1)
+    expect(cleanupA).toHaveBeenCalledTimes(1)
+    expect(host.querySelectorAll('.vnc-sheet')).toHaveLength(1)
+  })
+
+  it('hosted fullscreen requests on the host, and the fullscreenchange listener lives on the host', async () => {
+    const requestFullscreen = vi.fn(function (this: Element) {
+      Object.defineProperty(document, 'fullscreenElement', { value: this, configurable: true })
+      return Promise.resolve()
+    })
+    const lock = vi.fn(() => Promise.resolve())
+    const unlock = vi.fn()
+    const restore = [
+      stubProperty(Element.prototype, 'requestFullscreen', requestFullscreen),
+      stubProperty(document, 'exitFullscreen', vi.fn(() => Promise.resolve())),
+      stubProperty(document, 'fullscreenEnabled', true),
+      stubProperty(document, 'fullscreenElement', null),
+      stubProperty(navigator, 'keyboard', { lock, unlock }),
+    ]
+    try {
+      let fs: ((on: boolean) => Promise<void>) | null = null
+      const host = makeHost()
+      await openPluginCard({ name: 'terminal', ui: '/x.js', running: true }, {
+        host,
+        loader: async () => ({ mount: (_c, ctx) => { fs = ctx.setFullscreen } }),
+      })
+      unlock.mockClear()
+      await fs!(true)
+      // The fullscreen element is the host the shell supplied, not the sheet
+      // (and not the veil — which never enters the DOM in hosted mode).
+      expect(requestFullscreen.mock.instances[0]).toBe(host)
+      // The browser's own exit releases the keyboard lock only if the
+      // listener was registered on the host: on the veil it is a dead listener.
+      Object.defineProperty(document, 'fullscreenElement', { value: null, configurable: true })
+      host.dispatchEvent(new Event('fullscreenchange'))
+      expect(unlock).toHaveBeenCalledTimes(1)
+    } finally {
+      for (const r of restore.reverse()) r()
+    }
+  })
+
+  it('hosted close removes the fullscreenchange listener from the host: swaps never accumulate', async () => {
+    const host = makeHost()
+    const add = vi.spyOn(host, 'addEventListener')
+    const remove = vi.spyOn(host, 'removeEventListener')
+    const open = (name: string) =>
+      openPluginCard({ name, ui: `/${name}.js`, running: true }, {
+        host,
+        loader: async () => ({ mount: () => {} }),
+      })
+    await open('terminal')
+    closePluginCard()
+    await open('browser')
+    const added = add.mock.calls.filter((c) => c[0] === 'fullscreenchange')
+    const removed = () => remove.mock.calls.filter((c) => c[0] === 'fullscreenchange')
+    // The host (the desktop pane body) outlives every card, so each close
+    // must retire its own listener: one leaked per swap piles up over a long
+    // session, and removeEventListener only works on the very same function.
+    expect(added).toHaveLength(2)
+    expect(removed()).toHaveLength(1)
+    expect(removed()[0][1]).toBe(added[0][1])
+    closePluginCard()
+    expect(removed()).toHaveLength(2)
+    expect(removed()[1][1]).toBe(added[1][1])
+  })
+
+  it('hosted close: a fullscreenchange on the host no longer reaches the closed card, and one dispatch after a swap unlocks once', async () => {
+    const unlock = vi.fn()
+    const restore = [
+      stubProperty(document, 'fullscreenElement', null),
+      stubProperty(navigator, 'keyboard', { lock: vi.fn(() => Promise.resolve()), unlock }),
+    ]
+    try {
+      const host = makeHost()
+      const open = (name: string) =>
+        openPluginCard({ name, ui: `/${name}.js`, running: true }, {
+          host,
+          loader: async () => ({ mount: () => {} }),
+        })
+      await open('terminal')
+      // The close itself releases the lock; only the event is under test.
+      unlock.mockClear()
+      closePluginCard()
+      unlock.mockClear()
+      host.dispatchEvent(new Event('fullscreenchange'))
+      expect(unlock).not.toHaveBeenCalled()
+      await open('browser')
+      closePluginCard()
+      await open('apps')
+      unlock.mockClear()
+      // Two closed cards' listeners would answer too: three unlocks.
+      host.dispatchEvent(new Event('fullscreenchange'))
+      expect(unlock).toHaveBeenCalledTimes(1)
+    } finally {
+      for (const r of restore.reverse()) r()
+    }
+  })
+
+  it('hosted where the document is not allowed fullscreen: the sheet maximizes in-page', async () => {
+    const restore = [
+      stubProperty(Element.prototype, 'requestFullscreen', vi.fn(() => Promise.resolve())),
+      stubProperty(document, 'fullscreenEnabled', false),
+      stubProperty(document, 'fullscreenElement', null),
+    ]
+    try {
+      let fs: ((on: boolean) => Promise<void>) | null = null
+      const host = makeHost()
+      await openPluginCard({ name: 'terminal', ui: '/x.js', running: true }, {
+        host,
+        loader: async () => ({ mount: (_c, ctx) => { fs = ctx.setFullscreen } }),
+      })
+      const sheet = host.querySelector('.vnc-sheet')!
+      await expect(fs!(true)).resolves.toBeUndefined()
+      expect(sheet.classList.contains('vnc-max')).toBe(true)
+      await expect(fs!(false)).resolves.toBeUndefined()
+      expect(sheet.classList.contains('vnc-max')).toBe(false)
+    } finally {
+      for (const r of restore.reverse()) r()
+    }
+  })
+
+  it('swap race: an old card whose loader is still in flight never mounts', async () => {
+    const host = makeHost()
+    const mountA = vi.fn(() => () => {})
+    let resolveA: (m: { mount: typeof mountA }) => void = () => {}
+    const loaderA = () =>
+      new Promise<{ mount: typeof mountA }>((res) => {
+        resolveA = res
+      })
+    const onClosedA = vi.fn()
+    const pA = openPluginCard({ name: 'terminal', ui: '/a.js', running: true }, {
+      host,
+      onClosed: onClosedA,
+      loader: loaderA,
+    })
+    const mountB = vi.fn(() => () => {})
+    const pB = openPluginCard({ name: 'browser', ui: '/b.js', running: true }, {
+      host,
+      loader: async () => ({ mount: mountB }),
+    })
+    await pB
+    resolveA({ mount: mountA })
+    await pA
+    expect(mountA).not.toHaveBeenCalled()
+    expect(mountB).toHaveBeenCalledTimes(1)
+    expect(host.querySelectorAll('.vnc-sheet')).toHaveLength(1)
+  })
+
+  it('close race: a card closed while its loader is in flight never mounts, onClosed fired at close time', async () => {
+    const host = makeHost()
+    const mountA = vi.fn(() => () => {})
+    let resolveA: (m: { mount: typeof mountA }) => void = () => {}
+    const loaderA = () =>
+      new Promise<{ mount: typeof mountA }>((res) => {
+        resolveA = res
+      })
+    const onClosedA = vi.fn()
+    const pA = openPluginCard({ name: 'terminal', ui: '/a.js', running: true }, {
+      host,
+      onClosed: onClosedA,
+      loader: loaderA,
+    })
+    closePluginCard()
+    expect(onClosedA).toHaveBeenCalledTimes(1)
+    resolveA({ mount: mountA })
+    await pA
+    expect(mountA).not.toHaveBeenCalled()
+    expect(onClosedA).toHaveBeenCalledTimes(1)
   })
 })

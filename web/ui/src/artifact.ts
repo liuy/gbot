@@ -1,6 +1,7 @@
 import type { Block } from './model'
 import type { ArtifactListItem } from './types'
 import { createElement } from './dom'
+import { createIconButton } from './buttons'
 import { renderIcon } from './icons'
 import { loadModelViewer } from './model_viewer_loader'
 import { t } from './i18n'
@@ -163,7 +164,10 @@ export function createArtifactCard(
 
 export interface ArtifactSheetHandles {
   root: HTMLElement
-  open: (name: string) => void
+  // hosted: the desktop pane mounts this sheet (desktop_shell.ts) — the
+  // phone handle gives way to the pane bar; absent/false is the phone
+  // bottom sheet.
+  open: (name: string, opts?: { hosted?: boolean }) => void
   close: () => void
   isOpen: () => boolean
   current: () => string
@@ -176,7 +180,7 @@ const SHEET_DRAG_FLOOR = 10 // floor while dragging; release still decides close
 const SHEET_DRAG_SLOP = 5 // movement under this counts as a click (close)
 const SHEET_DEFAULT_H = 70
 
-export function createArtifactSheet(): ArtifactSheetHandles {
+export function createArtifactSheet(opts: { onSelfClose?: () => void } = {}): ArtifactSheetHandles {
   const root = createElement('div', 'artifact-sheet')
   const frame = createElement('iframe')
   // No sandbox attribute here: the response CSP header carries the sandbox
@@ -408,8 +412,53 @@ export function createArtifactSheet(): ArtifactSheetHandles {
   }
   setHeight(0)
 
-  const open = (name: string) => {
+  // Hosted (desktop pane) chrome: a 44px bar in the plugin/VNC bar geometry
+  // (plugin_host.ts) — file icon · name · meta · actions · ✕. Built once;
+  // it enters the DOM only while hosted, so a phone-opened sheet's DOM stays
+  // byte-identical to a never-hosted one.
+  const bar = createElement('div', 'flex items-center gap-[7px] px-3.5 h-11 text-[11px] text-t2')
+  bar.setAttribute('data-artifact-bar', '')
+  const barIcon = createElement('span', 'flex shrink-0 items-center text-t3')
+  barIcon.append(renderIcon('file', { size: 15 }))
+  const barName = createElement('span', 'min-w-0 truncate text-[13px] font-semibold text-t1')
+  barName.setAttribute('data-artifact-name', '')
+  // flex-1 pushes the actions right; the spinner and hint copy sit in it as
+  // meta text right after the name.
+  const barMeta = createElement('span', 'flex min-w-0 flex-1 items-center gap-2')
+  barMeta.setAttribute('data-artifact-meta', '')
+  const barActions = createElement('span', 'flex shrink-0 items-center gap-1')
+  barActions.setAttribute('data-artifact-actions', '')
+  const barClose = createIconButton({
+    icon: 'x',
+    label: t('artifactClose'),
+    variant: 'ghost',
+    size: 'sm',
+    iconSize: 16,
+    // The one close every path shares: the shell's onSelfClose chain owns
+    // the undock from here.
+    onClick: () => close(),
+  })
+  bar.append(barIcon, barName, barMeta, barActions, barClose)
+
+  // pane-hosted on the root is the CSS anchor that hides the handle. The
+  // same four controls move between the phone overlay stack and the bar;
+  // re-hosting re-appends in the same order, so repeated calls are stable.
+  const setHosted = (on: boolean) => {
+    root.classList.toggle('pane-hosted', on)
+    if (!on) {
+      sheetUi.append(walkToggle, walkSpinner, walkHint, downloadBtn)
+      bar.remove()
+      return
+    }
+    barMeta.append(walkSpinner, walkHint)
+    barActions.append(downloadBtn, walkToggle)
+    root.prepend(bar)
+  }
+
+  const open = (name: string, opts: { hosted?: boolean } = {}) => {
+    setHosted(opts.hosted === true)
     currentName = name
+    barName.textContent = name
     opened = true
     root.classList.remove('dragging')
     setHeight(SHEET_DEFAULT_H)
@@ -465,6 +514,13 @@ export function createArtifactSheet(): ArtifactSheetHandles {
     // hide the button — the invariant lives with its state, not its style.
     downloadName = ''
     downloadBtn.classList.add('hidden')
+    // A closed sheet is phone-shaped: the pane's bar and the hosted class
+    // leave here, before the shell reparents the root back home.
+    setHosted(false)
+    // The shell's undock hook: handle tap (slop path), drag-to-collapse, the
+    // hosted bar's ✕ and shell teardown all run through this one close, so
+    // one firing point covers them all.
+    opts.onSelfClose?.()
   }
 
   let dragStartY = 0

@@ -1,5 +1,10 @@
+//go:build !windows
+
 package mcp
 
+// Unix-only: TestFileTokenStoreMutexHeldDuringBody probes the lock through
+// a FIFO (syscall.Mkfifo), which has no Windows counterpart.
+//
 // Tests here pin the escape mutants found by the go-mutesting census batch on
 // auth.go (2026-10-25: 910 mutants, 603 killed, 306 escaped). Each test is
 // written against specific census instances (line + mutator + orig→repl), so
@@ -31,14 +36,6 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
-)
-
-// Tests outside a synctest bubble must not call time.Now() (weak-assertion rule), so
-// expiries there use fixed epoch values: epochExpiredMs is always in the past and
-// farFutureMs is always in the future.
-const (
-	epochExpiredMs = 1
-	farFutureMs    = 4102444800000
 )
 
 // ---------------------------------------------------------------------------

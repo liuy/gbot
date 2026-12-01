@@ -19,6 +19,14 @@ import (
 	"time"
 )
 
+// Tests outside a synctest bubble must not call time.Now() (weak-assertion rule), so
+// expiries there use fixed epoch values: epochExpiredMs is always in the past and
+// farFutureMs is always in the future.
+const (
+	epochExpiredMs = 1
+	farFutureMs    = 4102444800000
+)
+
 // ---------------------------------------------------------------------------
 // FileTokenStore lifecycle
 // ---------------------------------------------------------------------------

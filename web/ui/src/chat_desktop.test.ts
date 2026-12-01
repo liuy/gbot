@@ -1,0 +1,771 @@
+// Integration: entry (sidebar rows / gear) → chat routing → desktop shell →
+// observable DOM. The mobile-path cases in the same file are the control
+// group proving the byte-identical no-shell behavior.
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import fs from 'fs'
+import path from 'path'
+import { createChat } from './chat'
+import { setPopupBoundary } from './utils'
+
+class MockIntersectionObserver {
+  observe() {}
+  unobserve() {}
+  disconnect() {}
+  takeRecords() {
+    return []
+  }
+}
+vi.stubGlobal('IntersectionObserver', MockIntersectionObserver)
+
+type Listener = (msg: unknown) => void
+const listeners: Set<Listener> = new Set()
+const sent: unknown[] = []
+
+vi.mock('./ws', () => ({
+  getConnection: () => ({
+    subscribe: (fn: Listener) => {
+      listeners.add(fn)
+      return () => listeners.delete(fn)
+    },
+    send: (p: unknown) => sent.push(p),
+    connected: true,
+  }),
+}))
+
+// The plugin host is an external dependency of the shell: the mock records
+// the opts the shell hands over (host / onClosed), mounts a probe sheet into
+// the host like the real module, and removes it on close. All three exports
+// must exist from the first test — chat.ts imports closePluginCard too.
+const pluginHost = vi.hoisted(() => {
+  const openPluginCalls: Array<{ host?: HTMLElement; onClosed?: () => void }> = []
+  const openPluginCard = vi.fn(
+    async (
+      _card: { name: string; ui: string; running: boolean },
+      opts: { host?: HTMLElement; onClosed?: () => void } = {},
+    ) => {
+      openPluginCalls.push(opts)
+      if (opts.host) {
+        const sheet = document.createElement('div')
+        sheet.className = 'vnc-sheet pane-hosted'
+        sheet.setAttribute('data-plugin-sheet', '')
+        opts.host.appendChild(sheet)
+      }
+    },
+  )
+  const closePluginCard = vi.fn(() => {
+    for (const el of document.querySelectorAll('[data-plugin-sheet]')) el.remove()
+  })
+  return {
+    openPluginCalls,
+    openPluginCard,
+    closePluginCard,
+    fetchPluginList: vi.fn(async () => [
+      { name: 'terminal', ui: '/plugins/terminal/ui', running: true },
+      { name: 'browser', ui: '/plugins/browser/ui', running: true },
+    ]),
+  }
+})
+vi.mock('./plugin_host', () => pluginHost)
+
+// The real model-viewer bundle loads from the daemon — never in jsdom.
+vi.mock('./model_viewer_loader', () => ({
+  __record: { loads: [] as string[], failNext: false },
+  MODEL_VIEWER_URL: '/assets/model-viewer.esm.js',
+  loadModelViewer: () => Promise.resolve(),
+}))
+
+// Gate = pointer:fine AND width ≥ 768 (nav 288 + minimal chat 480).
+const WIDE = '(min-width: 768px)'
+const FINE = '(pointer: fine)'
+
+function stubInnerWidth(w: number): () => void {
+  const saved = Object.getOwnPropertyDescriptor(window, 'innerWidth')
+  Object.defineProperty(window, 'innerWidth', { value: w, configurable: true, writable: true })
+  return () => {
+    if (saved) Object.defineProperty(window, 'innerWidth', saved)
+  }
+}
+
+function stubMatchMedia(queries: Record<string, boolean>) {
+  const state = new Map<string, boolean>(Object.entries(queries))
+  const mqlListeners = new Map<string, Set<(e: MediaQueryListEvent) => void>>()
+  const mql = (query: string): MediaQueryList =>
+    ({
+      get matches() {
+        return state.get(query) ?? false
+      },
+      media: query,
+      onchange: null,
+      addEventListener: (type: string, cb: (e: MediaQueryListEvent) => void) => {
+        // Real MQLs fire only 'change'; a type-agnostic stub would hide
+        // event-name regressions from mutation testing.
+        if (type !== 'change') return
+        if (!mqlListeners.has(query)) mqlListeners.set(query, new Set())
+        mqlListeners.get(query)!.add(cb)
+      },
+      removeEventListener: (type: string, cb: (e: MediaQueryListEvent) => void) => {
+        if (type !== 'change') return
+        mqlListeners.get(query)?.delete(cb)
+      },
+      addListener: () => {},
+      removeListener: () => {},
+      dispatchEvent: () => true,
+    }) as unknown as MediaQueryList
+  vi.stubGlobal('matchMedia', mql)
+  return {
+    set: (query: string, matches: boolean) => {
+      state.set(query, matches)
+      const e = { matches, media: query } as MediaQueryListEvent
+      for (const cb of mqlListeners.get(query) ?? []) cb(e)
+    },
+  }
+}
+
+const ARTIFACTS = [
+  { name: 'game.html', size: 100, mtime: Date.now() - 60_000 },
+  { name: 'model.glb', size: 2048, mtime: Date.now() - 120_000 },
+]
+
+function stubFetch() {
+  const counts = new Map<string, number>()
+  const bodies: Record<string, unknown> = {
+    '/api/artifacts': ARTIFACTS,
+    '/api/settings/remotedesktop': {
+      devices: [{ name: 'e5', addr: 'ws://127.0.0.1:8006', pass: '' }],
+    },
+    '/api/settings/providers': { providers: [], default: { provider: '', model: '' } },
+  }
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (url: string) => {
+      counts.set(url, (counts.get(url) ?? 0) + 1)
+      const body = bodies[url]
+      if (body === undefined) return { ok: false, status: 404, json: async () => ({}) }
+      return { ok: true, status: 200, json: async () => body }
+    }),
+  )
+  return { count: (url: string) => counts.get(url) ?? 0 }
+}
+
+async function flushMicrotasks() {
+  for (let i = 0; i < 10; i++) await Promise.resolve()
+}
+
+function mountChat(gates: Record<string, boolean>) {
+  const mm = stubMatchMedia(gates)
+  const fetchInfo = stubFetch()
+  document.body.innerHTML = ''
+  const chat = createChat({ connected: true })
+  document.body.appendChild(chat.root)
+  return { chat, mm, fetchInfo }
+}
+
+let restoreW: (() => void) | null = null
+
+// 1200 by default: an expanded nav leaves 432 for the pane, so the shell has
+// no reason to fold. Tight viewports opt in per test.
+async function mountDesktop(vw = 1200) {
+  restoreW = stubInnerWidth(vw)
+  const h = mountChat({ [WIDE]: true, [FINE]: true })
+  await flushMicrotasks()
+  return h
+}
+
+const paneOf = (chat: { root: HTMLElement }): HTMLElement =>
+  chat.root.querySelector('[data-pane]') as HTMLElement
+const paneBodyOf = (chat: { root: HTMLElement }): HTMLElement =>
+  chat.root.querySelector('[data-pane-body]') as HTMLElement
+const navFolded = (chat: { root: HTMLElement }) =>
+  chat.root.classList.contains('nav-collapsed')
+const paneW = (chat: { root: HTMLElement }) =>
+  Number(paneOf(chat).style.getPropertyValue('--pane-w').replace('px', ''))
+
+async function clickArtifactRow(chat: { root: HTMLElement }, name: string) {
+  const rows = chat.root.querySelectorAll('.sidebar-artifacts .artifact-row')
+  for (const row of rows) {
+    if ((row.textContent ?? '').includes(name)) {
+      ;(row as HTMLElement).click()
+      return
+    }
+  }
+  throw new Error('artifact row not found: ' + name)
+}
+
+function dispatchEvents(es: unknown[]) {
+  for (const e of es) {
+    listeners.forEach((fn) => fn({ type: 'event', event: e }))
+  }
+}
+
+// A Write tool turn whose result lands in the artifacts directory — the
+// appendArtifactCards path (drives the refresh gate at query_end).
+function runWriteQuery(id: string, path: string) {
+  dispatchEvents([
+    { type: 'query_start' },
+    { type: 'tool_start', tool_use: { id, name: 'Write', summary: path } },
+  ])
+  dispatchEvents([
+    { type: 'tool_end', tool_result: { tool_use_id: id, display_output: 'wrote file', is_error: false } },
+    { type: 'query_end', aborted: false },
+  ])
+}
+
+function runEmptyQuery() {
+  dispatchEvents([{ type: 'query_start' }])
+  dispatchEvents([{ type: 'query_end', aborted: false }])
+}
+
+beforeEach(() => {
+  listeners.clear()
+  sent.length = 0
+  pluginHost.openPluginCard.mockClear()
+  pluginHost.closePluginCard.mockClear()
+  pluginHost.fetchPluginList.mockClear()
+  pluginHost.openPluginCalls.length = 0
+})
+
+afterEach(() => {
+  restoreW?.()
+  restoreW = null
+  vi.unstubAllGlobals()
+  // The popup boundary is module state the shell only registers, never
+  // clears on teardown: a desktop mount would leak into the next test.
+  setPopupBoundary(null)
+  localStorage.removeItem('gbot-pane-width')
+  document.body.innerHTML = ''
+})
+
+describe('chat desktop shell (integration)', () => {
+  it('desktop activation: shell class, persistent sidebar form, nav refresh triple', async () => {
+    const h = await mountDesktop()
+    expect(h.chat.root.classList.contains('desktop-shell')).toBe(true)
+    const sidebarRoot = h.chat.root.querySelector('[data-sidebar]') as HTMLElement
+    expect(sidebarRoot.style.transform).toBe('')
+    expect(h.fetchInfo.count('/api/artifacts')).toBe(1)
+    expect(h.fetchInfo.count('/api/settings/remotedesktop')).toBe(1)
+    expect(pluginHost.fetchPluginList).toHaveBeenCalledTimes(1)
+  })
+
+  it('plugin row click docks the card into the pane body; the nav stays expanded at 1200', async () => {
+    const h = await mountDesktop()
+    ;(h.chat.root.querySelector('[data-plugin-row="terminal"]') as HTMLElement).click()
+    expect(pluginHost.openPluginCard).toHaveBeenCalledTimes(1)
+    expect(pluginHost.openPluginCalls[0].host).toBe(paneBodyOf(h.chat))
+    expect(paneOf(h.chat).classList.contains('open')).toBe(true)
+    expect(navFolded(h.chat)).toBe(false)
+    expect(paneW(h.chat)).toBe(432)
+  })
+
+  it('plugin row click at 1024 folds the nav to the rail (no room: 256 < 320) and keeps the pane at 480', async () => {
+    const h = await mountDesktop(1024)
+    ;(h.chat.root.querySelector('[data-plugin-row="terminal"]') as HTMLElement).click()
+    expect(navFolded(h.chat)).toBe(true)
+    expect(paneW(h.chat)).toBe(480)
+  })
+
+  it('device row click docks the VNC console into the pane body', async () => {
+    const h = await mountDesktop()
+    ;(h.chat.root.querySelector('[data-device-row="e5"]') as HTMLElement).click()
+    await flushMicrotasks()
+    const veil = h.chat.root.querySelector('.vnc-veil') as HTMLElement
+    expect(veil.parentElement).toBe(paneBodyOf(h.chat))
+    expect(veil.style.display).not.toBe('none')
+    expect(paneOf(h.chat).classList.contains('open')).toBe(true)
+    // The shell adapter routed the device into the sheet (title is the
+    // device name), not just reparented a hidden root.
+    expect((veil.querySelector('[data-vnc-title]') as HTMLElement).textContent).toBe('e5')
+  })
+
+  it('artifact file row click previews in the pane sheet', async () => {
+    const h = await mountDesktop()
+    await clickArtifactRow(h.chat, 'game.html')
+    await flushMicrotasks()
+    const sheet = h.chat.root.querySelector('.artifact-sheet') as HTMLElement
+    expect(sheet.parentElement).toBe(paneBodyOf(h.chat))
+    expect(paneOf(h.chat).classList.contains('open')).toBe(true)
+    expect((sheet.querySelector('iframe') as HTMLIFrameElement).getAttribute('src')).toBe(
+      '/artifacts/game.html',
+    )
+  })
+
+  it('glTF goes into the pane on the same sheet path (no bottom-sheet fork)', async () => {
+    const h = await mountDesktop()
+    await clickArtifactRow(h.chat, 'model.glb')
+    await flushMicrotasks()
+    const sheet = h.chat.root.querySelector('.artifact-sheet') as HTMLElement
+    expect(paneOf(h.chat).classList.contains('open')).toBe(true)
+    expect(sheet.parentElement).toBe(paneBodyOf(h.chat))
+    expect(sheet.querySelector('model-viewer')).not.toBeNull()
+  })
+
+  it('artifact sheet self-close (handle tap) closes the whole pane', async () => {
+    const h = await mountDesktop()
+    await clickArtifactRow(h.chat, 'game.html')
+    await flushMicrotasks()
+    const sheet = h.chat.root.querySelector('.artifact-sheet') as HTMLElement
+    const handle = sheet.querySelector('.sheet-handle') as HTMLElement
+    handle.dispatchEvent(new PointerEvent('pointerdown', { clientY: 100, bubbles: true, cancelable: true }))
+    handle.dispatchEvent(new PointerEvent('pointerup', { clientY: 100, bubbles: true, cancelable: true }))
+    expect(paneOf(h.chat).classList.contains('open')).toBe(false)
+    expect(sheet.parentElement).toBe(h.chat.root)
+    expect(sheet.style.height).toBe('0px')
+  })
+
+  it('artifact docks with the hosted bar (pane-hosted, no phone chrome visible to the shell) and its ✕ closes the whole pane', async () => {
+    const h = await mountDesktop()
+    await clickArtifactRow(h.chat, 'game.html')
+    await flushMicrotasks()
+    const sheet = h.chat.root.querySelector('.artifact-sheet') as HTMLElement
+    expect(sheet.classList.contains('pane-hosted')).toBe(true)
+    const bar = sheet.querySelector('[data-artifact-bar]') as HTMLElement
+    expect(bar).not.toBeNull()
+    expect((bar.querySelector('[data-artifact-name]') as HTMLElement).textContent).toBe('game.html')
+    // The hosted bar is the sheet's own close affordance: ✕ → close() →
+    // onSelfClose → the shell tears the surface down and the root returns
+    // home in its phone shape (no pane-hosted, no bar).
+    ;(bar.lastElementChild as HTMLButtonElement).click()
+    expect(paneOf(h.chat).classList.contains('open')).toBe(false)
+    expect(sheet.parentElement).toBe(h.chat.root)
+    expect(sheet.style.height).toBe('0px')
+    expect(sheet.classList.contains('pane-hosted')).toBe(false)
+    expect(sheet.querySelector('[data-artifact-bar]')).toBeNull()
+    expect(paneBodyOf(h.chat).children.length).toBe(0)
+  })
+
+  it('VNC self-close (✕) closes the whole pane and hides the veil', async () => {
+    const h = await mountDesktop()
+    ;(h.chat.root.querySelector('[data-device-row="e5"]') as HTMLElement).click()
+    await flushMicrotasks()
+    const veil = h.chat.root.querySelector('.vnc-veil') as HTMLElement
+    ;(veil.querySelector('[data-vnc-close]') as HTMLElement).click()
+    expect(paneOf(h.chat).classList.contains('open')).toBe(false)
+    expect(veil.parentElement).toBe(h.chat.root)
+    expect(veil.style.display).toBe('none')
+  })
+
+  it('switching surfaces releases the previous one (vnc → artifact → vnc)', async () => {
+    const h = await mountDesktop()
+    ;(h.chat.root.querySelector('[data-device-row="e5"]') as HTMLElement).click()
+    await flushMicrotasks()
+    const veil = h.chat.root.querySelector('.vnc-veil') as HTMLElement
+    // vnc → artifact: the console's own close path runs (hidden) and the
+    // root returns home.
+    await clickArtifactRow(h.chat, 'game.html')
+    await flushMicrotasks()
+    expect(veil.parentElement).toBe(h.chat.root)
+    expect(veil.style.display).toBe('none')
+    const sheet = h.chat.root.querySelector('.artifact-sheet') as HTMLElement
+    expect(sheet.parentElement).toBe(paneBodyOf(h.chat))
+    // artifact → vnc: the sheet's close runs (height collapses) and the
+    // root returns home.
+    ;(h.chat.root.querySelector('[data-device-row="e5"]') as HTMLElement).click()
+    await flushMicrotasks()
+    expect(sheet.parentElement).toBe(h.chat.root)
+    expect(sheet.style.height).toBe('0px')
+    expect(veil.parentElement).toBe(paneBodyOf(h.chat))
+  })
+
+  it('settings docks in the pane; home back closes the whole pane (onSelfClose chain)', async () => {
+    const h = await mountDesktop()
+    ;(h.chat.root.querySelector('[data-settings-btn]') as HTMLElement).click()
+    const paneBody = paneBodyOf(h.chat)
+    expect(paneOf(h.chat).classList.contains('open')).toBe(true)
+    expect(paneBody.children.length).toBe(1)
+    const hosted = paneBody.children[0] as HTMLElement
+    expect(hosted.classList.contains('pane-hosted-page')).toBe(true)
+    expect(hosted.style.display).toBe('')
+    expect(hosted.className).toContain('overflow-y-auto')
+    await flushMicrotasks()
+    const back = hosted.querySelector('[data-back]') as HTMLElement
+    expect(back).not.toBeNull()
+    back.click()
+    expect(paneOf(h.chat).classList.contains('open')).toBe(false)
+    expect(hosted.parentElement).toBe(h.chat.root)
+    expect(hosted.style.display).toBe('none')
+  })
+
+  it('breakpoint exit with a plugin pane: probe leaves the pane, classes drop', async () => {
+    const h = await mountDesktop()
+    ;(h.chat.root.querySelector('[data-plugin-row="terminal"]') as HTMLElement).click()
+    const before = h.fetchInfo.count('/api/artifacts')
+    h.mm.set(WIDE, false)
+    expect(h.chat.root.classList.contains('desktop-shell')).toBe(false)
+    expect(paneOf(h.chat).classList.contains('open')).toBe(false)
+    expect(paneBodyOf(h.chat).querySelector('[data-plugin-sheet]')).toBeNull()
+    // Deactivation is not an activation: the nav refresh must not re-run.
+    expect(h.fetchInfo.count('/api/artifacts')).toBe(before)
+  })
+
+  it('breakpoint exit with settings docked: root returns home, closed', async () => {
+    const h = await mountDesktop()
+    ;(h.chat.root.querySelector('[data-settings-btn]') as HTMLElement).click()
+    const hosted = paneBodyOf(h.chat).children[0] as HTMLElement
+    h.mm.set(WIDE, false)
+    expect(h.chat.root.classList.contains('desktop-shell')).toBe(false)
+    expect(hosted.parentElement).toBe(h.chat.root)
+    expect(hosted.style.display).toBe('none')
+    expect(hosted.classList.contains('pane-hosted-page')).toBe(false)
+  })
+
+  it('header hamburger toggles the nav: expanded → rail → expanded, pane untouched', async () => {
+    const h = await mountDesktop()
+    ;(h.chat.root.querySelector('[data-plugin-row="terminal"]') as HTMLElement).click()
+    const hamburger = h.chat.root.querySelector('button[aria-label="Menu"]') as HTMLElement
+    hamburger.click()
+    expect(navFolded(h.chat)).toBe(true)
+    expect(paneOf(h.chat).classList.contains('open')).toBe(true)
+    expect(pluginHost.closePluginCard).not.toHaveBeenCalled()
+    expect(paneW(h.chat)).toBe(480)
+    hamburger.click()
+    expect(navFolded(h.chat)).toBe(false)
+    expect(paneOf(h.chat).classList.contains('open')).toBe(true)
+    expect(paneW(h.chat)).toBe(432)
+  })
+
+  it('the rail has only the gear; the header hamburger expands a folded nav and the pane clamps to the room left', async () => {
+    const h = await mountDesktop(1024)
+    ;(h.chat.root.querySelector('[data-plugin-row="terminal"]') as HTMLElement).click()
+    expect(navFolded(h.chat)).toBe(true)
+    const rail = h.chat.root.querySelector('[data-sidebar-mini]') as HTMLElement
+    expect(rail.querySelectorAll('button').length).toBe(1)
+    expect(rail.querySelector('[data-rail-expand]')).toBeNull()
+    expect(h.chat.root.querySelectorAll('button[aria-label="Menu"]').length).toBe(1)
+    ;(h.chat.root.querySelector('button[aria-label="Menu"]') as HTMLElement).click()
+    expect(navFolded(h.chat)).toBe(false)
+    expect(paneOf(h.chat).classList.contains('open')).toBe(true)
+    expect(pluginHost.closePluginCard).not.toHaveBeenCalled()
+    // 1024 - 288 - 480 = 256: nav + pane + chat fit the viewport exactly.
+    expect(paneW(h.chat)).toBe(256)
+    expect(288 + paneW(h.chat) + 480).toBe(1024)
+  })
+
+  it('an artifact write during a desktop session refreshes the nav list', async () => {
+    const h = await mountDesktop()
+    runWriteQuery('w-1', '/home/u/.gbot/projects/abc/artifacts/fresh.html')
+    await flushMicrotasks()
+    expect(h.fetchInfo.count('/api/artifacts')).toBe(2)
+  })
+
+  it('a writeless query does not refresh the nav list', async () => {
+    const h = await mountDesktop()
+    runEmptyQuery()
+    await flushMicrotasks()
+    expect(h.fetchInfo.count('/api/artifacts')).toBe(1)
+  })
+
+  it('the timeline column is a shell descendant with the stable chat-col hook (the shell CSS widens it)', async () => {
+    const h = await mountDesktop()
+    const col = h.chat.root.querySelector('.chat-col') as HTMLElement
+    expect(col.className).toBe('chat-col mx-auto max-w-2xl py-4')
+    expect(col.closest('.desktop-shell')).toBe(h.chat.root)
+    expect(col.closest('[data-main]')).not.toBeNull()
+    expect(h.chat.root.querySelectorAll('.chat-col').length).toBe(1)
+  })
+
+  it('the header row carries the header-col hook inside the shell, sharing the chat column scroll container', async () => {
+    const h = await mountDesktop()
+    const row = h.chat.root.querySelector('.header-col') as HTMLElement
+    expect(row.className).toBe('header-col flex items-center gap-2 px-4 h-11 max-w-2xl mx-auto')
+    expect(row.tagName).toBe('DIV')
+    expect(row.parentElement!.tagName).toBe('HEADER')
+    expect(row.closest('.desktop-shell')).toBe(h.chat.root)
+    expect(row.closest('[data-main]')).not.toBeNull()
+    expect(h.chat.root.querySelectorAll('.header-col').length).toBe(1)
+    // One containing block for both columns is what makes the shared cap
+    // line their edges up.
+    expect(row.parentElement!.parentElement).toBe(h.chat.root.querySelector('.chat-col')!.parentElement)
+  })
+
+  it('the input bar root carries the composer-col hook inside the shell (mx-auto centers it under the cap)', async () => {
+    const h = await mountDesktop()
+    const composer = h.chat.root.querySelector('.composer-col') as HTMLElement
+    expect(composer.className).toBe('composer-col mx-auto px-5 pb-3 pt-1')
+    expect(composer.querySelector('textarea')).not.toBeNull()
+    expect(composer.closest('.desktop-shell')).toBe(h.chat.root)
+    expect(composer.closest('[data-main]')).not.toBeNull()
+    expect(h.chat.root.querySelectorAll('.composer-col').length).toBe(1)
+  })
+
+  it('the three chat columns fill the desktop column: each hook has a shell-scoped max-width none rule (user ruling)', async () => {
+    const css = fs.readFileSync(path.resolve(__dirname, 'index.css'), 'utf-8')
+    const h = await mountDesktop()
+    for (const hook of ['chat-col', 'header-col', 'composer-col']) {
+      const col = h.chat.root.querySelector(`.${hook}`) as HTMLElement
+      expect(col.closest('.desktop-shell')).toBe(h.chat.root)
+      const m = css.match(new RegExp(`\\.desktop-shell\\s+\\.${hook}\\s*\\{([^}]*)\\}`))
+      expect(m).not.toBeNull()
+      expect(m![1].replace(/\s+/g, ' ').trim()).toBe('max-width: none;')
+    }
+    // The phone control: the utility the shell rule lifts is still on the
+    // timeline and header (the composer never carried one).
+    expect((h.chat.root.querySelector('.chat-col') as HTMLElement).className).toContain('max-w-2xl')
+    expect((h.chat.root.querySelector('.header-col') as HTMLElement).className).toContain('max-w-2xl')
+  })
+
+  // jsdom has no layout: the main column's rect is stubbed so the inline
+  // placement has real numbers to land on (nav 288 + chat 480 at 1200).
+  function stubMainRect(chat: { root: HTMLElement }) {
+    const main = chat.root.querySelector('[data-main]') as HTMLElement
+    main.getBoundingClientRect = () =>
+      ({ left: 288, top: 0, right: 768, bottom: 800, width: 480, height: 800, x: 288, y: 0, toJSON: () => ({}) }) as DOMRect
+    return main
+  }
+
+  describe('header popups center on the chat column', () => {
+    const visibleModal = (): HTMLElement | null => {
+      for (const p of document.body.querySelectorAll<HTMLElement>('.modal-enter')) {
+        if (!p.classList.contains('hidden')) return p
+      }
+      return null
+    }
+    // breadcrumb order: [enginePicker] [sep] [modelPicker]; the model picker
+    // is the last visible 15px text button (same selector as header.test.ts).
+    const modelTrigger = (chat: { root: HTMLElement }): HTMLButtonElement => {
+      const triggers = chat.root.querySelectorAll<HTMLButtonElement>('button.text-\\[15px\\]:not(.hidden)')
+      return triggers[triggers.length - 1]
+    }
+    const outsideMousedown = () =>
+      document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
+    // jsdom loads no Tailwind stylesheet, so a class-capped panel reports
+    // max-width "none" and the inline placement would only see the column
+    // bound. Feed the two caps the header popups carry; a later entry wins,
+    // as in Tailwind's generated order (the context popover stacks max-w-md
+    // on the base max-w-sm).
+    const TW_MAX_W: Array<[string, string]> = [['max-w-sm', '384px'], ['max-w-md', '448px']]
+    function stubTailwindMaxWidth(): () => void {
+      const real = window.getComputedStyle.bind(window)
+      const spy = vi.spyOn(window, 'getComputedStyle').mockImplementation(
+        ((el: Element) => {
+          const cs = real(el)
+          for (const [cls, px] of TW_MAX_W) {
+            if (el.classList.contains(cls)) Object.defineProperty(cs, 'maxWidth', { value: px, configurable: true })
+          }
+          return cs
+        }) as typeof window.getComputedStyle,
+      )
+      return () => spy.mockRestore()
+    }
+
+    it('desktop: the model picker panel is placed on the main column center, inline', async () => {
+      const h = await mountDesktop()
+      stubMainRect(h.chat)
+      const restore = stubTailwindMaxWidth()
+      try {
+        modelTrigger(h.chat).click()
+        const panel = visibleModal()
+        expect(panel).not.toBeNull()
+        expect(panel!.querySelector('textarea[placeholder="Search..."]')).not.toBeNull()
+        expect(panel!.style.left).toBe('528px')
+        expect(panel!.style.top).toBe('')
+        expect(panel!.style.maxWidth).toBe('384px')
+        outsideMousedown()
+        expect(panel!.classList.contains('hidden')).toBe(true)
+        expect(panel!.style.left).toBe('')
+        expect(panel!.style.maxWidth).toBe('')
+      } finally {
+        restore()
+      }
+    })
+
+    it('desktop: the context popover is placed on the main column center, on both show paths', async () => {
+      const h = await mountDesktop()
+      stubMainRect(h.chat)
+      const restore = stubTailwindMaxWidth()
+      try {
+        const trigger = h.chat.root.querySelector('[data-testid="context-trigger"]') as HTMLElement
+        // No breakdown yet: the loading placeholder shows first.
+        trigger.click()
+        const panel = visibleModal()
+        expect(panel).not.toBeNull()
+        expect(panel!.style.left).toBe('528px')
+        expect(panel!.style.top).toBe('')
+        // max-w-md (448) outranks the base max-w-sm the model picker keeps.
+        expect(panel!.style.maxWidth).toBe('448px')
+        // The outside-click path hides it and must drop the placement with it.
+        outsideMousedown()
+        expect(panel!.classList.contains('hidden')).toBe(true)
+        expect(panel!.style.left).toBe('')
+        expect(panel!.style.maxWidth).toBe('')
+        // With breakdown data the panel renders through the showPanel path.
+        // context_breakdown is a top-level ws frame, not an `event` envelope.
+        listeners.forEach((fn) =>
+          fn({
+            type: 'context_breakdown',
+            model: 'm', contextWindow: 500000, totalTokens: 5000, percentage: 1, isAutoCompact: false,
+            categories: [], mcpToolsLoaded: [], mcpToolsDeferred: [], deferredBuiltinTools: [],
+            systemTools: [], agents: [], skills: [],
+            messageBreakdown: null,
+          }),
+        )
+        trigger.click()
+        expect(panel!.classList.contains('hidden')).toBe(false)
+        expect(panel!.querySelector('[data-testid="compact-btn"]')).not.toBeNull()
+        expect(panel!.style.left).toBe('528px')
+        expect(panel!.style.top).toBe('')
+        expect(panel!.style.maxWidth).toBe('448px')
+        // Click-while-open closes through closePanel: placement dropped there too.
+        trigger.click()
+        expect(panel!.classList.contains('hidden')).toBe(true)
+        expect(panel!.style.left).toBe('')
+        expect(panel!.style.maxWidth).toBe('')
+      } finally {
+        restore()
+      }
+    })
+
+    it('desktop: closing the gate drops the boundary — the next open is class-only', async () => {
+      const h = await mountDesktop()
+      stubMainRect(h.chat)
+      h.mm.set(WIDE, false)
+      modelTrigger(h.chat).click()
+      const panel = visibleModal()
+      expect(panel).not.toBeNull()
+      expect(panel!.style.left).toBe('')
+      expect(panel!.style.maxWidth).toBe('')
+    })
+
+    it('mobile control group: the same rect stub leaves the panel to the viewport-centered classes', () => {
+      const h = mountChat({ [WIDE]: false, [FINE]: false })
+      stubMainRect(h.chat)
+      modelTrigger(h.chat).click()
+      const panel = visibleModal()
+      expect(panel).not.toBeNull()
+      expect(panel!.style.left).toBe('')
+      expect(panel!.style.maxWidth).toBe('')
+    })
+  })
+
+  describe('task popover anchors to the chat column right edge', () => {
+    // task_list is a top-level ws frame (not an `event` envelope).
+    function openTaskPopover() {
+      listeners.forEach((fn) =>
+        fn({ type: 'task_list', tasks: [{ id: '1', subject: 'Plan', status: 'pending' }] }),
+      )
+      ;(document.querySelector('.task-label') as SVGTextElement).closest('button')!.click()
+      return document.getElementById('task-popover') as HTMLElement
+    }
+
+    it('desktop: right = viewport width - column right + the right-5 gap; bottom stays with the class', async () => {
+      const h = await mountDesktop()
+      stubMainRect(h.chat)
+      const popover = openTaskPopover()
+      expect(popover.classList.contains('hidden')).toBe(false)
+      expect(popover.style.right).toBe('452px')
+      expect(popover.style.bottom).toBe('')
+      // Toggle shut drops the placement (the popover element outlives the close).
+      ;(document.querySelector('.task-label') as SVGTextElement).closest('button')!.click()
+      expect(popover.style.right).toBe('')
+    })
+
+    it('mobile control group: the same rect stub leaves the popover on the class-only right-5 rule', () => {
+      const h = mountChat({ [WIDE]: false, [FINE]: false })
+      stubMainRect(h.chat)
+      const popover = openTaskPopover()
+      expect(popover.classList.contains('hidden')).toBe(false)
+      expect(popover.style.right).toBe('')
+    })
+  })
+
+  describe('mobile control group (no shell)', () => {
+    async function mountMobile() {
+      const h = mountChat({ [WIDE]: false, [FINE]: false })
+      // The mobile nav only loads its lists when the sidebar opens.
+      ;(h.chat.root.querySelector('button[aria-label="Menu"]') as HTMLElement).click()
+      await flushMicrotasks()
+      return h
+    }
+
+    it('hamburger keeps the overlay-sidebar semantics: opens, then closes', async () => {
+      const h = mountChat({ [WIDE]: false, [FINE]: false })
+      const sidebarRoot = h.chat.root.querySelector('[data-sidebar]') as HTMLElement
+      const hamburger = h.chat.root.querySelector('button[aria-label="Menu"]') as HTMLElement
+      expect(sidebarRoot.style.transform).toBe('translateX(-100%)')
+      hamburger.click()
+      expect(sidebarRoot.style.transform).toBe('translateX(0px)')
+      expect(navFolded(h.chat)).toBe(false)
+      hamburger.click()
+      expect(sidebarRoot.style.transform).toBe('translateX(-100%)')
+    })
+
+    it('no shell: the timeline keeps the phone classes with no desktop-shell ancestor to widen it', () => {
+      const h = mountChat({ [WIDE]: false, [FINE]: false })
+      const col = h.chat.root.querySelector('.chat-col') as HTMLElement
+      expect(col.className).toBe('chat-col mx-auto max-w-2xl py-4')
+      expect(col.closest('.desktop-shell')).toBeNull()
+    })
+
+    it('no shell: the header row keeps the phone classes with no desktop-shell ancestor to widen it', () => {
+      const h = mountChat({ [WIDE]: false, [FINE]: false })
+      const row = h.chat.root.querySelector('.header-col') as HTMLElement
+      expect(row.className).toBe('header-col flex items-center gap-2 px-4 h-11 max-w-2xl mx-auto')
+      expect(row.closest('.desktop-shell')).toBeNull()
+    })
+
+    it('no shell: the input bar keeps the phone classes with no desktop-shell ancestor to cap it', () => {
+      const h = mountChat({ [WIDE]: false, [FINE]: false })
+      const composer = h.chat.root.querySelector('.composer-col') as HTMLElement
+      expect(composer.className).toBe('composer-col mx-auto px-5 pb-3 pt-1')
+      expect(composer.closest('.desktop-shell')).toBeNull()
+    })
+
+    it('plugin row click takes the veil path, no shell class', async () => {
+      const h = await mountMobile()
+      ;(h.chat.root.querySelector('[data-plugin-row="terminal"]') as HTMLElement).click()
+      expect(pluginHost.openPluginCard).toHaveBeenCalledTimes(1)
+      expect(pluginHost.openPluginCalls[0].host).toBeUndefined()
+      expect(h.chat.root.classList.contains('desktop-shell')).toBe(false)
+    })
+
+    it('settings gear keeps the full-screen page path', async () => {
+      const h = await mountMobile()
+      ;(h.chat.root.querySelector('[data-settings-btn]') as HTMLElement).click()
+      await flushMicrotasks()
+      const back = h.chat.root.querySelector('[data-back]') as HTMLElement
+      expect(back).not.toBeNull()
+      // closest walks up past the sticky hdr and frame to the page root —
+      // the sidebar overlay also matches .fixed.inset-0 but is never an
+      // ancestor of the back button.
+      const page = back.closest('.fixed.inset-0') as HTMLElement
+      expect(page.parentElement).toBe(h.chat.root)
+      expect(page.style.display).toBe('')
+      expect(page.classList.contains('pane-hosted-page')).toBe(false)
+    })
+
+    it('artifact rows keep the bottom-sheet path with the 70% height', async () => {
+      const h = await mountMobile()
+      await clickArtifactRow(h.chat, 'game.html')
+      await flushMicrotasks()
+      const sheet = h.chat.root.querySelector('.artifact-sheet') as HTMLElement
+      expect(sheet.parentElement).toBe(h.chat.root)
+      expect(sheet.style.height).toBe('70%')
+    })
+
+    it('an artifact write on mobile does not refresh the nav list', async () => {
+      const h = await mountMobile()
+      runWriteQuery('w-1', '/home/u/.gbot/projects/abc/artifacts/fresh.html')
+      await flushMicrotasks()
+      // Only the sidebar-open fetch ran: the desktop gate is off.
+      expect(h.fetchInfo.count('/api/artifacts')).toBe(1)
+    })
+
+    it('glTF rows keep the bottom sheet with the model viewer mounted', async () => {
+      const h = await mountMobile()
+      await clickArtifactRow(h.chat, 'model.glb')
+      await flushMicrotasks()
+      const sheet = h.chat.root.querySelector('.artifact-sheet') as HTMLElement
+      expect(sheet.parentElement).toBe(h.chat.root)
+      expect(sheet.querySelector('model-viewer')).not.toBeNull()
+    })
+
+    it('artifact rows keep the phone sheet chrome: no pane-hosted class, no bar, handle last', async () => {
+      const h = await mountMobile()
+      await clickArtifactRow(h.chat, 'game.html')
+      await flushMicrotasks()
+      const sheet = h.chat.root.querySelector('.artifact-sheet') as HTMLElement
+      expect(sheet.classList.contains('pane-hosted')).toBe(false)
+      expect(sheet.querySelector('[data-artifact-bar]')).toBeNull()
+      expect(sheet.lastElementChild).toBe(sheet.querySelector('.sheet-handle'))
+      expect((sheet.querySelector('.sheet-ui') as HTMLElement).children.length).toBe(4)
+    })
+  })
+})

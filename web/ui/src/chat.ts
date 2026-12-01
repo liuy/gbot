@@ -53,7 +53,7 @@ import { avatarGStyle, initAvatars, renderAvatarInto } from './avatar'
 import { createHeader } from './header'
 import { createTakeoverBar } from './takeover_bar'
 import { createSidebar } from './sidebar'
-import { fetchPluginList, openPluginCard } from './plugin_host'
+import { fetchPluginList, openPluginCard, closePluginCard } from './plugin_host'
 import { createInputBar, type InputBarHandles, type AttachmentRef, type QueuedMsg } from './input_bar'
 import { createTaskPanel } from './task_panel'
 import type { JobsStoreHandle } from './jobs_store'
@@ -63,6 +63,7 @@ import { collectArtifactWrites, confirmArtifactDownload, createArtifactCard, cre
 import { fetchRemoteDevices } from './vnc'
 import { createVNCSheet } from './vnc_console'
 import { createSettingsPage } from './settings'
+import { createDesktopShell, type DesktopShellHandles } from './desktop_shell'
 import { t } from './i18n'
 import { SttSession } from './stt'
 import { createVoiceController } from './voice_controller'
@@ -682,6 +683,7 @@ export function createChat(initial: { connected: boolean }): ChatHandles {
     'div',
     'relative overflow-hidden transition-transform duration-300 ease-out h-full',
   )
+  mainContent.setAttribute('data-main', '')
 
   const scroll = createElement(
     'div',
@@ -725,7 +727,13 @@ export function createChat(initial: { connected: boolean }): ChatHandles {
     onRequestQuota: () => conn.send({ type: 'quota_request' }),
   })
   header.setStatus(initial.connected)
-  header.onHamburgerClick(() => sidebar.toggle())
+  // One button, two navs: the desktop column folds from the header, the
+  // mobile one is the overlay sidebar. Only the click handler is desktop-gated
+  // (shell exists by the time a click can land); the mobile path is untouched.
+  header.onHamburgerClick(() => {
+    if (shell.active()) shell.toggleNav()
+    else sidebar.toggle()
+  })
   header.root.appendChild(takeoverBar.root)
   scroll.appendChild(header.root)
 
@@ -770,7 +778,9 @@ export function createChat(initial: { connected: boolean }): ChatHandles {
   const capsule = createUpgradeCapsule()
   root.appendChild(capsule.root)
 
-  const wrapper = createElement('div', 'mx-auto max-w-2xl py-4')
+  // chat-col is the stable hook the desktop shell CSS widens (index.css);
+  // without the shell the max-w-2xl utility is the phone cap.
+  const wrapper = createElement('div', 'chat-col mx-auto max-w-2xl py-4')
 
   const topSentinel = createElement('div', 'h-px')
   const messagesContainer = createElement('div', 'space-y-7')
@@ -801,7 +811,9 @@ export function createChat(initial: { connected: boolean }): ChatHandles {
   })
 
   const inputBar = createInputBar({ connected: initial.connected })
-  inputBar.root.className = 'px-5 pb-3 pt-1'
+  // composer-col is the stable hook the desktop shell CSS lifts the cap
+  // from (index.css); mx-auto centers under a cap and is inert without one.
+  inputBar.root.className = 'composer-col mx-auto px-5 pb-3 pt-1'
   inputBar.onThinkingSelect((effort) => conn.send({ type: 'thinking_switch', effort }))
 
   // Dictation session: one mic tap = one utterance over /ws/stt. Text
@@ -943,27 +955,71 @@ export function createChat(initial: { connected: boolean }): ChatHandles {
 
   // Persistent top sheet: survives resetAllState by design (closing it is a
   // purely manual action via its handle).
-  const artifactSheet = createArtifactSheet()
+  const artifactSheet = createArtifactSheet({ onSelfClose: () => shellRef?.hostedSelfClosed() })
   root.appendChild(artifactSheet.root)
 
   // VNC console sheet — same persistence rule as the artifact sheet: it is
   // closed only through its own affordances, never by a session reset.
-  const vncSheet = createVNCSheet()
+  const vncSheet = createVNCSheet({ onSelfClose: () => shellRef?.hostedSelfClosed() })
   root.appendChild(vncSheet.root)
   sidebar.onDeviceClick((device) => {
-    vncSheet.open(device)
+    if (shell.active()) shell.openSurface({ kind: 'vnc', device })
+    else vncSheet.open(device)
   })
 
   // Settings page: full-screen overlay above everything (z-60). Closing the
   // sidebar first keeps the gear's tap from leaving both layers open. A
   // language switch swaps the page's text in place (see settings.ts) — no
   // rebuild, so panel state and scroll survive.
-  const settingsPage = createSettingsPage()
+  const settingsPage = createSettingsPage({ onSelfClose: () => shellRef?.hostedSelfClosed() })
   root.appendChild(settingsPage.root)
   sidebar.onOpenSettings(() => {
+    if (shell.active()) {
+      shell.openSurface({ kind: 'settings' })
+      return
+    }
     sidebar.closeImmediate()
     settingsPage.open()
   })
+
+  // The nav refresh triple, extracted from the sidebar onOpen flow so
+  // desktop activation can run the same loads. Declared before the shell
+  // block: onModeChange fires synchronously during shell construction (the
+  // initial gate pass) and would hit the TDZ otherwise.
+  const refreshArtifactsOnly = () => {
+    fetchArtifactList()
+      .then((items) => sidebar.setArtifacts(items))
+      .catch(() => {})
+  }
+  const refreshNavLists = () => {
+    refreshArtifactsOnly()
+    fetchRemoteDevices()
+      .then((devices) => sidebar.setRemoteDevices(devices))
+      .catch(() => {})
+    fetchPluginList()
+      .then((cards) => sidebar.setPlugins(cards))
+      .catch(() => {})
+  }
+
+  // ── Desktop three-column shell: pane host + gate. Open-callback routing
+  // below decides dock-vs-sheet per call; sheets keep their own internals.
+  let shellRef: DesktopShellHandles | null = null
+  const shell = createDesktopShell({
+    chatRoot: root,
+    mainEl: mainContent,
+    vncSheet: { root: vncSheet.root, open: (d) => vncSheet.open(d), close: () => vncSheet.close() },
+    artifactSheet: { root: artifactSheet.root, open: (n, o) => artifactSheet.open(n, o), close: () => artifactSheet.close() },
+    settingsPage: { root: settingsPage.root, open: () => settingsPage.open(), close: () => settingsPage.close() },
+    openPlugin: (card, o) => {
+      void openPluginCard(card, o)
+    },
+    closePlugin: closePluginCard,
+    onModeChange: (on) => {
+      sidebar.setDesktop(on)
+      if (on) refreshNavLists()
+    },
+  })
+  shellRef = shell
 
   // The pre-reload wuiHash check parks a marker in sessionStorage — the
   // only state surviving location.reload(); one marker buys one notice.
@@ -983,15 +1039,25 @@ export function createChat(initial: { connected: boolean }): ChatHandles {
       if (await confirmArtifactDownload(name)) downloadArtifact(name)
       return
     }
+    // glTF is NOT forked: the same sheet hosts in the pane (CSS pins the
+    // geometry); the phone path keeps the bottom sheet below.
+    if (shell.active()) {
+      shell.openSurface({ kind: 'artifact', name })
+      return
+    }
     artifactSheet.open(name)
   }
 
   // Live path and history replay share this derivation — replay has no
   // separate artifact logic.
   const appendArtifactCards = (blocks: Block[], content: HTMLElement) => {
-    for (const w of collectArtifactWrites(blocks)) {
+    const writes = collectArtifactWrites(blocks)
+    for (const w of writes) {
       content.appendChild(createArtifactCard(w, openArtifact))
     }
+    // A new artifact on a desktop shell is one pane switch away — keep the
+    // nav list honest when the directory it reads from just changed.
+    if (writes.length > 0 && shell.active()) refreshArtifactsOnly()
   }
 
   const conn = getConnection()
@@ -2694,19 +2760,10 @@ export function createChat(initial: { connected: boolean }): ChatHandles {
   })
   // The artifacts directory is the source of truth — refresh the list each
   // time the sidebar opens instead of tracking writes as state.
-  sidebar.onOpen(() => {
-    fetchArtifactList()
-      .then((items) => sidebar.setArtifacts(items))
-      .catch(() => {})
-    fetchRemoteDevices()
-      .then((devices) => sidebar.setRemoteDevices(devices))
-      .catch(() => {})
-    fetchPluginList()
-      .then((cards) => sidebar.setPlugins(cards))
-      .catch(() => {})
-  })
+  sidebar.onOpen(refreshNavLists)
   sidebar.onPluginClick((card) => {
-    void openPluginCard(card)
+    if (shell.active()) shell.openSurface({ kind: 'plugin', card })
+    else void openPluginCard(card)
   })
 
   let askEls: HTMLElement[] = []

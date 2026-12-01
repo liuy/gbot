@@ -44,6 +44,13 @@ const defaultLoader: RendererLoader = (url) => import(/* @vite-ignore */ url)
 
 let sheetEl: HTMLElement | null = null
 let cleanup: (() => void) | null = null
+// The shell's undock hook for a hosted card: fired once from the closing
+// closePluginCard call, then cleared (a late re-close must not re-fire it).
+let hostedOnClosed: (() => void) | null = null
+// The fullscreenchange listener rides with the sheet. Its hosted target (the
+// shell's pane body) outlives every card, so a close that only dropped the
+// sheet would leave one listener behind per swap.
+let fsListen: { target: HTMLElement; handler: () => void } | null = null
 
 // The Keyboard Lock API is Chromium-only and absent from lib.dom. A
 // keyboard object without lock counts as none: setFullscreen would throw
@@ -55,32 +62,47 @@ function keyboardLock(): KeyboardLock | undefined {
 }
 
 export function closePluginCard(): void {
+  if (fsListen) fsListen.target.removeEventListener('fullscreenchange', fsListen.handler)
+  fsListen = null
   cleanup?.()
   cleanup = null
-  // The veil's fullscreenchange listener cannot fire once the veil is gone,
-  // so a fullscreen card's keyboard lock is released here.
+  // The exit below fires its fullscreenchange after the listener is gone, so
+  // a fullscreen card's keyboard lock is released here.
   keyboardLock()?.unlock()
   if (document.fullscreenElement) void document.exitFullscreen().catch(() => undefined)
   sheetEl?.remove()
   sheetEl = null
+  const cb = hostedOnClosed
+  hostedOnClosed = null
+  cb?.()
 }
 
 // openPluginCard shows one card at a time (reopening swaps). loader and
 // getChannel are injectable for tests; production uses a dynamic import and
-// the live ws connection.
+// the live ws connection. host mounts the card into a supplied container
+// (the desktop pane) instead of the document-body veil; onClosed fires once
+// when that hosted card is closed.
 export async function openPluginCard(
   card: PluginCard,
-  opts: { loader?: RendererLoader; getChannel?: () => { openChannel: (name: string) => Channel } } = {},
+  opts: {
+    loader?: RendererLoader
+    getChannel?: () => { openChannel: (name: string) => Channel }
+    host?: HTMLElement
+    onClosed?: () => void
+  } = {},
 ): Promise<void> {
   closePluginCard()
   const getChannel = opts.getChannel ?? (() => getConnection())
 
+  const hosted = opts.host
   const veil = createElement('div', 'vnc-veil')
   veil.style.display = ''
-  const sheet = createElement('div', 'vnc-sheet')
+  const sheet = createElement('div', hosted ? 'vnc-sheet pane-hosted' : 'vnc-sheet')
   // Bar mirrors the VNC console toolbar's design language (vnc_console.ts):
-  // one compact row whose right side is the plugin slot, then ✕.
-  const bar = createElement('div', 'flex items-center gap-[7px] px-3.5 pb-2 pt-2 text-[11px] text-t2')
+  // one compact row whose right side is the plugin slot, then ✕. Fixed h-11
+  // (the chat header's 44px): one bar standard across VNC, plugin and
+  // artifact bars.
+  const bar = createElement('div', 'flex items-center gap-[7px] px-3.5 h-11 text-[11px] text-t2')
   // capitalize is visual only: the id (browser, apps) stays the DOM text.
   const title = createElement('span', 'min-w-0 truncate text-[13px] font-semibold text-t1 capitalize')
   title.textContent = card.name
@@ -102,9 +124,24 @@ export async function openPluginCard(
   // card's — a plugin paints what it wants over the theme.
   const container = createElement('div', 'flex-1 min-h-0 relative overflow-hidden plugin-card-body')
   sheet.append(bar, container)
-  veil.append(sheet)
-  document.body.append(veil)
-  sheetEl = veil
+  // Hosted state is committed before the loader await: a close during the
+  // await still finds a coherent module state (sheet attached, hook armed).
+  if (hosted) {
+    hosted.appendChild(sheet)
+    sheetEl = sheet
+    hostedOnClosed = opts.onClosed ?? null
+  } else {
+    veil.append(sheet)
+    document.body.append(veil)
+    sheetEl = veil
+  }
+  // Guard anchor: this call's mount root. A close or a newer open while the
+  // loader is in flight moves sheetEl away from it, voiding this call.
+  const myRoot = sheetEl
+  // Fullscreen targets the mount root: in hosted mode the veil never enters
+  // the DOM, so a request or a fullscreenchange listener left there would
+  // never run — the keyboard lock would leak past the browser's own exit.
+  const fsTarget: HTMLElement = hosted ?? veil
 
   const ctx = {
     openChannel: (plugin: string) => getChannel().openChannel(plugin),
@@ -120,7 +157,7 @@ export async function openPluginCard(
     // a silent no-op: the sheet takes the VNC console's in-page maximize
     // (.vnc-max) instead, and there is no lock to take.
     setFullscreen: (on: boolean): Promise<void> => {
-      if (!document.fullscreenEnabled || typeof veil.requestFullscreen !== 'function') {
+      if (!document.fullscreenEnabled || typeof fsTarget.requestFullscreen !== 'function') {
         sheet.classList.toggle('vnc-max', on)
         return Promise.resolve()
       }
@@ -128,7 +165,7 @@ export async function openPluginCard(
         void keyboardLock()?.lock().catch(() => undefined)
         // A refusal gives the lock back: held, it would lock every key of
         // the next fullscreen (the VNC chip's) that goes through the API.
-        const request = veil.requestFullscreen?.() ?? Promise.reject(new Error('fullscreen unavailable'))
+        const request = fsTarget.requestFullscreen?.() ?? Promise.reject(new Error('fullscreen unavailable'))
         return request.catch((e: unknown) => {
           keyboardLock()?.unlock()
           throw e
@@ -141,11 +178,17 @@ export async function openPluginCard(
   // The browser can leave fullscreen on its own (Android's back button or
   // gesture, Esc — held down where the keyboard lock is on): the lock is
   // released with it.
-  veil.addEventListener('fullscreenchange', () => {
+  const onFullscreenChange = (): void => {
     if (!document.fullscreenElement) keyboardLock()?.unlock()
-  })
+  }
+  fsTarget.addEventListener('fullscreenchange', onFullscreenChange)
+  fsListen = { target: fsTarget, handler: onFullscreenChange }
   try {
     const mod = await (opts.loader ?? defaultLoader)(card.ui)
+    // A close or swap during the await removed this call's root: mounting
+    // now would run the module headless inside a detached container and
+    // lose (or overwrite) the next card's cleanup registration.
+    if (sheetEl !== myRoot) return
     const maybe = mod.mount(container, ctx)
     if (typeof maybe === 'function') cleanup = maybe
   } catch (e) {

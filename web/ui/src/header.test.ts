@@ -2613,3 +2613,18 @@ describe('Header engine picker delete', () => {
     expect(panel.textContent).toContain('Ninth')
   })
 })
+
+describe('Header column', () => {
+  it('the row carries the header-col hook next to the phone cap classes (the shell CSS widens it)', () => {
+    document.body.innerHTML = ''
+    const header = createHeader({
+      onModelSelect: () => {},
+      onEngineSwitch: () => {},
+      onEngineNew: () => {},
+    })
+    const row = header.root.firstElementChild as HTMLElement
+    expect(row.tagName).toBe('DIV')
+    expect(row.className).toBe('header-col flex items-center gap-2 px-4 h-11 max-w-2xl mx-auto')
+    expect(header.root.querySelectorAll('.header-col').length).toBe(1)
+  })
+})

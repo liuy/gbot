@@ -12,8 +12,9 @@ import {
   isGLTFArtifactName,
   isWalkToggleEnabled,
 } from './artifact'
-import { t } from './i18n'
+import { setLocale, t } from './i18n'
 import { renderIcon } from './icons'
+import { createIconButton } from './buttons'
 import { __record } from './model_viewer_loader'
 import type { Block } from './model'
 
@@ -505,6 +506,37 @@ describe('createArtifactSheet', () => {
     expect(frame.getAttribute('src')).toBe('about:blank')
   })
 
+  it('onSelfClose fires once per close: handle tap, then a second tap re-closes', () => {
+    stubViewportHeight(768)
+    const onSelfClose = vi.fn()
+    const sheet = createArtifactSheet({ onSelfClose })
+    document.body.appendChild(sheet.root)
+    const handle = sheet.root.querySelector('.sheet-handle') as HTMLElement
+    sheet.open('a.html')
+    handle.dispatchEvent(new PointerEvent('pointerdown', { clientY: 100, bubbles: true, cancelable: true }))
+    handle.dispatchEvent(new PointerEvent('pointerup', { clientY: 100, bubbles: true, cancelable: true }))
+    expect(sheet.root.style.height).toBe('0px')
+    expect(onSelfClose).toHaveBeenCalledTimes(1)
+    // maybeDrag reset by the first endDrag: a second tap walks the same slop
+    // close path. Each close fires once; the shell's guard digests repeats.
+    handle.dispatchEvent(new PointerEvent('pointerdown', { clientY: 100, bubbles: true, cancelable: true }))
+    handle.dispatchEvent(new PointerEvent('pointerup', { clientY: 100, bubbles: true, cancelable: true }))
+    expect(onSelfClose).toHaveBeenCalledTimes(2)
+  })
+
+  it('mobile byte pin: no opts constructor keeps the sheet class, height, parent, and hosted classes absent', () => {
+    stubViewportHeight(768)
+    const parent = document.createElement('div')
+    const sheet = createArtifactSheet()
+    parent.appendChild(sheet.root)
+    expect(sheet.root.className).toBe('artifact-sheet')
+    sheet.open('a.html')
+    expect(sheet.root.style.height).toBe('70%')
+    expect(sheet.root.parentElement).toBe(parent)
+    expect(sheet.root.classList.contains('pane-hosted')).toBe(false)
+    expect(sheet.root.classList.contains('pane-hosted-page')).toBe(false)
+  })
+
   it('dragging down grows height continuously and stays open on release', () => {
     stubViewportHeight(768)
     const { sheet, handle, pointer } = makeSheet()
@@ -585,6 +617,133 @@ describe('createArtifactSheet', () => {
     pointer(handle, 'pointermove', 50)
     pointer(handle, 'pointercancel', 50)
     expect(sheet.root.style.height).toBe('0px')
+  })
+})
+
+describe('createArtifactSheet hosted in the desktop pane', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  function makeHosted(onSelfClose?: () => void) {
+    const sheet = createArtifactSheet(onSelfClose ? { onSelfClose } : {})
+    document.body.appendChild(sheet.root)
+    return sheet
+  }
+  const barOf = (sheet: ReturnType<typeof createArtifactSheet>) =>
+    sheet.root.querySelector('[data-artifact-bar]') as HTMLElement
+  // The phone overlay stack's order: the bar borrows its four controls and
+  // must hand them back in exactly this order.
+  const PHONE_STACK = ['walk-toggle', 'walk-loading', 'walk-hint', 'sheet-download']
+  const stackClasses = (sheet: ReturnType<typeof createArtifactSheet>) =>
+    Array.from((sheet.root.querySelector('.sheet-ui') as HTMLElement).children).map(
+      (c) => c.classList[0],
+    )
+
+  it('hosted open marks the root pane-hosted and prepends a 44px bar: file icon · name · meta · actions · ✕', () => {
+    stubViewportHeight(768)
+    const sheet = makeHosted()
+    sheet.open('sub/game.html', { hosted: true })
+    expect(sheet.root.classList.contains('pane-hosted')).toBe(true)
+    const bar = barOf(sheet)
+    expect(sheet.root.firstElementChild).toBe(bar)
+    expect(bar.className).toBe('flex items-center gap-[7px] px-3.5 h-11 text-[11px] text-t2')
+    expect(bar.getAttribute('data-artifact-bar')).toBe('')
+    const [icon, name, meta, actions, close] = Array.from(bar.children) as HTMLElement[]
+    expect(icon.className).toBe('flex shrink-0 items-center text-t3')
+    expect(icon.querySelector('svg')?.outerHTML).toBe(renderIcon('file', { size: 15 }).outerHTML)
+    expect(name.textContent).toBe('sub/game.html')
+    expect(name.className).toBe('min-w-0 truncate text-[13px] font-semibold text-t1')
+    expect(name.getAttribute('data-artifact-name')).toBe('')
+    expect(meta.getAttribute('data-artifact-meta')).toBe('')
+    expect(meta.className).toBe('flex min-w-0 flex-1 items-center gap-2')
+    expect(actions.getAttribute('data-artifact-actions')).toBe('')
+    expect(actions.className).toBe('flex shrink-0 items-center gap-1')
+    expect(close.tagName).toBe('BUTTON')
+    expect(close.className).toBe(
+      createIconButton({ icon: 'x', label: 'x', variant: 'ghost', size: 'sm' }).className,
+    )
+    expect(close.querySelector('svg')?.outerHTML).toBe(renderIcon('x', { size: 16 }).outerHTML)
+    expect(close.getAttribute('aria-label')).toBe(t('artifactClose'))
+    expect(t('artifactClose')).toBe('Close')
+    // No pre-existing close key to reuse: the new one is three-locale.
+    setLocale('zh')
+    expect(t('artifactClose')).toBe('关闭')
+    setLocale('zh-TW')
+    expect(t('artifactClose')).toBe('關閉')
+    setLocale('en')
+    // Sheet state is the phone path's otherwise.
+    expect(sheet.root.style.height).toBe('70%')
+    expect((sheet.root.querySelector('iframe') as HTMLIFrameElement).getAttribute('src')).toBe(
+      '/artifacts/sub/game.html',
+    )
+  })
+
+  it('hosted open moves download + walk into the bar and empties the phone overlay stack', () => {
+    stubViewportHeight(768)
+    const sheet = makeHosted()
+    sheet.open('pic.png', { hosted: true })
+    const bar = barOf(sheet)
+    const actions = bar.querySelector('[data-artifact-actions]') as HTMLElement
+    expect(Array.from(actions.children).map((c) => c.classList[0])).toEqual([
+      'sheet-download',
+      'walk-toggle',
+    ])
+    expect(actions.querySelector('.sheet-download')?.classList.contains('hidden')).toBe(false)
+    const meta = bar.querySelector('[data-artifact-meta]') as HTMLElement
+    expect(Array.from(meta.children).map((c) => c.classList[0])).toEqual(['walk-loading', 'walk-hint'])
+    expect((sheet.root.querySelector('.sheet-ui') as HTMLElement).children.length).toBe(0)
+    // The phone handle stays the last child; the pane-hosted CSS rule hides it.
+    expect(sheet.root.lastElementChild).toBe(sheet.root.querySelector('.sheet-handle'))
+  })
+
+  it('✕ runs close(): onSelfClose fires exactly once and the sheet returns to the phone shape', () => {
+    stubViewportHeight(768)
+    const onSelfClose = vi.fn()
+    const sheet = makeHosted(onSelfClose)
+    sheet.open('game.html', { hosted: true })
+    ;(barOf(sheet).lastElementChild as HTMLButtonElement).click()
+    expect(sheet.isOpen()).toBe(false)
+    expect(sheet.root.style.height).toBe('0px')
+    expect(onSelfClose).toHaveBeenCalledTimes(1)
+    expect(sheet.root.classList.contains('pane-hosted')).toBe(false)
+    expect(sheet.root.querySelector('[data-artifact-bar]')).toBeNull()
+    expect(stackClasses(sheet)).toEqual(PHONE_STACK)
+    expect(Array.from(sheet.root.children).map((c) => c.className)).toEqual([
+      '',
+      'gltf-host',
+      'sheet-ui',
+      'sheet-handle',
+    ])
+  })
+
+  it('a phone open after a hosted one drops the bar; the DOM is byte-identical to a never-hosted sheet', () => {
+    stubViewportHeight(768)
+    const sheet = makeHosted()
+    sheet.open('game.html', { hosted: true })
+    sheet.open('game.html')
+    const fresh = createArtifactSheet()
+    fresh.open('game.html')
+    expect(sheet.root.className).toBe('artifact-sheet')
+    expect(sheet.root.querySelector('[data-artifact-bar]')).toBeNull()
+    expect(sheet.root.innerHTML).toBe(fresh.root.innerHTML)
+  })
+
+  it('hosted glTF: the walk toggle works from the bar, spinner and hint land in the meta slot', async () => {
+    stubViewportHeight(768)
+    const sheet = makeHosted()
+    sheet.open('model.glb', { hosted: true })
+    await vi.waitFor(() => expect(sheet.root.querySelector('model-viewer')).not.toBeNull())
+    const bar = barOf(sheet)
+    const toggle = bar.querySelector('.walk-toggle') as HTMLButtonElement
+    expect(toggle.style.display).toBe('')
+    toggle.click()
+    expect(sheet.root.dataset.walk).toBe('entering')
+    const meta = bar.querySelector('[data-artifact-meta]') as HTMLElement
+    expect(meta.querySelector('.walk-loading')?.textContent).toBe(t('walkIndexing'))
+    expect(meta.querySelector('.walk-hint.visible')).not.toBeNull()
+    // glTF never shows the download button — in the bar too.
+    expect(bar.querySelector('.sheet-download')?.classList.contains('hidden')).toBe(true)
   })
 })
 

@@ -28,6 +28,7 @@ export interface SidebarHandles {
   onPluginClick: (handler: (card: PluginCard) => void) => void
   onOpenSettings: (handler: () => void) => void
   onOpen: (handler: () => void) => void
+  setDesktop: (on: boolean) => void
 }
 
 function formatRelativeTime(unixMs: number): string {
@@ -79,6 +80,7 @@ export function createSidebar(opts: { mainContent: HTMLElement }): SidebarHandle
     className:
       'sidebar-safe-top fixed top-0 left-0 h-full w-72 z-50 glass-solid border-r border-hairline transition-transform duration-300 ease-out',
     style: { transform: 'translateX(-100%)' },
+    attrs: { 'data-sidebar': '' },
   })
 
   const listContainer = createNode('div', {
@@ -216,20 +218,41 @@ export function createSidebar(opts: { mainContent: HTMLElement }): SidebarHandle
 
 
   // Settings gear occupies the sidebar's bottom-left slot (the old theme
-  // toggle's home — theming moved into the Settings page).
+  // toggle's home — theming moved into the Settings page). The 22px icon
+  // sits centered in the 44px footer band .sidebar-list-height reserves:
+  // (44 − 22) / 2 = 11.
   const settingsBtn = createIconButton({
     icon: 'settings',
     label: t('sidebarSettings'),
     variant: 'ghost',
     size: 'auto',
     iconSize: 22,
-    className: 'absolute bottom-5 left-5',
+    className: 'absolute bottom-[11px] left-5',
   })
   settingsBtn.setAttribute('data-settings-btn', '')
   root.appendChild(settingsBtn)
   settingsBtn.addEventListener('click', () => {
     handlers.openSettings()
   })
+
+  // Desktop rail (nav folded): the whole nav shrinks to one icon — the gear.
+  // Re-expanding is the header hamburger's job (it is the nav's single toggle
+  // on desktop); a second hamburger here put two on screen at once.
+  const rail = createElement('div', 'sidebar-mini flex-col items-center gap-1.5 pt-3')
+  rail.setAttribute('data-sidebar-mini', '')
+  const railSettings = createIconButton({
+    icon: 'settings',
+    label: t('sidebarSettings'),
+    variant: 'ghost',
+    size: 'auto',
+    iconSize: 18,
+    className: 'p-2',
+  })
+  railSettings.addEventListener('click', () => {
+    handlers.openSettings()
+  })
+  rail.append(railSettings)
+  root.appendChild(rail)
 
   const overlay = createNode('div', {
     className: 'fixed inset-0 z-40 bg-black/30 transition-opacity duration-300',
@@ -248,20 +271,25 @@ export function createSidebar(opts: { mainContent: HTMLElement }): SidebarHandle
     open: () => {},
   }
 
+  let desktop = false
+
   const isOpen = () => root.style.transform === 'translateX(0px)'
 
   const openFn = () => {
+    if (desktop) return
     root.style.transform = 'translateX(0px)'
     mainContent.style.transform = 'translateX(288px)'
     overlay.style.display = ''
     handlers.open()
   }
   const closeFn = () => {
+    if (desktop) return
     root.style.transform = 'translateX(-100%)'
     mainContent.style.transform = 'translateX(0px)'
     overlay.style.display = 'none'
   }
   const closeImmediate = () => {
+    if (desktop) return
     root.style.transition = 'none'
     mainContent.style.transition = 'none'
     closeFn()
@@ -271,8 +299,22 @@ export function createSidebar(opts: { mainContent: HTMLElement }): SidebarHandle
     })
   }
   const toggleFn = () => {
+    if (desktop) return
     if (isOpen()) closeFn()
     else openFn()
+  }
+
+  const setDesktop = (on: boolean) => {
+    desktop = on
+    if (on) {
+      // CSS class can't beat inline styles: clear the overlay transforms the
+      // mobile open/close path leaves behind.
+      root.style.transform = ''
+      mainContent.style.transform = ''
+      overlay.style.display = 'none'
+    } else {
+      closeImmediate() // desktop=false already set → real close, restores the mobile closed state
+    }
   }
 
   overlay.addEventListener('click', closeFn)
@@ -549,5 +591,6 @@ export function createSidebar(opts: { mainContent: HTMLElement }): SidebarHandle
     onOpen: (handler) => {
       handlers.open = handler
     },
+    setDesktop,
   }
 }

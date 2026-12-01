@@ -22,6 +22,7 @@ import (
 	"github.com/dop251/goja_nodejs/buffer"
 
 	"github.com/liuy/gbot/pkg/mcp"
+	"github.com/liuy/gbot/pkg/utils/proc"
 )
 
 const (
@@ -330,6 +331,11 @@ func (r *ProtocolRunner) spawnPipes(opts spawnOpts) (*hostProc, error) {
 	cmd.Env = opts.env
 	// pid == pgid is what lets killGroup(-pid) reach the whole tree.
 	mcp.SetProcessGroup(cmd)
+	// Pipes-only child under the windowsgui parent: without CREATE_NO_WINDOW
+	// it allocates a console that stays up for its lifetime. The pty path
+	// (ConPTY) must not carry the flag, so it is set here and not in a
+	// shared hook.
+	proc.HideWindow(cmd)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = stdinR, outW, outW
 	if err := cmd.Start(); err != nil {
 		// exec.Cmd closes only the pipes it created itself, not *os.Files

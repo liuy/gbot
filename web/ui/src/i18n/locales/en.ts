@@ -266,6 +266,7 @@ export const dict = {
   shareDlOk: 'Download',
   shareDlCancel: 'Cancel',
   artifactDownload: 'Download',
+  artifactClose: 'Close',
 } as const
 
 export const endonym = 'English'

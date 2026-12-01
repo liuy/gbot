@@ -148,7 +148,4 @@ func TestNewStdioTransportWiresStderrLogger(t *testing.T) {
 	if _, ok := st.cmd.Stderr.(*stderrLineLogger); !ok {
 		t.Fatalf("Command.Stderr = %T, want *stderrLineLogger", st.cmd.Stderr)
 	}
-	if st.cmd.SysProcAttr == nil || !st.cmd.SysProcAttr.Setpgid {
-		t.Fatal("Command must start its own process group (Setpgid) so teardown can reap the whole tree")
-	}
 }

@@ -1,6 +1,6 @@
 // @ts-expect-error fuzzysearch has no types
 import fuzzysearch from 'fuzzysearch'
-import { createPopupPanel, createPopupHost, createOutsideClick, formatTokenCount, isImeKeyEvent } from './utils'
+import { createPopupPanel, createPopupHost, createOutsideClick, formatTokenCount, isImeKeyEvent, placePopupInBoundary, clearPopupPlacement } from './utils'
 import type { ContextBreakdownData, ContextCategoryData, PromptSectionData } from './types'
 import { createElement, createNode, cx } from './dom'
 import { createIconButton, createTextButton, createComboButton } from './buttons'
@@ -881,12 +881,14 @@ function createContextPopover(onRequest: () => void, onCompact?: () => void): {
   const outsideClick = createOutsideClick(trigger, panel, () => {
     open = false
     panel.classList.add('hidden')
+    clearPopupPlacement(panel)
   })
 
   const showPanel = () => {
     open = true
     if (!panel.parentElement) document.body.appendChild(panel)
     panel.classList.remove('hidden')
+    placePopupInBoundary(panel)
     panel.innerHTML = ''
     if (breakdown) {
       renderBreakdownContent(panel, breakdown, onCompact, streaming)
@@ -902,6 +904,7 @@ function createContextPopover(onRequest: () => void, onCompact?: () => void): {
     open = true
     if (!panel.parentElement) document.body.appendChild(panel)
     panel.classList.remove('hidden')
+    placePopupInBoundary(panel)
     panel.innerHTML = ''
     panel.appendChild(createNode('div', {
       className: 'px-4 py-6 text-center text-[13px] text-t3',
@@ -912,6 +915,7 @@ function createContextPopover(onRequest: () => void, onCompact?: () => void): {
   const closePanel = () => {
     open = false
     panel.classList.add('hidden')
+    clearPopupPlacement(panel)
     outsideClick.remove()
   }
 
@@ -969,7 +973,10 @@ export function createHeader(opts: {
   const root = createElement('header', 'sticky top-0 z-30 card-bg')
   root.style.paddingTop = 'env(safe-area-inset-top)'
 
-  const inner = createElement('div', 'flex items-center gap-2 px-4 h-11 max-w-2xl mx-auto')
+  // header-col is the stable hook the desktop shell CSS widens with the chat
+  // column (index.css); without the shell the max-w-2xl utility stays
+  // the phone cap.
+  const inner = createElement('div', 'header-col flex items-center gap-2 px-4 h-11 max-w-2xl mx-auto')
 
   const hamburgerHandler = { fn: () => {} }
   // size=sm (w-7 h-7) widens the click target from the menu SVG's intrinsic

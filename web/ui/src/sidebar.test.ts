@@ -1,4 +1,6 @@
 import { describe, it, expect, vi } from 'vitest'
+import fs from 'fs'
+import path from 'path'
 import { createSidebar, artifactIconFor } from './sidebar'
 import { renderIcon, type IconName } from './icons'
 import type { ArtifactListItem, SessionListItem } from './types'
@@ -469,11 +471,18 @@ describe('createSidebar', () => {
       document.body.appendChild(sidebar.root)
       const btn = sidebar.root.querySelector('[data-settings-btn]') as HTMLElement
       expect(btn).toBeTruthy()
-      // Bottom-row placement: same bottom offset as the theme toggle
-      // (absolute bottom-5 left-5); the gear sits 12px further right.
-      expect(btn.className).toContain('bottom-5')
+      // Bottom-row placement: centered in the 44px footer the list cap
+      // reserves ((44 - 22px icon) / 2 = 11), bottom-left slot.
+      expect(btn.className).toContain('absolute bottom-[11px] left-5')
       // createIconButton surfaces its label as the button's aria-label.
       expect(sidebar.root.querySelector('button[aria-label="Settings"]')).toBe(btn)
+    })
+    it('footer reserve is one 44px bar: the list cap subtracts 44px, so the last row stops above the gear', () => {
+      const css = fs.readFileSync(path.resolve(__dirname, 'index.css'), 'utf-8')
+      expect(css).toContain(
+        '.sidebar-list-height { max-height: calc(100dvh - 44px - env(safe-area-inset-top, 0px)); }',
+      )
+      expect(css).not.toContain('100dvh - 80px')
     })
     it('clicking the settings button fires the onOpenSettings handler', () => {
       const { sidebar } = setup()
@@ -605,6 +614,67 @@ describe('artifactIconFor anchors', () => {
     ['a.htmlx.txt', 'file'],
   ])('%s maps to %s', (name, want) => {
     expect(artifactIconFor(name)).toBe(want)
+  })
+})
+
+describe('desktop form', () => {
+  it('root carries the data-sidebar anchor for shell CSS scoping', () => {
+    const { sidebar } = setup()
+    expect(sidebar.root.getAttribute('data-sidebar')).toBe('')
+  })
+
+  it('setDesktop(true) no-ops open/toggle/closeImmediate: transforms and overlay untouched', () => {
+    const { mainContent, sidebar } = setup()
+    sidebar.setDesktop(true)
+    sidebar.open()
+    expect(sidebar.root.style.transform).toBe('')
+    expect(mainContent.style.transform).toBe('')
+    expect(sidebar.overlay.style.display).toBe('none')
+    sidebar.toggle()
+    // closeImmediate's guard must hold on its own: the transition flags it
+    // would set (before delegating to the equally-guarded closeFn) leak.
+    sidebar.closeImmediate()
+    expect(sidebar.root.style.transform).toBe('')
+    expect(mainContent.style.transform).toBe('')
+    expect(sidebar.root.style.transition).toBe('')
+    expect(mainContent.style.transition).toBe('')
+    // The plain close() path is guarded too, independent of closeImmediate.
+    sidebar.close()
+    expect(sidebar.root.style.transform).toBe('')
+    expect(mainContent.style.transform).toBe('')
+  })
+
+  it('setDesktop(true) from a mobile-open state clears transforms and hides the overlay', () => {
+    const { mainContent, sidebar } = setup()
+    sidebar.open()
+    sidebar.setDesktop(true)
+    expect(sidebar.root.style.transform).toBe('')
+    expect(mainContent.style.transform).toBe('')
+    expect(sidebar.overlay.style.display).toBe('none')
+  })
+
+  it('setDesktop(false) restores the mobile closed state', () => {
+    const { sidebar } = setup()
+    sidebar.setDesktop(true)
+    sidebar.setDesktop(false)
+    expect(sidebar.root.style.transform).toBe('translateX(-100%)')
+  })
+
+  it('rail holds only the settings button — the header hamburger is the single nav toggle', () => {
+    const { sidebar } = setup()
+    const rail = sidebar.root.querySelector('[data-sidebar-mini]') as HTMLElement
+    expect(rail).not.toBeNull()
+    // Class string pin: the CSS folds the rail by .sidebar-mini and styles
+    // the button's padding by the p-2 utility.
+    expect(rail.className).toBe('sidebar-mini flex-col items-center gap-1.5 pt-3')
+    expect(rail.children.length).toBe(1)
+    expect(rail.querySelector('[data-rail-expand]')).toBeNull()
+    const gear = rail.querySelector('button[aria-label="Settings"]') as HTMLElement
+    expect(gear.className).toContain('p-2')
+    const settingsHandler = vi.fn()
+    sidebar.onOpenSettings(settingsHandler)
+    gear.click()
+    expect(settingsHandler).toHaveBeenCalledTimes(1)
   })
 })
 

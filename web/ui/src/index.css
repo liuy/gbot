@@ -70,10 +70,12 @@ body {
 }
 
 /* Sidebar under mobile edge-to-edge: keep content below the status-bar
-   safe area and cap the list so its last rows do not scroll under it.
+   safe area and cap the list so its last rows do not scroll under the
+   bottom slot. 44px = the gear's footer band, one bar standard with the
+   chat header (the old 80px left a dead strip under the list).
    env() resolves to 0 on platforms without an inset (desktop). */
 .sidebar-safe-top { padding-top: env(safe-area-inset-top, 0px); }
-.sidebar-list-height { max-height: calc(100dvh - 80px - env(safe-area-inset-top, 0px)); }
+.sidebar-list-height { max-height: calc(100dvh - 44px - env(safe-area-inset-top, 0px)); }
 
 .card-bg {
   background: var(--color-card);
@@ -839,3 +841,103 @@ model-viewer { --progress-bar-color: var(--color-blue); }
 .voice-page[data-st="listen"] .voice-mic .ring { opacity: 1; }
 /* speak: holds are suppressed (no barge-in) — dim the orb to say so. */
 .voice-page[data-st="speak"] .voice-mic { opacity: .45; }
+
+/* ── Desktop three-column shell ──────────────────────────────────
+   Gated by the JS-applied .desktop-shell class (matchMedia gate lives in
+   desktop_shell.ts) — no media query here, so phone stylesheet evaluation
+   is byte-identical when the class is absent. */
+.desktop-shell { flex-direction: row; }
+.desktop-shell > [data-sidebar] { order: -1; position: static; transform: none; z-index: auto; flex: none; }
+/* The z-50 task button lives inside the main column while popups are
+   body-level z-40, so the column must be a stacking context on every
+   platform. On phones the sidebar-slide transform used to provide one only
+   after the first toggle — a fresh load let the button poke through the
+   task panel and the artifact sheet; isolate holds it from first paint. */
+[data-main] { isolation: isolate; }
+.desktop-shell > [data-main] { flex: 1 1 0%; min-width: 0; }
+/* The timeline and the header row keep the phone's max-w-2xl utility as their
+   base; the shell lifts the cap entirely — user ruling: no max width, the
+   columns fill whatever the desktop leaves beside nav + pane (long lines on
+   a wide screen are accepted over centering 672px or 1100px in whitespace).
+   One rule for all three, or the header controls and composer drift off the
+   timeline edges. The composer fills the column on the phone (no cap to
+   lift), so it only ever sees the shell's. Unlayered, so it beats the
+   utility without !important. */
+.desktop-shell .chat-col { max-width: none; }
+.desktop-shell .header-col { max-width: none; }
+.desktop-shell .composer-col { max-width: none; }
+/* .nav-collapsed is the fold, driven by the shell: the header hamburger
+   toggles it; a pane open or resize with no room for the nav folds it too,
+   until the user expands it by hand. */
+.sidebar-mini { display: none; }
+.desktop-shell.nav-collapsed [data-sidebar] .sidebar-mini { display: flex; }
+.desktop-shell.nav-collapsed > [data-sidebar] { width: 52px; overflow: hidden; }
+.desktop-shell.nav-collapsed > [data-sidebar] > .sidebar-list-height,
+.desktop-shell.nav-collapsed > [data-sidebar] > [data-settings-btn] { display: none; }
+[data-sidebar] .docked { color: var(--color-t1); box-shadow: inset 2px 0 0 var(--color-blue); }
+
+.pane { display: none; width: var(--pane-w, 480px); flex: none; position: relative;
+        background: var(--color-glass-solid); border-left: 1px solid var(--color-hairline); }
+.desktop-shell .pane.open { display: flex; flex-direction: column;
+        animation: pane-slide .22s cubic-bezier(.2,.7,.2,1); }
+@keyframes pane-slide { from { margin-right: calc(var(--pane-w, 480px) * -1); opacity: 0; }
+                        to { margin-right: 0; opacity: 1; } }
+.pane-body { flex: 1; min-height: 0; overflow: hidden; position: relative; display: flex; flex-direction: column; }
+.pane-grip { position: absolute; left: -4px; top: 0; bottom: 0; width: 8px; cursor: col-resize; z-index: 3; }
+.pane-grip::after { content: ""; position: absolute; left: 3px; top: 0; bottom: 0; width: 2px;
+                    background: transparent; transition: background .12s; }
+.pane-grip:hover::after, .pane-grip.on::after { background: var(--color-blue); }
+
+/* Hosted sheets: the veil takes the same absolute-fill paradigm as the
+   .artifact-sheet / .pane-hosted-page roots below — one geometry for every
+   reparented root. The base .vnc-veil is already inset:0, so the override
+   only flips position; absolute+inset gives the veil a definite height
+   without leaning on pane-body's flex-basis resolution, which is what lets
+   .vnc-sheet's height:100% resolve (a static veil would be a content-sized
+   flex item — 100% of an indefinite height collapses). :where keeps the
+   sheet rule at base-class specificity, so it beats .vnc-sheet only by
+   source order and still LOSES to .vnc-max / :fullscreen maximize rules —
+   do not reorder before the .vnc-* block. */
+.pane-body > .vnc-veil { position: absolute; inset: 0; z-index: auto; background: none; padding: 0; }
+.pane-body :where(.vnc-sheet) { width: 100%; height: 100%; border: 0; border-radius: 0; animation: none; }
+.pane-hosted { width: 100%; height: 100%; border: 0; border-radius: 0; animation: none; }
+
+/* Hosted artifact sheet: same sheet, second mount geometry. The height pin
+   needs !important — the mobile path drives height through inline style
+   (setHeight), and inline beats any selector; this is the plan's only new
+   !important. Position swap re-anchors the top/left/right inset to
+   pane-body; the sheet's own .pane-hosted rules (end of file) hide the
+   handle, so the drag math has no surface to run on. */
+.pane-body > .artifact-sheet { position: absolute; height: 100% !important;
+                               z-index: auto; transition: none; }
+/* Hosted settings page: the root is a tailwind `fixed inset-0 z-[60]` utility
+   stack; unlayered rules beat @layer utilities, so one declaration flips the
+   containing block. inset-0 survives and now fills the pane body; the root's
+   own overflow-y-auto stays the scroll container (sticky header keeps working). */
+.pane-body > .pane-hosted-page { position: absolute; z-index: auto; }
+
+/* Hosted artifact bar (artifact.ts sets .pane-hosted at a hosted open): the
+   pane pins the geometry, so the drag handle has nothing to size and the
+   44px bar — plugin/VNC bar geometry — takes its place. The download and
+   walk controls move into it and drop their floating-glass looks: a white
+   icon on a 10%-white circle is invisible over the light theme's near-white
+   pane, so they take the bar's text color and the ✕'s ghost idiom instead.
+   The spinner and hint keep their chip looks (transient status, legible on
+   both themes) but the hint must stop being the fixed viewport pill or it
+   would render over the chat column instead of in the bar. */
+.artifact-sheet.pane-hosted .sheet-handle { display: none; }
+.artifact-bar .sheet-download,
+.artifact-bar .walk-toggle {
+  width: 28px; height: 28px; padding: 0;
+  border-color: transparent; background: none; color: var(--color-t2);
+  border-radius: 6px;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  transition: color .15s ease;
+}
+/* Labeled walk state needs room for its text; the icon-only exit state
+   stays square like the download and ✕. */
+.artifact-bar .walk-toggle:not(.icon-only) { width: auto; padding: 0 8px; }
+.artifact-bar .sheet-download:hover,
+.artifact-bar .walk-toggle:hover { background: none; color: var(--color-t1); }
+.artifact-bar .walk-hint { position: static; transform: none; animation: none; }

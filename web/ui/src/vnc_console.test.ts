@@ -203,6 +203,14 @@ describe('createVNCSheet', () => {
     expect(ids).toEqual(['title', 'dot', 'control', 'view', 'keyboard', 'fullscreen', 'latency', 'close'])
   })
 
+  it('toolbar is a fixed 44px row (h-11), content centered by the row, no vertical padding', () => {
+    const sheet = mount()
+    const row = sheet.root.querySelector('[data-vnc-bar]') as HTMLElement
+    // Same height as the chat header (h-11) on phone and pane alike; the
+    // padding-driven height would drift with the chip line-height.
+    expect(row.className).toBe('flex items-center gap-[7px] px-3.5 h-11 text-[11px] text-t2')
+  })
+
   it('reopening the console resets the view mode to fit', async () => {
     const sheet = await openWin11()
     const chip = sheet.root.querySelector('[data-vnc-chip="view"]') as HTMLElement
@@ -373,6 +381,19 @@ describe('createVNCSheet', () => {
     sheet.root.click()
     expect(instances()[1].disconnectCalls).toBe(1)
     expect(sheet.root.style.display).toBe('none')
+  })
+
+  it('onSelfClose fires once per ✕ close and once per close() call', async () => {
+    const onSelfClose = vi.fn()
+    const sheet = createVNCSheet({ onSelfClose })
+    document.body.appendChild(sheet.root)
+    sheet.open(WIN11)
+    await vi.waitFor(() => expect(instances()).toHaveLength(1))
+    ;(sheet.root.querySelector('[data-vnc-close]') as HTMLElement).click()
+    expect(sheet.root.style.display).toBe('none')
+    expect(onSelfClose).toHaveBeenCalledTimes(1)
+    sheet.close()
+    expect(onSelfClose).toHaveBeenCalledTimes(2)
   })
 
   it('disconnect clean shows Disconnected; unclean shows Connection failed', async () => {

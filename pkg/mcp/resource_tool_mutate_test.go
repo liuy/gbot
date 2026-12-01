@@ -1,4 +1,9 @@
+//go:build !windows
+
 package mcp
+
+// Unix-only: TestMutatePersistBinaryContent_OwnerOnlyMode pins the umask
+// (syscall.Umask), which has no Windows counterpart.
 
 import (
 	"bytes"

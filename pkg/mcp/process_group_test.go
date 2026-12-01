@@ -105,3 +105,23 @@ func TestTeardownKillsWholeTreeSynchronously(t *testing.T) {
 // Stubborn-tree escalation and concurrent/repeat teardown are covered by
 // TestStdioTeardown_KillsStubbornTree and TestStdioTeardown_IdempotentAndConcurrent
 // in stdio_lifecycle_test.go — not duplicated here.
+
+// The transport spawn is where the group is requested (newStdioTransport →
+// SetProcessGroup); every reaping test above rides on it. SysProcAttr.Setpgid
+// is the Unix field, hence this file's tag.
+func TestNewStdioTransportSetsProcessGroup(t *testing.T) {
+	tr, err := newStdioTransport("srv", &StdioConfig{Command: "true", Args: nil}, ScopeUser, true)
+	if err != nil {
+		t.Fatalf("newStdioTransport: %v", err)
+	}
+	st, ok := tr.(*stdioProcTransport)
+	if !ok {
+		t.Fatalf("transport type = %T, want *stdioProcTransport", tr)
+	}
+	if st.cmd.SysProcAttr == nil || !st.cmd.SysProcAttr.Setpgid {
+		t.Fatal("Command must start its own process group (Setpgid) so teardown can reap the whole tree")
+	}
+	if !st.detached {
+		t.Fatal("transport detached = false, want true: the group flag seeds it (processGroupApplied)")
+	}
+}

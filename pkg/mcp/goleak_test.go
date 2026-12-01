@@ -1,3 +1,5 @@
+//go:build !windows
+
 package mcp
 
 import (
@@ -7,6 +9,8 @@ import (
 	"go.uber.org/goleak"
 )
 
+// TestMain rides on the death-recovery harness (helperMain, Unix-only), so it
+// is Unix-only with it; the Windows test binary is a compile gate only.
 func TestMain(m *testing.M) {
 	// Re-exec'd helper mode: serve as a minimal MCP stdio server and exit
 	// before any test selection or goleak verification.

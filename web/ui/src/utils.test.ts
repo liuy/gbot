@@ -26,6 +26,9 @@ import {
   nounFor,
   pluralize,
   positionAnchoredPopup,
+  createPopupPanel,
+  createAnchoredPopup,
+  setPopupBoundary,
   stripAnsi,
   createOutsideClick,
   isImeKeyEvent,
@@ -1184,6 +1187,230 @@ describe('createPopupHost lazy append guard', () => {
     host.close()
     host.close()
     expect(onClose).toHaveBeenCalledTimes(1)
+  })
+})
+
+// The desktop shell registers the chat column as the popup boundary so a
+// viewport-centered popup (which would land on the pane) centers on the
+// column instead. Phone layout has no boundary and must stay class-only.
+describe('popup boundary (desktop shell)', () => {
+  const rect = (r: Partial<DOMRect>): DOMRect =>
+    ({ left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0, x: 0, y: 0, toJSON: () => ({}), ...r }) as DOMRect
+
+  function setup(boundary: Partial<DOMRect> | null) {
+    document.body.innerHTML = ''
+    if (boundary) {
+      const main = document.createElement('div')
+      main.getBoundingClientRect = () => rect(boundary)
+      setPopupBoundary(main)
+    } else {
+      setPopupBoundary(null)
+    }
+    const trigger = document.createElement('button')
+    document.body.appendChild(trigger)
+    return { trigger }
+  }
+
+  afterEach(() => {
+    setPopupBoundary(null)
+    vi.restoreAllMocks()
+  })
+
+  // jsdom loads no Tailwind stylesheet, so a class-capped panel reports
+  // max-width "none"; this feeds the real-browser computed value in.
+  function stubMaxWidth(value: string) {
+    const real = window.getComputedStyle.bind(window)
+    vi.spyOn(window, 'getComputedStyle').mockImplementation(
+      ((el: Element) => {
+        const cs = real(el)
+        Object.defineProperty(cs, 'maxWidth', { value, configurable: true })
+        return cs
+      }) as typeof window.getComputedStyle,
+    )
+  }
+
+  it('centered panel: left = boundary center, maxWidth = the panel cap, no inline top', () => {
+    stubMaxWidth('384px')
+    const { trigger } = setup({ left: 288, top: 0, width: 480, right: 768 })
+    const panel = createPopupPanel()
+    createPopupHost({ trigger, panel }).open()
+    expect(panel.style.left).toBe('528px')
+    // The class top (env(safe-area-inset-top) + 3rem) is viewport-relative
+    // already; an inline top would drop the safe-area term.
+    expect(panel.style.top).toBe('')
+    expect(panel.style.maxWidth).toBe('384px')
+    // The class transform still owns the centering shift.
+    expect(panel.className).toContain('-translate-x-1/2')
+    expect(panel.style.transform).toBe('')
+  })
+
+  it('a panel with a wider cap (context popover max-w-md) keeps it over the base 384', () => {
+    stubMaxWidth('448px')
+    const { trigger } = setup({ left: 288, top: 0, width: 480, right: 768 })
+    const panel = createPopupPanel({ className: 'max-w-md' })
+    createPopupHost({ trigger, panel }).open()
+    expect(panel.style.maxWidth).toBe('448px')
+  })
+
+  it('narrow column: the column bound wins over the cap, width - 16', () => {
+    stubMaxWidth('448px')
+    const { trigger } = setup({ left: 288, top: 0, width: 300, right: 588 })
+    const panel = createPopupPanel({ className: 'max-w-md' })
+    createPopupHost({ trigger, panel }).open()
+    expect(panel.style.left).toBe('438px')
+    expect(panel.style.maxWidth).toBe('284px')
+  })
+
+  it('no computed cap (max-width none): the column bound alone', () => {
+    const { trigger } = setup({ left: 288, top: 0, width: 480, right: 768 })
+    const panel = document.createElement('div')
+    panel.className = 'left-1/2'
+    createPopupHost({ trigger, panel }).open()
+    expect(panel.style.maxWidth).toBe('464px')
+  })
+
+  it('a boundary offset from the viewport top leaves top to the class rule', () => {
+    const { trigger } = setup({ left: 288, top: 40, width: 480, right: 768 })
+    const panel = createPopupPanel()
+    createPopupHost({ trigger, panel }).open()
+    expect(panel.style.left).toBe('528px')
+    expect(panel.style.top).toBe('')
+  })
+
+  it('close clears the inline placement so a later phone open falls back to the classes', () => {
+    const { trigger } = setup({ left: 288, top: 0, width: 480, right: 768 })
+    const panel = createPopupPanel()
+    const host = createPopupHost({ trigger, panel })
+    host.open()
+    expect(panel.style.left).toBe('528px')
+    host.close()
+    expect(panel.style.left).toBe('')
+    expect(panel.style.maxWidth).toBe('')
+  })
+
+  it('no boundary: open leaves the class-only rule untouched', () => {
+    const { trigger } = setup(null)
+    const panel = createPopupPanel()
+    createPopupHost({ trigger, panel }).open()
+    expect(panel.classList.contains('hidden')).toBe(false)
+    expect(panel.style.left).toBe('')
+    expect(panel.style.maxWidth).toBe('')
+  })
+
+  it('bottom variant: centered horizontally like the top variant', () => {
+    stubMaxWidth('384px')
+    const { trigger } = setup({ left: 288, top: 0, width: 480, right: 768 })
+    const panel = createPopupPanel({ bottom: true })
+    createPopupHost({ trigger, panel }).open()
+    expect(panel.className).toContain('bottom-20')
+    expect(panel.style.left).toBe('528px')
+    expect(panel.style.maxWidth).toBe('384px')
+  })
+
+  describe('right-anchored panel (task popover: right-5 left-auto)', () => {
+    const openTaskPopover = (boundary: Partial<DOMRect> | null) => {
+      vi.stubGlobal('innerWidth', 1200)
+      const { trigger } = setup(boundary)
+      const panel = createPopupPanel({ bottom: true, className: 'right-5 left-auto translate-x-0' })
+      const host = createPopupHost({ trigger, panel })
+      host.open()
+      return { panel, host }
+    }
+
+    it('right = viewport width - column right + the right-5 gap; left/maxWidth/bottom stay with the classes', () => {
+      const { panel } = openTaskPopover({ left: 288, top: 0, width: 480, right: 768 })
+      expect(panel.style.right).toBe('452px')
+      expect(panel.style.left).toBe('')
+      expect(panel.style.maxWidth).toBe('')
+      // The column bottom is the viewport bottom, so bottom-20 needs no
+      // inline twin.
+      expect(panel.style.bottom).toBe('')
+      expect(panel.className).toContain('bottom-20')
+    })
+
+    it('close clears the inline right: the popover element is reused across opens', () => {
+      const { panel, host } = openTaskPopover({ left: 288, top: 0, width: 480, right: 768 })
+      expect(panel.style.right).toBe('452px')
+      host.close()
+      expect(panel.style.right).toBe('')
+    })
+
+    it('no boundary: open leaves the class-only right-5 rule untouched', () => {
+      const { panel } = openTaskPopover(null)
+      expect(panel.classList.contains('hidden')).toBe(false)
+      expect(panel.style.right).toBe('')
+    })
+
+    it('a panel that is not right-anchored (one marker or none) gets no placement and keeps a caller-owned inline right through close', () => {
+      vi.stubGlobal('innerWidth', 1200)
+      const { trigger } = setup({ left: 288, top: 0, width: 480, right: 768 })
+      for (const classes of ['right-5', 'left-auto', 'fixed']) {
+        const panel = document.createElement('div')
+        panel.className = classes
+        panel.style.right = '7px'
+        const host = createPopupHost({ trigger, panel })
+        host.open()
+        expect(panel.style.right).toBe('7px')
+        host.close()
+        expect(panel.style.right).toBe('7px')
+      }
+    })
+  })
+
+    it('close only strips the boundary placement: an anchored popup keeps its own inline left', () => {
+      const { trigger } = setup({ left: 288, top: 0, width: 480, right: 768 })
+      const card = document.createElement('button')
+      card.getBoundingClientRect = () => rect({ left: 400, top: 700 })
+      const panel = createAnchoredPopup()
+      const host = createPopupHost({ trigger, panel, onOpen: () => positionAnchoredPopup(panel, card) })
+      host.open()
+      expect(panel.style.left).toBe('400px')
+      host.close()
+      expect(panel.style.left).toBe('400px')
+    })
+
+  describe('positionAnchoredPopup', () => {
+    function anchored(triggerRect: Partial<DOMRect>, popupWidth: number) {
+      const trigger = document.createElement('button')
+      trigger.getBoundingClientRect = () => rect(triggerRect)
+      const popup = document.createElement('div')
+      Object.defineProperty(popup, 'offsetWidth', { value: popupWidth })
+      return { trigger, popup }
+    }
+
+    it('trigger edge crossing the boundary right inset shifts the popup left', () => {
+      vi.stubGlobal('innerHeight', 800)
+      try {
+        setup({ left: 288, top: 0, width: 480, right: 768 })
+        const { trigger, popup } = anchored({ left: 700, top: 100 }, 200)
+        positionAnchoredPopup(popup, trigger)
+        expect(popup.style.left).toBe('560px')
+        expect(popup.style.bottom).toBe('706px')
+      } finally {
+        vi.unstubAllGlobals()
+      }
+    })
+
+    it('trigger edge inside the boundary keeps the trigger left', () => {
+      setup({ left: 288, top: 0, width: 480, right: 768 })
+      const { trigger, popup } = anchored({ left: 300, top: 100 }, 200)
+      positionAnchoredPopup(popup, trigger)
+      expect(popup.style.left).toBe('300px')
+    })
+
+    it('the shift never lands left of boundary.left + 8', () => {
+      setup({ left: 288, top: 0, width: 480, right: 768 })
+      const { trigger, popup } = anchored({ left: 100, top: 100 }, 600)
+      positionAnchoredPopup(popup, trigger)
+      expect(popup.style.left).toBe('296px')
+    })
+
+    it('no boundary: trigger left, no clamping', () => {
+      setup(null)
+      const { trigger, popup } = anchored({ left: 700, top: 100 }, 200)
+      positionAnchoredPopup(popup, trigger)
+      expect(popup.style.left).toBe('700px')
+    })
   })
 })
 

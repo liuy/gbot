@@ -241,6 +241,7 @@ export const dict: Dict = {
   shareDlOk: '下載',
   shareDlCancel: '取消',
   artifactDownload: '下載',
+  artifactClose: '關閉',
 }
 
 export const endonym = '繁體中文'

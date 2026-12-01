@@ -24,6 +24,7 @@ import (
 	"github.com/liuy/gbot/pkg/permission"
 	"github.com/liuy/gbot/pkg/tool"
 	"github.com/liuy/gbot/pkg/types"
+	"github.com/liuy/gbot/pkg/utils/proc"
 )
 
 func init() {
@@ -551,6 +552,10 @@ func executeNonPTYSync(ctx context.Context, in Input, cwd string, timeout time.D
 	cmd.Dir = cwd
 	cmd.Env = os.Environ()
 	setSysProcAttrForGroup(cmd)
+	// Pipes-only child under the windowsgui parent: without CREATE_NO_WINDOW
+	// it allocates a console that stays up for the command's lifetime (the
+	// same call at the two other non-PTY spawns below). No-op elsewhere.
+	proc.HideWindow(cmd)
 	// The wrapped chain forks children (eval'd command, pwd tail) that inherit
 	// the stdout pipe, so killing only the shell would leave cmd.Run blocked
 	// in pipe-drain until they exit. Group-kill matches TS treeKill
@@ -615,6 +620,7 @@ func executeNonPTYAutoBg(ctx context.Context, in Input, cwd string, timeout time
 	cmd.Dir = cwd
 	cmd.Env = os.Environ()
 	setSysProcAttrForGroup(cmd)
+	proc.HideWindow(cmd)
 	// Group-kill on cancel — same reasoning as executeNonPTYSync: the wrapped
 	// chain's children inherit the output pipe and would stall cmd.Wait.
 	cmd.Cancel = func() error {
@@ -988,6 +994,7 @@ func spawnBackground(in Input, cwd string, timeout time.Duration, registry *Bash
 			cmd.Dir = cwd
 			cmd.Env = os.Environ()
 			setSysProcAttrForGroup(cmd)
+			proc.HideWindow(cmd)
 			cmd.Stdout = s
 			var stderr bytes.Buffer
 			cmd.Stderr = &stderr

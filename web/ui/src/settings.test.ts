@@ -1329,11 +1329,28 @@ describe('createSettingsPage', () => {
     expect(frame.className).not.toContain('sidebar-safe-top')
     const hdr = frame.firstElementChild as HTMLElement
     expect(hdr.className).toContain('top-0')
-    expect(hdr.className).toContain('pt-[calc(env(safe-area-inset-top,0px)+14px)]')
+    expect(hdr.className).toContain('pt-[env(safe-area-inset-top,0px)]')
     // Glass style parity with the chat top bar (header.ts): same card tint,
     // same 4px backdrop blur — not the page-local bg-bg/60 + 8px variant.
     expect(hdr.className).toContain('card-bg')
     expect(hdr.className).not.toContain('backdrop-blur')
+  })
+
+  it('header is one 44px content row under the status-bar strip (the chat header standard)', async () => {
+    const page = await openPage(makeFetchHandler({ payload: PAYLOAD }))
+    const hdr = page.root.firstElementChild!.firstElementChild as HTMLElement
+    expect(hdr.className).toBe(
+      'sticky top-0 z-10 flex items-center gap-2.5 px-4 pt-[env(safe-area-inset-top,0px)] h-[calc(44px+env(safe-area-inset-top,0px))] card-bg border-b border-hairline',
+    )
+    // border-box: the inset rides inside the height, so the content row is
+    // 44px on a notched phone and on the desktop pane (inset 0) alike.
+    expect(hdr.className).not.toContain('pb-')
+    expect(hdr.className).not.toContain('+14px)')
+    // The back/title/JSON row stays flat: no wrapper row between them.
+    const roles = Array.from(hdr.children).map((c) =>
+      c.hasAttribute('data-back') ? 'back' : c.hasAttribute('data-title') ? 'title' : c.hasAttribute('data-json-action') ? 'json' : 'other',
+    )
+    expect(roles).toEqual(['back', 'title', 'json'])
   })
 
   it('renders the page in Chinese when localStorage pins zh', async () => {
@@ -7297,3 +7314,35 @@ describe('mutate round five', () => {
   })
 })
 
+
+describe('settings onSelfClose + mobile byte pin', () => {
+  it('onSelfClose fires once when the home-level back button closes the page', async () => {
+    const onSelfClose = vi.fn()
+    vi.stubGlobal('fetch', makeFetchHandler({ payload: PAYLOAD }))
+    const page = createSettingsPage({ onSelfClose })
+    document.body.appendChild(page.root)
+    page.open()
+    await flushMicrotasks()
+    const back = page.root.querySelector('[data-back]') as HTMLElement
+    back.click()
+    expect(page.root.style.display).toBe('none')
+    expect(onSelfClose).toHaveBeenCalledTimes(1)
+  })
+
+  it('mobile byte pin: no-opts constructor keeps the class string, child sequence, and no hosted class', async () => {
+    vi.stubGlobal('fetch', makeFetchHandler({ payload: PAYLOAD }))
+    const parent = document.createElement('div')
+    const page = createSettingsPage()
+    parent.appendChild(page.root)
+    expect(page.root.className).toBe('fixed inset-0 z-[60] overflow-y-auto bg-bg')
+    expect(page.root.children.length).toBe(3)
+    expect(page.root.children[0].hasAttribute('data-json-sheet')).toBe(false)
+    expect(page.root.children[1].getAttribute('data-json-sheet')).not.toBeNull()
+    expect(page.root.children[2].getAttribute('data-toast')).not.toBeNull()
+    page.open()
+    await flushMicrotasks()
+    expect(page.root.classList.contains('pane-hosted-page')).toBe(false)
+    page.close()
+    expect(page.root.classList.contains('pane-hosted-page')).toBe(false)
+  })
+})

@@ -1,4 +1,9 @@
+//go:build !windows
+
 package mcp
+
+// Unix-only: TestPersistToolResult_WritesOwnerOnlyFile pins the umask
+// (syscall.Umask), which has no Windows counterpart.
 
 import (
 	"bytes"

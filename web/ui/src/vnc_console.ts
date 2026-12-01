@@ -20,7 +20,7 @@ export interface VNCSheetHandles {
 
 const ICON_BTN = 'cursor-pointer px-1 select-none flex items-center'
 
-export function createVNCSheet(): VNCSheetHandles {
+export function createVNCSheet(opts: { onSelfClose?: () => void } = {}): VNCSheetHandles {
   // Same anchor helper as settings.ts/sidebar.ts.
   const L = <K extends StaticKey>(k: K, extra: Record<string, string> = {}) => ({
     text: t(k),
@@ -38,9 +38,11 @@ export function createVNCSheet(): VNCSheetHandles {
   // One compact toolbar row — device name, mode chips, then latency and
   // close right-aligned. Vertical space is the scarcest resource in the
   // sheet, so the old two-row header (title row + chip row) was merged.
+  // Fixed h-11 (the chat header's 44px): one bar standard across VNC,
+  // plugin and artifact bars, phone sheet and pane alike.
   const bar = createElement(
     'div',
-    'flex items-center gap-[7px] px-3.5 pb-2 pt-2 text-[11px] text-t2',
+    'flex items-center gap-[7px] px-3.5 h-11 text-[11px] text-t2',
   )
   bar.setAttribute('data-vnc-bar', '')
   const titleEl = createNode('span', {
@@ -376,6 +378,9 @@ export function createVNCSheet(): VNCSheetHandles {
     if (document.fullscreenElement && sheet.contains(document.fullscreenElement)) {
       document.exitFullscreen?.()
     }
+    // The shell's undock hook: every close path (✕, veil tap, close()) runs
+    // through here, so one firing point covers them all.
+    opts.onSelfClose?.()
   }
   closeBtn.addEventListener('click', closeSheet)
   root.addEventListener('click', (e) => {

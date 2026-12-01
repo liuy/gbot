@@ -1,3 +1,5 @@
+//go:build !windows
+
 package mcp
 
 // Death-recovery tests: when an MCP server process dies, the stale
@@ -7,6 +9,9 @@ package mcp
 // stays reachable — the engine rebuilds its tool table from GetTools() per
 // call. Concurrent recovery attempts must collapse into one spawn (no fork
 // storm, no orphan holding profile locks).
+//
+// Unix-only: the kills go through syscall.Kill, which has no Windows
+// counterpart (the helper harness itself is platform-neutral).
 
 import (
 	"context"

@@ -176,6 +176,52 @@ export function pluralize(noun: string, count: number): string {
 
 // ── Popup panels ────────────────────────────────────────────────
 
+// Phone layout: the chat column IS the viewport, so the viewport-centered
+// popupPanel classes already center on the column. The desktop shell adds
+// side columns and those same classes land the popup on top of the pane;
+// while the shell is active it registers the main column here and the open
+// paths place the panel on that rect instead. No boundary (phone) means
+// the class-only rule, untouched.
+let popupBoundary: HTMLElement | null = null
+
+export function setPopupBoundary(el: HTMLElement | null) {
+  popupBoundary = el
+}
+
+// Inline placement for the viewport-anchored popupPanel variants, re-anchored
+// to the column. Centered (the left-1/2 marker): the column's center and a
+// width that fits the column; the class transform still does the centering
+// shift and the class top stays — it is viewport-relative already
+// (safe-area + 3rem), so an inline top would only drop the safe-area term.
+// Right-anchored (the task popover: right-5 with left-auto): the same 20px
+// gap, measured from the column's right edge; its class bottom stays for the
+// same reason as the top (the column bottom is the viewport bottom).
+export function placePopupInBoundary(panel: HTMLElement) {
+  if (!popupBoundary) return
+  const rect = popupBoundary.getBoundingClientRect()
+  if (panel.classList.contains('left-1/2')) {
+    panel.style.left = `${rect.left + rect.width / 2}px`
+    // The panel's own cap (max-w-sm base, max-w-md on the context popover)
+    // stays in force; the column only tightens it. "none" or an unparsable
+    // value parses to NaN, so `|| Infinity` hands the decision to the column.
+    const cap = parseFloat(window.getComputedStyle(panel).maxWidth) || Infinity
+    panel.style.maxWidth = `${Math.min(cap, rect.width - 16)}px`
+  } else if (panel.classList.contains('right-5') && panel.classList.contains('left-auto')) {
+    panel.style.right = `${window.innerWidth - rect.right + 20}px`
+  }
+}
+
+// Undoes placePopupInBoundary on close, so a later open without a boundary
+// (gate dropped, back on the phone layout) falls back to the classes.
+export function clearPopupPlacement(panel: HTMLElement) {
+  if (panel.classList.contains('left-1/2')) {
+    panel.style.left = ''
+    panel.style.maxWidth = ''
+  } else if (panel.classList.contains('right-5') && panel.classList.contains('left-auto')) {
+    panel.style.right = ''
+  }
+}
+
 export function createPopupPanel(opts?: { bottom?: boolean; className?: string }): HTMLDivElement {
   return createElement('div', popupPanel({ position: opts?.bottom ? 'bottom' : 'top', class: opts?.className }))
 }
@@ -195,7 +241,15 @@ export function createAnchoredPopup(className?: string): HTMLDivElement {
 // to its final location).
 export function positionAnchoredPopup(popup: HTMLElement, trigger: HTMLElement, gap = 6) {
   const rect = trigger.getBoundingClientRect()
-  popup.style.left = `${rect.left}px`
+  let left = rect.left
+  // Under the desktop shell the trigger can sit at the chat column's right
+  // edge: a left-aligned popup would spill over the pane, so it shifts left
+  // to stay inside the column (never past the column's own left inset).
+  if (popupBoundary) {
+    const b = popupBoundary.getBoundingClientRect()
+    left = Math.max(b.left + 8, Math.min(left, b.right - 8 - popup.offsetWidth))
+  }
+  popup.style.left = `${left}px`
   popup.style.bottom = `${window.innerHeight - rect.top + gap}px`
 }
 
@@ -312,6 +366,7 @@ export function createPopupHost(opts: PopupHostOptions): PopupHost {
     if (open) return
     if (!opts.panel.parentElement) document.body.appendChild(opts.panel)
     opts.panel.classList.remove('hidden')
+    placePopupInBoundary(opts.panel)
     open = true
     opts.onOpen?.()
     outside.add()
@@ -319,6 +374,7 @@ export function createPopupHost(opts: PopupHostOptions): PopupHost {
   const closeImpl = () => {
     if (!open) return
     opts.panel.classList.add('hidden')
+    clearPopupPlacement(opts.panel)
     open = false
     opts.onClose?.()
     outside.remove()

@@ -9,7 +9,18 @@ import (
 	"syscall"
 
 	"github.com/aymanbagabas/go-pty"
+	"github.com/liuy/gbot/pkg/utils/proc"
 )
+
+// killGroupCommand builds the tree-kill for pid with its console hidden:
+// taskkill is a console binary, and spawned from the windowsgui parent
+// without CREATE_NO_WINDOW it allocates a visible console — a flash on
+// every tree kill.
+func killGroupCommand(pid int) *exec.Cmd {
+	cmd := exec.Command("taskkill", "/PID", strconv.Itoa(pid), "/T", "/F")
+	proc.HideWindow(cmd)
+	return cmd
+}
 
 // killGroup is taskkill /T /F over the tree rooted at pid — Windows has no
 // process groups — falling back to TerminateProcess on the root. Best effort
@@ -18,7 +29,7 @@ func killGroup(pid int) {
 	if pid <= 0 {
 		return
 	}
-	if err := exec.Command("taskkill", "/PID", strconv.Itoa(pid), "/T", "/F").Run(); err != nil {
+	if err := killGroupCommand(pid).Run(); err != nil {
 		if proc, e := os.FindProcess(pid); e == nil {
 			_ = proc.Signal(syscall.SIGKILL)
 		}

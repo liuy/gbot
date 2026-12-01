@@ -11,7 +11,174 @@ const css = fs.readFileSync(path.resolve(__dirname, 'index.css'), 'utf-8')
 
 describe('Chrome address bar flash prevention', () => {
 	it('html element has dark solid background', () => {
-    const match = css.match(/html\s*\{[^}]*background:\s*var\(--bg-page,\s*#080d18\)/)
-    expect(match).not.toBeNull()
+		const match = css.match(/html\s*\{[^}]*background:\s*var\(--bg-page,\s*#080d18\)/)
+		expect(match).not.toBeNull()
+	})
+})
+
+describe('desktop three-column shell CSS', () => {
+	it('shell flips the root to a row and re-anchors the sidebar and main column', () => {
+		expect(css.match(/\.desktop-shell\s*\{[^}]*flex-direction:\s*row/)).not.toBeNull()
+		expect(css.match(/\.desktop-shell\s*>\s*\[data-sidebar\]\s*\{[^}]*position:\s*static/)).not.toBeNull()
+		expect(css.match(/\.desktop-shell\s*>\s*\[data-sidebar\]\s*\{[^}]*order:\s*-1/)).not.toBeNull()
+		expect(css.match(/\.desktop-shell\s*>\s*\[data-main\]\s*\{[^}]*flex:\s*1 1 0%/)).not.toBeNull()
+	})
+	it('the main column is a stacking context on every platform, not only under the shell', () => {
+		// The z-50 task button lives inside the main column while popups are
+		// body-level z-40. On phones the sidebar-slide transform used to make
+		// the column a context only after the first toggle, so a fresh load
+		// let the button poke through the task panel / artifact sheet.
+		expect(css.match(/(^|[^.\w-])\[data-main\]\s*\{[^}]*isolation:\s*isolate/)).not.toBeNull()
+		expect(css.match(/\.desktop-shell\s*>\s*\[data-main\]\s*\{[^}]*isolation/)).toBeNull()
+	})
+
+	it('the header hamburger stays visible on desktop (it toggles the nav) and no rule keys the fold on pane-open', () => {
+		expect(css.match(/\.desktop-shell\s*\[data-hamburger\]\s*\{[^}]*display:\s*none/)).toBeNull()
+		expect(css).not.toContain('pane-open')
+	})
+
+		it('nav-collapsed folds the sidebar to the 52px rail and swaps in the rail icons', () => {
+			expect(
+				css.match(/\.desktop-shell\.nav-collapsed\s*>\s*\[data-sidebar\]\s*\{[^}]*width:\s*52px/),
+			).not.toBeNull()
+			expect(
+				css.match(/\.desktop-shell\.nav-collapsed\s*\[data-sidebar\]\s*\.sidebar-mini\s*\{\s*display:\s*flex/),
+			).not.toBeNull()
+			expect(css.match(/\.sidebar-mini\s*\{\s*display:\s*none/)).not.toBeNull()
+			expect(
+				css.match(/\.desktop-shell\.nav-collapsed\s*>\s*\[data-sidebar\]\s*>\s*\.sidebar-list-height/),
+			).not.toBeNull()
+			expect(
+				css.match(
+					/\.desktop-shell\.nav-collapsed\s*>\s*\[data-sidebar\]\s*>\s*\[data-settings-btn\]\s*\{[^}]*display:\s*none/,
+				),
+			).not.toBeNull()
+			expect(
+				css.match(
+					/\[data-sidebar\]\s*\.docked\s*\{[^}]*box-shadow:\s*inset 2px 0 0 var\(--color-blue\)/,
+				),
+			).not.toBeNull()
+		})
+
+		it('chat column: the shell lifts the phone cap entirely (user ruling: no max width), and only under .desktop-shell', () => {
+			const m = css.match(/\.desktop-shell\s+\.chat-col\s*\{([^}]*)\}/)
+			expect(m).not.toBeNull()
+			expect(m![1].replace(/\s+/g, ' ').trim()).toBe('max-width: none;')
+			// One rule, shell-scoped: nothing unscoped may override the
+			// max-w-2xl utility the phone path relies on.
+			expect(css.match(/\.chat-col\s*\{/g)).toEqual(['.chat-col {'])
+			// Sits inside the shell block so it rides the same gate as the rest.
+			expect(css.indexOf('.desktop-shell {')).toBeLessThan(css.indexOf('.desktop-shell .chat-col {'))
+		})
+
+	it('header column: the shell lifts the header row cap to match the chat column, and only under .desktop-shell', () => {
+		const m = css.match(/\.desktop-shell\s+\.header-col\s*\{([^}]*)\}/)
+		expect(m).not.toBeNull()
+		expect(m![1].replace(/\s+/g, ' ').trim()).toBe('max-width: none;')
+		// One rule, shell-scoped: nothing unscoped may override the
+		// max-w-2xl utility the phone path relies on.
+		expect(css.match(/\.header-col\s*\{/g)).toEqual(['.header-col {'])
+		// The same cap as the chat column, or the header controls drift off
+		// the timeline edges; inside the shell block, riding its gate.
+		expect(m![1]).toBe(css.match(/\.desktop-shell\s+\.chat-col\s*\{([^}]*)\}/)![1])
+		expect(css.indexOf('.desktop-shell {')).toBeLessThan(css.indexOf('.desktop-shell .header-col {'))
+	})
+
+	it('composer column: the shell lifts the input bar cap to match the chat column, and only under .desktop-shell', () => {
+		const m = css.match(/\.desktop-shell\s+\.composer-col\s*\{([^}]*)\}/)
+		expect(m).not.toBeNull()
+		expect(m![1].replace(/\s+/g, ' ').trim()).toBe('max-width: none;')
+		// One rule, shell-scoped: an unscoped cap would narrow the phone composer.
+		expect(css.match(/\.composer-col\s*\{/g)).toEqual(['.composer-col {'])
+		// The same cap as the chat column, or the composer drifts off the
+		// timeline edges; inside the shell block, riding its gate.
+		expect(m![1]).toBe(css.match(/\.desktop-shell\s+\.chat-col\s*\{([^}]*)\}/)![1])
+		expect(css.indexOf('.desktop-shell {')).toBeLessThan(css.indexOf('.desktop-shell .composer-col {'))
+	})
+
+	it('pane geometry: width var, grip resize cursor, body fill column', () => {
+		expect(css.match(/\.pane\s*\{[^}]*width:\s*var\(--pane-w,\s*480px\)/)).not.toBeNull()
+		expect(css.match(/\.pane-grip\s*\{[^}]*cursor:\s*col-resize/)).not.toBeNull()
+		expect(css.match(/\.pane-body\s*\{[^}]*position:\s*relative/)).not.toBeNull()
+	})
+
+	it('hosted vnc veil: absolute + inset 0 — the shared reparent-root paradigm', () => {
+		const m = css.match(/\.pane-body\s*>\s*\.vnc-veil\s*\{([^}]*)\}/)
+		expect(m).not.toBeNull()
+		expect(m![1]).toContain('position: absolute')
+		expect(m![1]).toContain('inset: 0')
+	})
+
+	it('hosted sheet rules: :where(.vnc-sheet) and .pane-hosted take the fill geometry', () => {
+		expect(css.match(/\.pane-body\s*:where\(\.vnc-sheet\)\s*\{[^}]*width:\s*100%/)).not.toBeNull()
+		expect(css.match(/\.pane-body\s*:where\(\.vnc-sheet\)\s*\{[^}]*height:\s*100%/)).not.toBeNull()
+		expect(css.match(/\.pane-hosted\s*\{[^}]*width:\s*100%/)).not.toBeNull()
+		expect(css.match(/\.pane-hosted\s*\{[^}]*height:\s*100%/)).not.toBeNull()
+	})
+
+	it('hosted artifact sheet: absolute + the height pin (inline height needs !important)', () => {
+		const m = css.match(/\.pane-body\s*>\s*\.artifact-sheet\s*\{([^}]*)\}/)
+		expect(m).not.toBeNull()
+		expect(m![1]).toContain('position: absolute')
+		expect(m![1]).toContain('height: 100% !important')
+	})
+
+	it('hosted settings page: one declaration flips the tailwind fixed stack', () => {
+		const m = css.match(/\.pane-body\s*>\s*\.pane-hosted-page\s*\{([^}]*)\}/)
+		expect(m).not.toBeNull()
+		expect(m![1]).toContain('position: absolute')
+	})
+
+	it('source order: hosted rules sit after the base .vnc-sheet rule so .vnc-max still wins', () => {
+		const vncSheet = css.indexOf('.vnc-sheet {')
+		expect(vncSheet).toBeGreaterThanOrEqual(0)
+		expect(vncSheet).toBeLessThan(css.indexOf('.pane-hosted {'))
+		expect(vncSheet).toBeLessThan(css.indexOf('.pane-body > .vnc-veil'))
+		expect(vncSheet).toBeLessThan(css.indexOf('.pane-body > .artifact-sheet'))
+		expect(vncSheet).toBeLessThan(css.indexOf('.pane-body > .pane-hosted-page'))
+	})
+
+	it('mobile pin: the base .artifact-sheet block keeps its sheet geometry', () => {
+		const m = css.match(/\.artifact-sheet\s*\{([^}]*)\}/)
+		expect(m).not.toBeNull()
+		expect(m![1]).toContain('position: fixed')
+		expect(m![1]).toContain('top: 0; left: 0; right: 0')
+		expect(m![1]).toContain('height: 0')
+	})
+})
+
+describe('one 44px bar standard', () => {
+	it('sidebar footer reserves one bar (44px) under the list, not the old 80px', () => {
+		const m = css.match(
+			/\.sidebar-list-height\s*\{\s*max-height:\s*calc\(100dvh - (\d+)px - env\(safe-area-inset-top, 0px\)\);\s*\}/,
+		)
+		expect(m).not.toBeNull()
+		expect(m![1]).toBe('44')
+	})
+
+	it('hosted artifact sheet hides the phone handle; keyed on pane-hosted so the phone sheet keeps it', () => {
+		const m = css.match(/\.artifact-sheet\.pane-hosted\s+\.sheet-handle\s*\{([^}]*)\}/)
+		expect(m).not.toBeNull()
+		expect(m![1]).toContain('display: none')
+		expect(css.match(/\n\.sheet-handle\s*\{[^}]*display:\s*none/)).toBeNull()
+	})
+
+	it('hosted artifact bar: download and walk controls drop the floating glass for the bar ghost idiom', () => {
+		// White icon on a 10%-white circle over the light theme's near-white
+		// pane is invisible — in the bar they follow the text color instead.
+		const m = css.match(/\.artifact-bar \.sheet-download,\s*\.artifact-bar \.walk-toggle\s*\{([^}]*)\}/)
+		expect(m).not.toBeNull()
+		expect(m![1]).toContain('height: 28px')
+		expect(m![1]).toContain('background: none')
+		expect(m![1]).toContain('color: var(--color-t2)')
+		expect(m![1]).toContain('backdrop-filter: none')
+	})
+
+	it('hosted artifact bar: the walk hint leaves its fixed viewport pill and flows in the meta slot', () => {
+		const m = css.match(/\.artifact-bar \.walk-hint\s*\{([^}]*)\}/)
+		expect(m).not.toBeNull()
+		expect(m![1]).toContain('position: static')
+		expect(m![1]).toContain('transform: none')
+		expect(m![1]).toContain('animation: none')
 	})
 })

@@ -375,7 +375,7 @@ const noteKeyText = (key: string): string => {
   return k ? t(k) : key
 }
 
-export function createSettingsPage(): SettingsPageHandles {
+export function createSettingsPage(opts: { onSelfClose?: () => void } = {}): SettingsPageHandles {
   // ------------------------------------------------------------------ state
   let payload: SettingsPayload = { providers: [], default: { provider: '', model: '' } }
   let opened = false
@@ -427,9 +427,14 @@ export function createSettingsPage(): SettingsPageHandles {
   })
   const frame = createElement('div', 'max-w-2xl mx-auto min-h-full flex flex-col relative')
 
+  // 44px content row under the status-bar strip, on the element itself
+  // rather than a wrapper: border-box height = 44px + the inset, so the
+  // header's own padding (and card-bg) still frosts the strip, the back /
+  // title / JSON row stays flat, and the desktop pane (inset 0) gets the
+  // same 44px as the chat header.
   const hdr = createElement(
     'div',
-    'sticky top-0 z-10 flex items-center gap-2.5 px-4 pb-3.5 pt-[calc(env(safe-area-inset-top,0px)+14px)] card-bg border-b border-hairline',
+    'sticky top-0 z-10 flex items-center gap-2.5 px-4 pt-[env(safe-area-inset-top,0px)] h-[calc(44px+env(safe-area-inset-top,0px))] card-bg border-b border-hairline',
   )
   const backBtn = createNode('div', {
     className: 'w-8 h-8 -ml-1.5 rounded-lg flex items-center justify-center text-t2 cursor-pointer select-none',
@@ -3049,6 +3054,9 @@ export function createSettingsPage(): SettingsPageHandles {
     root.style.display = 'none'
     if (systemPollTimer) { clearInterval(systemPollTimer); systemPollTimer = null }
     closeSheet()
+    // The shell's undock hook: the home-level back button is the only
+    // self-close entry, and it funnels through this close.
+    opts.onSelfClose?.()
   }
 
   return { root, open, close, isOpen: () => opened }
