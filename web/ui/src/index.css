@@ -866,6 +866,15 @@ model-viewer { --progress-bar-color: var(--color-blue); }
 .desktop-shell .chat-col { max-width: none; }
 .desktop-shell .header-col { max-width: none; }
 .desktop-shell .composer-col { max-width: none; }
+/* The scroller's pb-20 reserves room for the floating composer; 80px is
+   phone-sized (safe-area + attach bubbles) and reads as a hole above the
+   composer, which is ~66px on every platform (root paddings 16 + border 2 +
+   row padding 20 + h-7 row 28). The wrapper's 16px bottom padding is folded
+   into the same number, +10px breathing. Same rule on phone and desktop —
+   the user tightened both after seeing the desktop hole. Unlayered, so it
+   beats the pb-20 utility. */
+.chat-scroll { padding-bottom: calc(76px + env(safe-area-inset-bottom, 0px)); }
+[data-main] .chat-col { padding-bottom: 0; }
 /* .nav-collapsed is the fold, driven by the shell: the header hamburger
    toggles it; a pane open or resize with no room for the nav folds it too,
    until the user expands it by hand. */

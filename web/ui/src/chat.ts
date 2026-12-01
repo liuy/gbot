@@ -687,7 +687,7 @@ export function createChat(initial: { connected: boolean }): ChatHandles {
 
   const scroll = createElement(
     'div',
-    'flex-1 min-h-0 overflow-y-auto overflow-x-hidden pb-20 h-full',
+    'chat-scroll flex-1 min-h-0 overflow-y-auto overflow-x-hidden pb-20 h-full',
   )
 
   // Theme engine FIRST: page-load side effects (data-theme, hljs, the

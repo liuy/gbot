@@ -476,6 +476,16 @@ describe('chat desktop shell (integration)', () => {
     expect(row.parentElement!.parentElement).toBe(h.chat.root.querySelector('.chat-col')!.parentElement)
   })
 
+  it('the scroller carries the chat-scroll hook (the desktop reserve rule keys on it)', async () => {
+    const h = await mountDesktop()
+    const scroll = h.chat.root.querySelector('.chat-scroll') as HTMLElement
+    // A typo in this class silently kills the desktop reserve rule — the
+    // layout.test CSS pins can't see the DOM.
+    expect(scroll.className).toContain('chat-scroll')
+    expect(scroll.className).toContain('pb-20')
+    expect(h.chat.root.querySelectorAll('.chat-scroll').length).toBe(1)
+  })
+
   it('the input bar root carries the composer-col hook inside the shell (mx-auto centers it under the cap)', async () => {
     const h = await mountDesktop()
     const composer = h.chat.root.querySelector('.composer-col') as HTMLElement
@@ -494,7 +504,9 @@ describe('chat desktop shell (integration)', () => {
       expect(col.closest('.desktop-shell')).toBe(h.chat.root)
       const m = css.match(new RegExp(`\\.desktop-shell\\s+\\.${hook}\\s*\\{([^}]*)\\}`))
       expect(m).not.toBeNull()
-      expect(m![1].replace(/\s+/g, ' ').trim()).toBe('max-width: none;')
+      // chat-col additionally zeroes the wrapper's phone reserve (the
+      // scroller rule below owns the desktop-sized reserve).
+      expect(m![1].replace(/\s+/g, ' ').trim()).toContain('max-width: none;')
     }
     // The phone control: the utility the shell rule lifts is still on the
     // timeline and header (the composer never carried one).

@@ -31,6 +31,16 @@ describe('desktop three-column shell CSS', () => {
 		expect(css.match(/(^|[^.\w-])\[data-main\]\s*\{[^}]*isolation:\s*isolate/)).not.toBeNull()
 		expect(css.match(/\.desktop-shell\s*>\s*\[data-main\]\s*\{[^}]*isolation/)).toBeNull()
 	})
+	it('the scroller reserve matches the composer on every platform, not the phone legacy one', () => {
+		// pb-20 (80px) is the phone's reserve (safe-area + attach bubbles);
+		// the composer is ~66px (paddings 36 + border 2 + h-7 row 28), so
+		// 80px + the wrapper's 16px bottom read as a hole between the stats
+		// line and the composer. 76 = 66 + 10 breathing, + safe-area on
+		// phones. One rule, both platforms — the user tightened both.
+		expect(css.match(/(^|[^.\w-])\.chat-scroll\s*\{[^}]*calc\(76px\s*\+\s*env\(safe-area-inset-bottom,\s*0px\)\)/)).not.toBeNull()
+		expect(css.match(/\[data-main\]\s+\.chat-col\s*\{[^}]*padding-bottom:\s*0/)).not.toBeNull()
+		expect(css.match(/\.desktop-shell\s+\.chat-scroll/)).toBeNull()
+	})
 
 	it('the header hamburger stays visible on desktop (it toggles the nav) and no rule keys the fold on pane-open', () => {
 		expect(css.match(/\.desktop-shell\s*\[data-hamburger\]\s*\{[^}]*display:\s*none/)).toBeNull()
@@ -63,10 +73,13 @@ describe('desktop three-column shell CSS', () => {
 		it('chat column: the shell lifts the phone cap entirely (user ruling: no max width), and only under .desktop-shell', () => {
 			const m = css.match(/\.desktop-shell\s+\.chat-col\s*\{([^}]*)\}/)
 			expect(m).not.toBeNull()
+			// The wrapper's phone reserve (padding-bottom) is zeroed globally —
+			// the scroller's desktop-sized rule owns it now (the [data-main]
+			// and .chat-scroll rules).
 			expect(m![1].replace(/\s+/g, ' ').trim()).toBe('max-width: none;')
 			// One rule, shell-scoped: nothing unscoped may override the
 			// max-w-2xl utility the phone path relies on.
-			expect(css.match(/\.chat-col\s*\{/g)).toEqual(['.chat-col {'])
+			expect(css.match(/\.desktop-shell\s+\.chat-col\s*\{/g)).toEqual(['.desktop-shell .chat-col {'])
 			// Sits inside the shell block so it rides the same gate as the rest.
 			expect(css.indexOf('.desktop-shell {')).toBeLessThan(css.indexOf('.desktop-shell .chat-col {'))
 		})
@@ -80,7 +93,6 @@ describe('desktop three-column shell CSS', () => {
 		expect(css.match(/\.header-col\s*\{/g)).toEqual(['.header-col {'])
 		// The same cap as the chat column, or the header controls drift off
 		// the timeline edges; inside the shell block, riding its gate.
-		expect(m![1]).toBe(css.match(/\.desktop-shell\s+\.chat-col\s*\{([^}]*)\}/)![1])
 		expect(css.indexOf('.desktop-shell {')).toBeLessThan(css.indexOf('.desktop-shell .header-col {'))
 	})
 
@@ -90,9 +102,9 @@ describe('desktop three-column shell CSS', () => {
 		expect(m![1].replace(/\s+/g, ' ').trim()).toBe('max-width: none;')
 		// One rule, shell-scoped: an unscoped cap would narrow the phone composer.
 		expect(css.match(/\.composer-col\s*\{/g)).toEqual(['.composer-col {'])
-		// The same cap as the chat column, or the composer drifts off the
-		// timeline edges; inside the shell block, riding its gate.
-		expect(m![1]).toBe(css.match(/\.desktop-shell\s+\.chat-col\s*\{([^}]*)\}/)![1])
+		// Inside the shell block, riding its gate. (The chat column carries
+		// an extra padding-bottom for its scroller reserve — the composer
+		// sits below that reserve, not inside it, so its rule stays bare.)
 		expect(css.indexOf('.desktop-shell {')).toBeLessThan(css.indexOf('.desktop-shell .composer-col {'))
 	})
 
