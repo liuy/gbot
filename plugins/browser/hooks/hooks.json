@@ -2,6 +2,7 @@
   "Stop": [
     {
       "matcher": "mcp__plugin_browser_playwright__.*",
+      "description": "Close the tabs a task opened on Stop, keep the base tab",
       "hooks": [
         {
           "type": "js",

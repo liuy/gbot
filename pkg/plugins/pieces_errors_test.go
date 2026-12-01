@@ -8,8 +8,6 @@ import (
 	"strings"
 	"syscall"
 	"testing"
-
-	"github.com/liuy/gbot/pkg/config"
 )
 
 // fileErrorOf asserts the strict loader reports a FileError and returns it.
@@ -33,7 +31,7 @@ func TestLoadPluginPieces_McpJSONUnreadable(t *testing.T) {
 	writePluginFixture(t, dir, "plug", map[string]string{
 		"plugin.json": `{"name":"plug","version":"1.0.0","mcpServers":"./mcp.json"}`,
 	})
-	pieces, err := LoadPluginPieces(dir, &config.Config{})
+	pieces, err := LoadPluginPieces(dir)
 	if err != nil {
 		t.Fatalf("string-form mcpServers is a discovery skip, not a pieces error: %v", err)
 	}
@@ -148,7 +146,7 @@ func TestLoadPluginPieces_ConfigAtExactLimitLoads(t *testing.T) {
 	pad := strings.Repeat("a", (1<<20)-len(`{"a":""}`))
 	writePluginConfig(t, "plug", `{"a":"`+pad+`"}`)
 
-	pieces, err := LoadPluginPieces(dir, &config.Config{})
+	pieces, err := LoadPluginPieces(dir)
 	if err != nil {
 		t.Fatalf("LoadPluginPieces: %v", err)
 	}
@@ -221,7 +219,7 @@ func TestLoadPluginPieces_DiscoverError(t *testing.T) {
 	if err := os.WriteFile(blocker, []byte("x"), 0o644); err != nil {
 		t.Fatalf("write %s: %v", blocker, err)
 	}
-	pieces, err := LoadPluginPieces(blocker, &config.Config{})
+	pieces, err := LoadPluginPieces(blocker)
 	if err == nil {
 		t.Fatalf("LoadPluginPieces(%q) = %v, want a discovery error", blocker, pieces)
 	}
@@ -237,7 +235,7 @@ func TestLoadPluginPieces_DiscoverError(t *testing.T) {
 }
 
 func LoadPluginPiecesOnly(dir string) error {
-	_, err := LoadPluginPieces(dir, &config.Config{})
+	_, err := LoadPluginPieces(dir)
 	return err
 }
 

@@ -154,7 +154,7 @@ func buildConfigs(env *reload.Env, workingDir string, servers map[string]mcp.Sco
 		for _, e := range errs {
 			slog.Warn("mcp: skipping invalid server config", "path", e.Path, "error", e.Message)
 		}
-		pieces, err := syncPieces("", env.Cfg)
+		pieces, err := syncPieces("")
 		if err != nil {
 			slog.Warn("plugins: plugin mcp servers skipped", "error", err)
 		}
@@ -170,8 +170,8 @@ func buildConfigs(env *reload.Env, workingDir string, servers map[string]mcp.Sco
 // plugin with broken config/hooks in the list so the sweep cannot mistake it
 // for uninstalled; a discovery failure must not enqueue anything, since empty
 // pieces would make every managed container look orphaned.
-func reconcileAllFromDisk(mgr *plugins.Manager, holder *reload.EnvHolder) {
-	pieces, err := plugins.LoadPluginPiecesTolerant("", holder.Load().Cfg)
+func reconcileAllFromDisk(mgr *plugins.Manager) {
+	pieces, err := plugins.LoadPluginPiecesTolerant("")
 	if err != nil {
 		slog.Warn("plugins: orphan scan skipped", "error", err)
 		return

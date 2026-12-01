@@ -8,7 +8,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/liuy/gbot/pkg/config"
 	"github.com/liuy/gbot/pkg/types"
 )
 
@@ -230,7 +229,7 @@ func TestLoadPluginPieces_DefaultDir(t *testing.T) {
 	pluginsDirOverride = dir
 	defer func() { pluginsDirOverride = "" }()
 
-	pieces, err := LoadPluginPieces("", &config.Config{})
+	pieces, err := LoadPluginPieces("")
 	if err != nil {
 		t.Fatalf("LoadPluginPieces(\"\"): %v", err)
 	}
@@ -253,8 +252,13 @@ func TestLoadPluginPieces_DisabledPluginWithBrokenMcp(t *testing.T) {
 	writePluginFixture(t, dir, "off", map[string]string{
 		"plugin.json": `{"name":"off","version":"1.0.0","mcpServers":{"s":"not-a-server-object"}}`,
 	})
-	cfg := &config.Config{Plugins: map[string]bool{"off": false}}
-	pieces, err := LoadPluginPieces(dir, cfg)
+	if err := os.MkdirAll(filepath.Join(dir, ".disabled"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(DisabledMarkerPath(dir, "off"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	pieces, err := LoadPluginPieces(dir)
 	if err != nil {
 		t.Fatalf("disabled plugin must be skipped before parsing, got %v", err)
 	}

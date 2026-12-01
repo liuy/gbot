@@ -2,7 +2,7 @@ import { createElement, createNode } from './dom'
 import { renderIcon } from './icons'
 import { getThemePref, setThemePref, getResolvedTheme, type ThemePref } from './theme'
 import { HLJS_THEMES, getSavedHljsTheme, saveHljsTheme, applyHljsTheme } from './hljs_themes'
-import { getDebugLogs } from './log'
+import { getDebugLogs, pushDebugLog } from './log'
 import { t, persistedLocale, saveLocale, saveLocaleAuto, retranslate, localeOptions, type Locale, type StaticKey } from './i18n'
 import { fetchRemoteDevices, saveRemoteDevices, testRemoteDevice, type RemoteDevice } from './vnc'
 import {
@@ -186,6 +186,34 @@ export async function fetchReloadContent(id: string): Promise<ReloadContent> {
   const res = await fetch(`/api/reload/content?id=${encodeURIComponent(id)}`)
   if (!res.ok) throw new Error(`reload content failed: ${res.status}`)
   return (await res.json()) as ReloadContent
+}
+
+export interface PluginItem { name: string; description: string }
+export interface PluginService { id: string; image: string; state: string; hostPort?: number }
+export interface SettingsPlugin {
+  name: string; displayName: string; version: string; description: string; enabled: boolean
+  skills: PluginItem[]; agents: PluginItem[]; hooks: PluginItem[]; replHelpers: string[]; services: PluginService[]
+}
+export interface SettingsPlugins { plugins: SettingsPlugin[] }
+export async function fetchPlugins(): Promise<SettingsPlugins> {
+  const res = await fetch('/api/settings/plugins')
+  if (!res.ok) throw new Error(`plugin list failed: ${res.status}`)
+  const body = (await res.json()) as SettingsPlugins
+  // Boundary check: a non-plugin envelope (lenient test mocks, older daemons) must hide the section, never crash the render.
+  if (!Array.isArray(body.plugins)) throw new Error('malformed plugin list')
+  return body
+}
+// Flips the plugin's .disabled marker (the daemon's single representation of
+// "disabled"); the engine only picks the flip up through a config reload.
+export async function setPluginEnabled(name: string, enabled: boolean): Promise<void> {
+  const res = await fetch(`/api/settings/plugins/${encodeURIComponent(name)}`, {
+    method: 'PUT', headers: jsonHeaders, body: JSON.stringify({ enabled }),
+  })
+  if (!res.ok) {
+    let msg = `HTTP ${res.status}`
+    try { const body = (await res.json()) as { error?: string }; if (body.error) msg = body.error } catch { /* non-JSON failure body */ }
+    throw new Error(msg)
+  }
 }
 
 export async function saveSettings(providers: SettingsProvider[]): Promise<void> {
@@ -399,7 +427,9 @@ interface KVRow {
   v: string
 }
 
-export function createSettingsPage(opts: { onSelfClose?: () => void } = {}): SettingsPageHandles {
+export function createSettingsPage(
+  opts: { onSelfClose?: () => void; onPluginsChanged?: () => void } = {},
+): SettingsPageHandles {
   // ------------------------------------------------------------------ state
   let payload: SettingsPayload = { providers: [], default: { provider: '', model: '' } }
   let opened = false
@@ -1137,6 +1167,15 @@ export function createSettingsPage(opts: { onSelfClose?: () => void } = {}): Set
     }
   }
 
+  // A plugin flip whose reload aborted must be seen where reload outcomes
+  // live: the 配置 row is usually collapsed, so the switch handler opens it.
+  const revealReloadOutcome = (report: ReloadReport) => {
+    renderReloadOutcome(report)
+    reloadPanel.classList.remove('hidden')
+    reloadRow.chev.classList.add('rotate-90')
+    reloadPanel.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+  }
+
   const renderReloadError = (msg: string) => {
     reloadOutcome.classList.remove('hidden')
     reloadFailRows.replaceChildren()
@@ -1174,6 +1213,9 @@ export function createSettingsPage(opts: { onSelfClose?: () => void } = {}): Set
         reloadBtn.disabled = false
         reloadBtn.textContent = t('configReloadBtn')
         reloadInFlight = false
+        // A plugin flip changes what the shell hosts only once the reload
+        // applied; an abort leaves the live set as it was.
+        if (applied) opts.onPluginsChanged?.()
         void refreshReloadStatus().then(() => {
           if (!applied) return
           reloadBtn.textContent = t('configReloadedBtn')
@@ -1181,6 +1223,8 @@ export function createSettingsPage(opts: { onSelfClose?: () => void } = {}): Set
             reloadBtn.textContent = t('configReloadBtn')
           }, 1000)
         })
+        // Service dots change with the reload (ReconcileAllAsync); re-read.
+        void loadPlugins()
       })
   })
 
@@ -2241,7 +2285,163 @@ export function createSettingsPage(opts: { onSelfClose?: () => void } = {}): Set
   })
   webAddCancelBtn.addEventListener('click', () => showScreen('web'))
 
+  // ------------------------------------------------------ plugins section
+  // Static "what the plugin gives the model" inventory + the .disabled marker
+  // state. A flip writes the marker, then fires the two-phase reload that
+  // applies it; an aborted reload is surfaced on the 配置 row.
+  const PLUGIN_SEC = [
+    { key: 'pluginSecSkills', id: 'skills' }, { key: 'pluginSecAgents', id: 'agents' }, { key: 'pluginSecHooks', id: 'hooks' },
+    { key: 'pluginSecRepl', id: 'repl' }, { key: 'pluginSecServices', id: 'services' },
+  ] as const
+  type PluginSectionId = (typeof PLUGIN_SEC)[number]['id'] // 'skills' | 'agents' | 'hooks' | 'repl' | 'services'
+  const SVC_KEY: Record<string, { key: StaticKey; glyph: string; cls: string }> = {
+    ready: { key: 'pluginSvcRunning', glyph: '●', cls: 'text-green' },
+    pulling: { key: 'pluginSvcStarting', glyph: '○', cls: 'text-t3' },
+    starting: { key: 'pluginSvcStarting', glyph: '○', cls: 'text-t3' },
+  }
+  const SVC_FALLBACK = { key: 'pluginSvcUnavailable' as StaticKey, glyph: '○', cls: 'text-t3' }
+  const ITEM_NAME = 'font-mono text-[12px] font-semibold text-t1 opacity-80 break-all'
+  const ITEM_DESC = 'text-t3 text-[11.5px] leading-[1.55]'
+  const pluginsLabel = sectionLabel('pluginsSection')
+  const pluginsCard = createElement('div', 'mx-3 bg-ink2 border border-hairline rounded-xl overflow-hidden')
+  pluginsCard.setAttribute('data-plugins-card', '')
+  let pluginsState: SettingsPlugin[] = []
+  let pluginsSeq = 0
+  const openPlugins = new Set<string>()
+  const openSections = new Set<string>()
+  const itemEl = (name: string | null, desc: Node | string) => {
+    const item = createElement('div', 'pt-1 pb-2')
+    if (name !== null) item.append(createNode('div', { className: ITEM_NAME, text: name }))
+    item.append(createNode('div', { className: ITEM_DESC }, desc))
+    return item
+  }
+  const sectionCount = (p: SettingsPlugin, id: PluginSectionId): number =>
+    id === 'repl' ? p.replHelpers.length : id === 'services' ? p.services.length : p[id].length // prototype: REPL count = helpers (6 / 16), rendered as ONE joined item
+  const sectionItems = (p: SettingsPlugin, id: PluginSectionId): Node[] => {
+    if (id === 'skills' || id === 'agents' || id === 'hooks') return p[id].map((it) => itemEl(it.name, it.description))
+    if (id === 'repl') return p.replHelpers.length ? [itemEl(null, p.replHelpers.join(' · '))] : []
+    return p.services.map((s) => {
+      const svc = SVC_KEY[s.state] ?? SVC_FALLBACK
+      const state = createElement('span', 'inline ' + svc.cls)
+      state.append(svc.glyph + ' ', createNode('span', L(svc.key)))
+      const tail = ' · ' + s.image + (s.hostPort ? ' · 127.0.0.1:' + s.hostPort : '')
+      return itemEl(s.id, createNode('span', {}, state, tail))
+    })
+  }
+  const renderPlugins = () => {
+    pluginsCard.replaceChildren()
+    const empty = pluginsState.length === 0
+    pluginsLabel.classList.toggle('hidden', empty)
+    pluginsCard.classList.toggle('hidden', empty)
+    for (const p of pluginsState) {
+      const prow = createElement('div', 'border-b border-hairline last:border-b-0')
+      prow.setAttribute('data-plugin', p.name)
+      if (p.enabled) prow.setAttribute('data-plugin-enabled', '')
+      const titles = createElement('div', 'min-w-0')
+      const nameLine = createElement('div', 'text-[13.5px] font-semibold text-t1')
+      nameLine.append(p.displayName)
+      if (p.version) {
+        const ver = createNode('span', { className: 'text-t3 text-[11px] font-normal ml-1.5', text: 'v' + p.version })
+        ver.setAttribute('data-plugin-version', '')
+        nameLine.append(ver)
+      }
+      const desc = createNode('div', { className: 'text-t3 text-[11.5px] leading-[1.5] mt-0.5 truncate', text: p.description, attrs: { 'data-plugin-desc': '' } })
+      titles.append(nameLine, desc)
+      const sw = createNode('button', { className: 'plugin-switch' + (p.enabled ? ' on' : ''), attrs: { type: 'button', role: 'switch', 'aria-checked': String(p.enabled), 'aria-label': p.displayName, 'data-plugin-switch': '' } }) as HTMLButtonElement
+      const chev = createNode('span', { className: 'text-t3 text-[15px] leading-none transition-transform', text: '›' })
+      const row = createElement('div', 'grid grid-cols-[1fr_auto_auto] items-center gap-3 px-3.5 py-[11px] cursor-pointer select-none')
+      row.setAttribute('data-plugin-row', '')
+      row.append(titles, sw, chev)
+      const panel = createElement('div', 'hidden px-3.5 pb-2.5')
+      panel.setAttribute('data-plugin-panel', '')
+      for (const sec of PLUGIN_SEC) {
+        if (sectionCount(p, sec.id) === 0) continue
+        const items = createElement('div', 'hidden pl-3 pb-2')
+        items.append(...sectionItems(p, sec.id))
+        const head = createElement('div', 'flex items-center gap-1.5 py-[9px] cursor-pointer select-none')
+        head.setAttribute('data-plugin-section', p.name + ':' + sec.id)
+        const headChev = createNode('span', { className: 'ml-auto text-t3 text-[15px] leading-none transition-transform', text: '›' })
+        head.append(createNode('span', { ...L(sec.key), className: 'text-[12.5px] text-t2' }), createNode('span', { className: 'text-t3 text-[11px]', text: String(sectionCount(p, sec.id)) }), headChev)
+        const secEl = createElement('div', 'border-t border-hairline')
+        secEl.append(head, items)
+        panel.append(secEl)
+        const key = p.name + ':' + sec.id
+        const applySectionOpen = () => {
+          const open = openSections.has(key)
+          items.classList.toggle('hidden', !open)
+          headChev.classList.toggle('rotate-90', open)
+        }
+        applySectionOpen()
+        head.addEventListener('click', (e) => {
+          e.stopPropagation() // a section head lives inside the panel, never inside the row; guard anyway so it can never toggle the row
+          if (openSections.has(key)) openSections.delete(key); else openSections.add(key)
+          applySectionOpen()
+        })
+      }
+      const applyOpen = () => {
+        const open = openPlugins.has(p.name)
+        panel.classList.toggle('hidden', !open)
+        chev.classList.toggle('rotate-90', open)
+        desc.classList.toggle('truncate', !open)
+      }
+      applyOpen()
+      row.addEventListener('click', () => {
+        if (openPlugins.has(p.name)) openPlugins.delete(p.name); else openPlugins.add(p.name)
+        applyOpen()
+        if (openPlugins.has(p.name)) panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+      })
+      sw.addEventListener('click', (e) => {
+        e.stopPropagation() // the switch must never toggle the row expansion
+        if (sw.disabled) return
+        sw.disabled = true
+        const target = !p.enabled
+        let saved = false
+        setPluginEnabled(p.name, target)
+          .then(() => { saved = true; return postReloadConfig() })
+          .then((report) => {
+            if (!report.applied) revealReloadOutcome(report)
+            pluginsState = pluginsState.map((q) => (q.name === p.name ? { ...q, enabled: target } : q))
+            renderPlugins()
+            void refreshReloadStatus()
+            // The marker persisted (hence the flip above), but the shell hosts
+            // only what the applied reload left live; an abort keeps the old set.
+            if (report.applied) opts.onPluginsChanged?.()
+            // The reload may have stopped or started this plugin's containers; re-read the service dots.
+            void loadPlugins()
+          })
+          .catch((err: unknown) => {
+            // The catch serves both the PUT and the reload: a marker that never
+            // saved is a save failure, a saved one means only the reload failed.
+            const msg = err instanceof Error ? err.message : String(err)
+            toast(t(saved ? 'pluginReloadFailed' : 'saveFailed')(msg))
+            // The marker flipped but nothing was applied: the switch keeps
+            // showing the live state, and the 配置 row still re-reads its stamps.
+            void refreshReloadStatus()
+          })
+          .finally(() => { sw.disabled = false })
+      })
+      prow.append(row, panel)
+      pluginsCard.append(prow)
+    }
+  }
+  // Hide both nodes before the first fetch resolves: they are appended to the
+  // home screen below with no children, and an empty card would flash until
+  // loadPlugins() answers. renderPlugins() owns the hidden toggle from here on.
+  renderPlugins()
+  const loadPlugins = () => {
+    const seq = ++pluginsSeq
+    return fetchPlugins()
+      .then((body) => { if (seq !== pluginsSeq) return; pluginsState = body.plugins; renderPlugins() })
+      .catch((e: Error) => {
+        if (seq !== pluginsSeq) return
+        pushDebugLog('settings: plugin list failed', e.message)
+        pluginsState = []
+        renderPlugins()
+      })
+  }
+
   homeScreen.append(sectionLabel('toolsSection'), webCard)
+  homeScreen.append(pluginsLabel, pluginsCard)
   homeScreen.append(sectionLabel('generalSection'), generalCard)
   addProviderBtn.addEventListener('click', () => loadForm(null, true, payload.providers.length))
 
@@ -3039,6 +3239,7 @@ export function createSettingsPage(opts: { onSelfClose?: () => void } = {}): Set
       })
     // Independent fetches: a status/device failure must not blank the page.
     void refreshReloadStatus()
+    void loadPlugins()
     void fetchRemoteDevices()
       .then((list) => {
         devicesState = list

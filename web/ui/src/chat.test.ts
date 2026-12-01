@@ -8363,6 +8363,58 @@ describe('chat mutation kills: sidebar sheets and session wiring', () => {
     expect(page.style.display).not.toBe('none')
     expect(sidebarRoot.style.transform).toBe('translateX(-100%)')
   })
+  it('a plugin switch flip in settings refreshes the sidebar plugin cards once its reload applied', async () => {
+    const realFetch = globalThis.fetch
+    const calls: string[] = []
+    const plugin = { name: 'apps', displayName: 'Apps', version: '0.2.0', description: '', enabled: true, skills: [], agents: [], hooks: [], replHelpers: [], services: [] }
+    vi.stubGlobal('fetch', vi.fn().mockImplementation((url: unknown, init?: { method?: string }) => {
+      const path = typeof url === 'string' ? url : String(url)
+      const method = init?.method ?? 'GET'
+      calls.push(method + ' ' + path)
+      if (path === '/api/plugins') return Promise.resolve({ ok: true, json: async () => [] })
+      // Like the daemon: the GET reflects the marker the PUT just wrote.
+      if (path === '/api/settings/plugins') return Promise.resolve({ ok: true, status: 200, json: async () => ({ plugins: [structuredClone(plugin)] }) })
+      if (path === '/api/settings/plugins/apps' && method === 'PUT') {
+        plugin.enabled = (JSON.parse(String(init?.body)) as { enabled: boolean }).enabled
+        return Promise.resolve({ ok: true, status: 200, json: async () => ({ ok: true }) })
+      }
+      if (path === '/api/settings/providers') return Promise.resolve({ ok: true, status: 200, json: async () => ({ providers: [], default: { provider: '', model: '' } }) })
+      if (path === '/api/admin/restart') return Promise.resolve({ ok: true, status: 200, json: async () => ({ busy: false, items: [], upgradable: false, build: 'dev' }) })
+      if (path === '/api/settings/reload' && method === 'POST') {
+        return Promise.resolve({ ok: true, status: 200, json: async () => ({ applied: true, phase: 4, files: [], counts: { reloaded: 0, unchanged: 0, failed: 0 }, promptChanged: false, enginesRefreshed: 0, settingsChanged: true, lastReloadAt: '2026-12-02T00:00:00Z' }) })
+      }
+      if (path === '/api/reload/status') return Promise.resolve({ ok: true, status: 200, json: async () => ({ sources: [], stale: 0 }) })
+      if (path.startsWith('/api/avatar/') && method === 'HEAD') return Promise.resolve({ ok: false, status: 404, headers: new Headers() })
+      if (path.includes('remotedesktop')) return Promise.resolve({ ok: true, json: async () => ({ devices: [] }) })
+      if (path.includes('artifacts')) return Promise.resolve({ ok: true, json: async () => [] })
+      return Promise.resolve({ ok: true, json: async () => ({}) })
+    }))
+    mount()
+    dispatch({ type: 'connect_status', connected: true })
+    ;(document.querySelector('button[aria-label="Settings"]') as HTMLElement).click()
+    const sw = await vi.waitFor(() => {
+      const el = document.querySelector('[data-plugin="apps"] [data-plugin-switch]') as HTMLButtonElement | null
+      if (!el) throw new Error('plugin switch not rendered')
+      return el
+    })
+    const sidebarLists = () => calls.filter((c) => c === 'GET /api/plugins').length
+    const before = sidebarLists()
+    sw.click()
+    await vi.waitFor(() => {
+      const el = document.querySelector('[data-plugin="apps"] [data-plugin-switch]') as HTMLButtonElement
+      expect(el.getAttribute('aria-checked')).toBe('false')
+    })
+    // chat.ts wires onPluginsChanged to refreshNavLists: one sidebar list
+    // refetch, and only after the PUT and the reload that applied it.
+    expect(sidebarLists()).toBe(before + 1)
+    const put = calls.indexOf('PUT /api/settings/plugins/apps')
+    const reload = calls.indexOf('POST /api/settings/reload')
+    const list = calls.lastIndexOf('GET /api/plugins')
+    expect(put).toBeGreaterThan(-1)
+    expect(reload).toBeGreaterThan(put)
+    expect(list).toBeGreaterThan(reload)
+    vi.stubGlobal('fetch', realFetch)
+  })
   it('an empty config thinking value renders an empty caption, not auto', () => {
     mount()
     dispatch({ type: 'connect_status', connected: true })

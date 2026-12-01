@@ -86,8 +86,12 @@ type HookConfig struct {
 // HookMatcher groups hooks under a tool name pattern.
 // Source: schemas/hooks.ts:194-209 — HookMatcherSchema.
 type HookMatcher struct {
-	Matcher string       `json:"matcher,omitempty"` // exact/pipe/regex pattern (empty = match all)
-	Hooks   []HookConfig `json:"hooks"`
+	Matcher string `json:"matcher,omitempty"` // exact/pipe/regex pattern (empty = match all)
+	// Description is a gbot-side extension (TS HookMatcherSchema carries only
+	// matcher+hooks): a one-line summary the settings plugin list shows under the
+	// event name. Optional, ignored by dispatch.
+	Description string       `json:"description,omitempty"`
+	Hooks       []HookConfig `json:"hooks"`
 	// PluginRoot is set by the plugin loader for env injection at dispatch time.
 	// When non-empty, GBOT_PLUGIN_ROOT is passed as extraEnv to ExecuteHook.
 	PluginRoot string `json:"-"`

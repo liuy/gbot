@@ -23,13 +23,14 @@ import (
 // PluginManifest is the plugin definition read from plugin.json at the plugin
 // root. Source: schemas/plugins.ts — PluginSchema.
 type PluginManifest struct {
-	Name       string                     `json:"name"`
-	Version    string                     `json:"version"`
-	Skills     string                     `json:"skills,omitempty"`     // relative path, e.g. "./skills/"
-	McpServers map[string]json.RawMessage `json:"mcpServers,omitempty"` // inline server definitions (old path form removed)
-	Repls      string                     `json:"repls,omitempty"`      // relative dir of .js files preloaded into the REPL, e.g. "./repl/"
-	UI         string                     `json:"ui,omitempty"`         // relative path of the wui card entry module, e.g. "./ui.js"
-	Protocol   string                     `json:"protocol,omitempty"`   // relative path of the JS module the daemon host runs, e.g. "./protocol.js"
+	Name        string                     `json:"name"`
+	Version     string                     `json:"version"`
+	Description string                     `json:"description,omitempty"` // shown verbatim by the settings plugin list; never translated
+	Skills      string                     `json:"skills,omitempty"`      // relative path, e.g. "./skills/"
+	McpServers  map[string]json.RawMessage `json:"mcpServers,omitempty"`  // inline server definitions (old path form removed)
+	Repls       string                     `json:"repls,omitempty"`       // relative dir of .js files preloaded into the REPL, e.g. "./repl/"
+	UI          string                     `json:"ui,omitempty"`          // relative path of the wui card entry module, e.g. "./ui.js"
+	Protocol    string                     `json:"protocol,omitempty"`    // relative path of the JS module the daemon host runs, e.g. "./protocol.js"
 
 	// Services declares containers gbot manages with docker compose.
 	// Empty means the plugin has nothing to manage.
@@ -206,7 +207,9 @@ func discoverPluginsFromDir(dir string) ([]*ResolvedPlugin, error) {
 
 	var plugins []*ResolvedPlugin
 	for _, entry := range entries {
-		if !entry.IsDir() {
+		// Dotted entries are state, not plugins (.disabled/ markers); a
+		// non-dotted non-plugin dir keeps the warn-and-skip below.
+		if !entry.IsDir() || strings.HasPrefix(entry.Name(), ".") {
 			continue
 		}
 		pluginRoot := filepath.Join(dir, entry.Name())

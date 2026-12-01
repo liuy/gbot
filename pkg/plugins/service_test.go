@@ -935,7 +935,7 @@ func TestServiceOrphanSweep_UnloadablePluginIsNotAnOrphan(t *testing.T) {
 			"plugin.json":      appsServiceManifestJSON,
 			"hooks/hooks.json": `{"hooks": {`,
 		})
-		pieces, err := LoadPluginPiecesTolerant(pluginsDir, nil)
+		pieces, err := LoadPluginPiecesTolerant(pluginsDir)
 		if err != nil {
 			t.Fatalf("LoadPluginPiecesTolerant: %v", err)
 		}

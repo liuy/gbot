@@ -115,6 +115,58 @@ func TestPluginListOnlyServicePlugins(t *testing.T) {
 	}
 }
 
+// A disabled plugin has no live card: with browser's marker beside it the
+// sidebar list carries only nohead, and both again once the marker is gone.
+func TestPluginListSkipsDisabled(t *testing.T) {
+	srv := setupPluginFixture(t)
+	list, err := discoverPluginsFn()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var root string
+	for _, p := range list {
+		if p.Name == "browser" {
+			root = filepath.Dir(p.RootPath)
+		}
+	}
+	if root == "" {
+		t.Fatalf("fixture lacks browser: %+v", list)
+	}
+	marker := plugins.DisabledMarkerPath(root, "browser")
+	if err := os.MkdirAll(filepath.Dir(marker), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(marker, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	names := func() []string {
+		resp, err := http.Get(srv.URL + "/api/plugins")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var cards []pluginCard
+		if err := json.NewDecoder(resp.Body).Decode(&cards); err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, c := range cards {
+			got = append(got, c.Name)
+		}
+		return got
+	}
+	if got := names(); len(got) != 1 || got[0] != "nohead" {
+		t.Errorf("cards = %v, want exactly [nohead] while browser is disabled", got)
+	}
+	if err := os.Remove(marker); err != nil {
+		t.Fatal(err)
+	}
+	if got := names(); len(got) != 2 || got[0] != "browser" || got[1] != "nohead" {
+		t.Errorf("cards = %v, want [browser nohead] once the marker is gone", got)
+	}
+}
+
 func TestPluginListRunningFollowsHub(t *testing.T) {
 	setupPluginFixture(t)
 	oldState := runningState
@@ -222,7 +274,7 @@ func TestResolveUIFileConfinement(t *testing.T) {
 func TestFindPluginByNameValidation(t *testing.T) {
 	setupPluginFixture(t)
 
-	for _, name := range []string{"", "a/b", "../browser", "."} {
+	for _, name := range []string{"", "a/b", "../browser", ".", ".."} {
 		if _, ok := findPluginByName(name); ok {
 			t.Fatalf("name %q must be rejected", name)
 		}

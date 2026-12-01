@@ -192,7 +192,11 @@ func discoverPluginCards(hub *transport.Hub) ([]pluginCard, error) {
 	}
 	var cards []pluginCard
 	for _, p := range list {
-		if p.Manifest == nil || p.Manifest.Protocol == "" {
+		// A disabled plugin's protocol host never boots, so the sidebar must
+		// not offer a card for it (the settings page still lists it, to
+		// re-enable). The marker is looked up beside the plugin, like the
+		// loaders do.
+		if p.Manifest == nil || p.Manifest.Protocol == "" || plugins.IsDisabled(filepath.Dir(p.RootPath), p.Name) {
 			continue
 		}
 		cards = append(cards, pluginCard{

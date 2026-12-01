@@ -9,7 +9,6 @@ import (
 	"syscall"
 	"testing"
 
-	"github.com/liuy/gbot/pkg/config"
 	"github.com/liuy/gbot/pkg/mcp"
 )
 
@@ -41,7 +40,7 @@ func TestLoadPluginPieces_PieceShape(t *testing.T) {
 	writePluginFixture(t, dir, "plug", map[string]string{
 		"plugin.json": `{"name":"plug","version":"1.2.3","mcpServers":{"srv":{"command":"echo"}}}`,
 	})
-	pieces, err := LoadPluginPieces(dir, &config.Config{})
+	pieces, err := LoadPluginPieces(dir)
 	if err != nil {
 		t.Fatalf("LoadPluginPieces: %v", err)
 	}
@@ -83,26 +82,9 @@ func TestLoadPluginPieces_PieceShape(t *testing.T) {
 	}
 }
 
-// cfg == nil means "no gating": every discovered plugin loads.
-func TestLoadPluginPieces_NilConfigLoadsAll(t *testing.T) {
-	dir := t.TempDir()
-	for _, name := range []string{"one", "two"} {
-		writePluginFixture(t, dir, name, map[string]string{
-			"plugin.json":       `{"name":"` + name + `","version":"1.0.0","skills":"./skills/"}`,
-			"skills/s/SKILL.md": "---\nname: s\ndescription: d\n---\nbody\n",
-		})
-	}
-	pieces, err := LoadPluginPieces(dir, nil)
-	if err != nil {
-		t.Fatalf("LoadPluginPieces(nil cfg): %v", err)
-	}
-	if len(pieces) != 2 {
-		t.Errorf("pieces = %d (%v), want both plugins", len(pieces), pieceNames(pieces))
-	}
-}
-
 // A disabled plugin is skipped, not a stop signal: the scan continues to the
-// next plugin (sorted order puts the disabled one first).
+// next plugin (sorted order puts the disabled one first). Removing the marker
+// is the whole re-enable — the same scan loads it again.
 func TestLoadPluginPieces_DisabledDoesNotStopScan(t *testing.T) {
 	dir := t.TempDir()
 	for _, name := range []string{"a_off", "b_on"} {
@@ -111,13 +93,29 @@ func TestLoadPluginPieces_DisabledDoesNotStopScan(t *testing.T) {
 			"skills/s/SKILL.md": "---\nname: s\ndescription: d\n---\nbody\n",
 		})
 	}
-	cfg := &config.Config{Plugins: map[string]bool{"a_off": false}}
-	pieces, err := LoadPluginPieces(dir, cfg)
+	marker := DisabledMarkerPath(dir, "a_off")
+	if err := os.MkdirAll(filepath.Dir(marker), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(marker, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	pieces, err := LoadPluginPieces(dir)
 	if err != nil {
 		t.Fatalf("LoadPluginPieces: %v", err)
 	}
 	if len(pieces) != 1 || pieces[0].Name != "b_on" {
 		t.Errorf("pieces = %v, want exactly [b_on]", pieceNames(pieces))
+	}
+	if err := os.Remove(marker); err != nil {
+		t.Fatal(err)
+	}
+	pieces, err = LoadPluginPieces(dir)
+	if err != nil {
+		t.Fatalf("LoadPluginPieces: %v", err)
+	}
+	if got := pieceNames(pieces); len(got) != 2 || got[0] != "a_off" || got[1] != "b_on" {
+		t.Errorf("pieces = %v, want [a_off b_on] once the marker is gone", got)
 	}
 }
 
@@ -138,7 +136,7 @@ func TestLoadAndInitialize_DiscoverErrorWrapped(t *testing.T) {
 	pluginsDirOverride = blocker
 	defer func() { pluginsDirOverride = "" }()
 
-	_, err := LoadAndInitialize(context.Background(), t.TempDir(), &config.Config{})
+	_, err := LoadAndInitialize(context.Background(), t.TempDir())
 	if err == nil {
 		t.Fatal("LoadAndInitialize must report a discovery failure")
 	}

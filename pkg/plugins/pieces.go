@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/liuy/gbot/pkg/config"
 	"github.com/liuy/gbot/pkg/hooks"
 	"github.com/liuy/gbot/pkg/mcp"
 	"github.com/liuy/gbot/pkg/types"
@@ -51,9 +50,9 @@ func (e *FileError) Unwrap() error { return e.Err }
 // JSON-invalid mcp.json / hooks.json / config.json is an ERROR naming the
 // file — the manual reload's two-phase contract requires failures, not
 // warn-and-skip. Skills, agents and repls keep their tolerant per-item skip
-// semantics (same as startup). cfg gates plugins exactly like
-// LoadAndInitialize.
-func LoadPluginPieces(pluginsDir string, cfg *config.Config) ([]*PluginPieces, error) {
+// semantics (same as startup). A disabled plugin (see IsDisabled) is dropped
+// before any of its files are read, exactly like LoadAndInitialize.
+func LoadPluginPieces(pluginsDir string) ([]*PluginPieces, error) {
 	pluginList, err := discoverPieces(pluginsDir)
 	if err != nil {
 		return nil, err
@@ -61,7 +60,7 @@ func LoadPluginPieces(pluginsDir string, cfg *config.Config) ([]*PluginPieces, e
 
 	var pieces []*PluginPieces
 	for _, plugin := range pluginList {
-		if cfg != nil && !cfg.IsPluginEnabled(plugin.Name) {
+		if skipDisabled(plugin) {
 			continue
 		}
 		p, err := loadPiecesOne(plugin, true)
@@ -79,7 +78,9 @@ func LoadPluginPieces(pluginsDir string, cfg *config.Config) ([]*PluginPieces, e
 // runs such a plugin with nil config/hooks). A plugin that fails for another
 // reason is skipped with a warning. Discovery failures are returned: an empty
 // list read as "no plugins" would make every managed container look orphaned.
-func LoadPluginPiecesTolerant(pluginsDir string, cfg *config.Config) ([]*PluginPieces, error) {
+// A disabled plugin is dropped like in LoadPluginPieces, which is what stops
+// its containers on the next reconcile.
+func LoadPluginPiecesTolerant(pluginsDir string) ([]*PluginPieces, error) {
 	pluginList, err := discoverPieces(pluginsDir)
 	if err != nil {
 		return nil, err
@@ -87,7 +88,7 @@ func LoadPluginPiecesTolerant(pluginsDir string, cfg *config.Config) ([]*PluginP
 
 	var pieces []*PluginPieces
 	for _, plugin := range pluginList {
-		if cfg != nil && !cfg.IsPluginEnabled(plugin.Name) {
+		if skipDisabled(plugin) {
 			continue
 		}
 		p, err := loadPiecesOne(plugin, false)

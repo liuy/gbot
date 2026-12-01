@@ -1,12 +1,15 @@
 package reload
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -899,6 +902,70 @@ func TestPinReload_SecondCycleUnchanged(t *testing.T) {
 	}
 }
 
+// Plugins already on disk when the orchestrator is built are part of its
+// baseline: the first reload must report them unchanged, not as newly loaded.
+func TestPinReload_BootTimePluginsAreUnchangedOnFirstReload(t *testing.T) {
+	env := newReloadTestEnv(t, pinSettings)
+	env.writePlugin(t, "pinplug", map[string]string{
+		"plugin.json":         `{"name":"pinplug","version":"1","skills":"./skills/"}`,
+		"skills/pin/SKILL.md": "---\nname: pin\n---\nbody\n",
+	})
+	orch := env.orchestrator()
+
+	rep := orch.Reload(context.Background())
+	if !rep.Applied {
+		t.Fatalf("reload failed: %+v", rep)
+	}
+	pluginRows := 0
+	for _, f := range rep.Files {
+		if !strings.Contains(f.Path, "pinplug") {
+			continue
+		}
+		pluginRows++
+		if f.Status != StatusUnchanged {
+			t.Errorf("boot-time plugin row = %+v, want unchanged", f)
+		}
+	}
+	if pluginRows == 0 {
+		t.Fatalf("no pinplug rows at all: %+v", rep.Files)
+	}
+	// This harness's boot never registers plugin skills, so the prompt row
+	// legitimately reports the listing change — and nothing else may.
+	var reloaded []string
+	for _, f := range rep.Files {
+		if f.Status == StatusReloaded {
+			reloaded = append(reloaded, f.Path)
+		}
+	}
+	if want := []string{"MEMORY.md · CLAUDE.md"}; !reflect.DeepEqual(reloaded, want) {
+		t.Errorf("reloaded rows = %v, want only %v", reloaded, want)
+	}
+}
+
+// A failed baseline scan is fail-safe — NewOrchestrator still returns and the
+// first reload reports every plugin file as changed — and the warning is the
+// only visible half of that contract.
+func TestPinReload_BaselineScanFailureWarns(t *testing.T) {
+	env := newReloadTestEnv(t, pinSettings)
+	blocker := filepath.Join(t.TempDir(), "plugins")
+	if err := os.WriteFile(blocker, []byte("not a dir"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
+	orch := NewOrchestrator(Deps{WorkingDir: env.work, ProjectDir: env.work, PluginsDir: blocker,
+		EngineMgr: env.engineMgr, Hooks: env.hookSys, SkillReg: env.skillReg, Env: env.holder})
+	if orch == nil {
+		t.Fatal("NewOrchestrator must survive a failed baseline scan")
+	}
+	if !strings.Contains(buf.String(), "msg=\"reload: baseline plugin scan failed") {
+		t.Errorf("want the baseline-scan warning, got %q", buf.String())
+	}
+}
+
 // Phase 4 refreshes every top-level engine and stamps the counter.
 func TestPinReload_RefreshesEnginesCounter(t *testing.T) {
 	env := newReloadTestEnv(t, pinSettings)
@@ -1357,6 +1424,95 @@ func TestReload_ServicesRowAndBackgroundReconcile(t *testing.T) {
 			t.Fatal("the second reload's reconcile never converged")
 		}
 		time.Sleep(5 * time.Millisecond) // REAL-TIME
+	}
+}
+
+// A plugin whose .disabled marker lands between reloads is dropped at Phase 1
+// (LoadPluginPieces' gate) exactly like a removed one: Phase 2 rebuilds the
+// live set without it, and the Manager — handed the same pieces — stops and
+// forgets its containers through stopTrackedNotIn. The difference from
+// removal is that the dir is still there: discovery still lists it, so
+// removing the marker is the whole re-enable.
+func TestReload_DisabledPluginDroppedLikeARemovedOne(t *testing.T) {
+	env := newReloadTestEnv(t, pinSettings)
+	manifest := strings.Replace(servicesPluginJSON, `"services"`, `"skills":"./skills/","services"`, 1)
+	env.writePlugin(t, "svcplug", map[string]string{
+		"plugin.json":         manifest,
+		"skills/pin/SKILL.md": "---\nname: pin\ndescription: d\n---\nbody\n",
+	})
+	runner := &recordingRunner{}
+	// The drain outlives t.Setenv's HOME restore: pin the roots to the test
+	// home so a late reconcile cannot write into the real HOME.
+	mgr := plugins.NewServiceManager(runner, plugins.ManagerOpts{
+		DataDir:  filepath.Join(env.home, ".gbot", "plugins", "data"),
+		CacheDir: filepath.Join(env.home, ".gbot", "cache"),
+	})
+	t.Cleanup(mgr.Close)
+	o := NewOrchestrator(Deps{WorkingDir: env.work, ProjectDir: env.work, PluginsDir: env.plugins,
+		EngineMgr: env.engineMgr, Hooks: env.hookSys, SkillReg: env.skillReg, Env: env.holder, Services: mgr})
+	skillLive := func() bool {
+		for _, c := range o.Env().SkillCmds {
+			if c.Name == "svcplug:pin" {
+				return true
+			}
+		}
+		return false
+	}
+	awaitState := func(want func(st plugins.ServiceState, ok bool) bool, what string) {
+		deadline := time.Now().Add(3 * time.Second) // REAL-TIME: the drain has no completion signal
+		for {                                       // REAL-TIME: polling deadline
+			if st, ok := mgr.State("svcplug", "oc"); want(st, ok) {
+				return
+			}
+			if time.Now().After(deadline) { // REAL-TIME
+				t.Fatalf("Manager never reached %s", what)
+			}
+			time.Sleep(5 * time.Millisecond) // REAL-TIME
+		}
+	}
+
+	rep := o.Reload(context.Background())
+	if !rep.Applied {
+		t.Fatalf("first reload failed: %+v", rep)
+	}
+	requireServicesRows(t, rep, "svcplug", 1)
+	if !skillLive() {
+		t.Fatal("the enabled plugin's skill is not live")
+	}
+	awaitState(func(st plugins.ServiceState, _ bool) bool { return st.State == "crashed" }, "the plugin's first pass")
+
+	marker := plugins.DisabledMarkerPath(env.plugins, "svcplug")
+	if err := os.MkdirAll(filepath.Dir(marker), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(marker, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rep = o.Reload(context.Background())
+	if !rep.Applied {
+		t.Fatalf("reload with the marker failed: %+v", rep)
+	}
+	// Gone from the pieces, so the diff treats it like a removed plugin and
+	// promises the reconcile that stops its containers.
+	requireServicesRows(t, rep, "svcplug", 1)
+	if skillLive() {
+		t.Error("the disabled plugin's skill is still live after the reload")
+	}
+	awaitState(func(_ plugins.ServiceState, ok bool) bool { return !ok }, "stopTrackedNotIn forgetting the disabled plugin")
+	if runner.count(" down -v") != 1 {
+		t.Errorf("down -v commands = %d, want exactly 1 (the disabled plugin's containers)", runner.count(" down -v"))
+	}
+
+	if err := os.Remove(marker); err != nil {
+		t.Fatal(err)
+	}
+	rep = o.Reload(context.Background())
+	if !rep.Applied {
+		t.Fatalf("re-enable reload failed: %+v", rep)
+	}
+	requireServicesRows(t, rep, "svcplug", 1)
+	if !skillLive() {
+		t.Error("the re-enabled plugin's skill is not live after the reload")
 	}
 }
 

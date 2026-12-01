@@ -159,7 +159,7 @@ func NewOrchestrator(d Deps) *Orchestrator {
 func (o *Orchestrator) captureBaseline() {
 	s := snapshot{}
 	s.userRaw, s.projRaw = readSettingsRaw(o.deps.WorkingDir)
-	if pieces, err := plugins.LoadPluginPieces(o.deps.PluginsDir, nil); err != nil {
+	if pieces, err := plugins.LoadPluginPieces(o.deps.PluginsDir); err != nil {
 		slog.Warn("reload: baseline plugin scan failed; first reload will report all plugin files as changed", "error", err)
 	} else {
 		s.plugins = pieces
@@ -237,7 +237,7 @@ func (o *Orchestrator) Reload(ctx context.Context) *Report {
 
 	// ------------------------------------------------------------------
 	// Phase 1 — plugin directories + project .mcp.json.
-	pieces, err := plugins.LoadPluginPieces(d.PluginsDir, cfg)
+	pieces, err := plugins.LoadPluginPieces(d.PluginsDir)
 	if err != nil {
 		row := FileEntry{Status: StatusFailed, ErrLine: err.Error()}
 		if fe, ok := errors.AsType[*plugins.FileError](err); ok {

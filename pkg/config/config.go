@@ -47,10 +47,6 @@ type Config struct {
 	// connector.
 	Web map[string]string `json:"web,omitempty"`
 
-	// Plugins toggles discovered plugins by name. Missing key = enabled
-	// (default). Explicit false = disabled. Used by pkg/plugins.LoadAndInitialize.
-	Plugins map[string]bool `json:"plugins,omitempty"`
-
 	// PprofAddr is the TCP address for the pprof HTTP server. Empty = use
 	// default "localhost:6060". Set GBOT_PPROF_ADDR env to override at
 	// runtime; "off" disables the server entirely.
@@ -501,20 +497,6 @@ func (c *Config) ResolveTTS() (*Provider, string, error) {
 		}
 	}
 	return nil, "", ErrNotAudioProvider
-}
-
-// IsPluginEnabled reports whether a discovered plugin should be loaded.
-// Plugins are enabled by default; only an explicit false in settings.json
-// disables them.
-func (c *Config) IsPluginEnabled(name string) bool {
-	if c.Plugins == nil {
-		return true
-	}
-	enabled, ok := c.Plugins[name]
-	if !ok {
-		return true
-	}
-	return enabled
 }
 
 // BuildModelThinking builds the per-model effort baseline from config:

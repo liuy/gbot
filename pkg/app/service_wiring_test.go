@@ -193,7 +193,7 @@ func writeServicesFiles(t *testing.T, root string, files map[string]string) {
 
 func (e *servicesEnv) pieces(t *testing.T) *plugins.PluginPieces {
 	t.Helper()
-	pieces, err := plugins.LoadPluginPiecesTolerant("", e.holder.Load().Cfg)
+	pieces, err := plugins.LoadPluginPiecesTolerant("")
 	if err != nil {
 		t.Fatalf("LoadPluginPiecesTolerant: %v", err)
 	}
@@ -504,7 +504,7 @@ func TestWireServices_LateSyncSurvivesBrokenDiscovery(t *testing.T) {
 	logs := captureAppLogs(t)
 	e := newServicesEnv(t, &reload.Env{Cfg: &config.Config{}})
 	prev := syncPieces
-	syncPieces = func(string, *config.Config) ([]*plugins.PluginPieces, error) {
+	syncPieces = func(string) ([]*plugins.PluginPieces, error) {
 		return nil, errors.New("plugins: discover: read dir: not a directory")
 	}
 	t.Cleanup(func() { syncPieces = prev })
@@ -529,7 +529,7 @@ func TestWireServices_LateSyncSurvivesBrokenDiscovery(t *testing.T) {
 func TestReconcileAllFromDisk_DiscoverFailureSweepsNothing(t *testing.T) {
 	logs := captureAppLogs(t)
 	e := newServicesEnv(t, &reload.Env{Cfg: &config.Config{}})
-	reconcileAllFromDisk(e.mgr, e.holder)
+	reconcileAllFromDisk(e.mgr)
 	waitForState(t, e.mgr, "ready")
 	if n := e.fake.count("ps -a --filter label=gbot.plugin"); n != 1 {
 		t.Fatalf("scan commands = %d, want exactly 1", n)
@@ -543,7 +543,7 @@ func TestReconcileAllFromDisk_DiscoverFailureSweepsNothing(t *testing.T) {
 	if err := os.WriteFile(dir, []byte("not a dir"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	reconcileAllFromDisk(e.mgr, e.holder)
+	reconcileAllFromDisk(e.mgr)
 	time.Sleep(200 * time.Millisecond) // REAL-TIME: a queued job would issue docker calls within this window
 	if got := len(e.fake.snapshot()); got != before {
 		t.Errorf("commands after failed discover = %d, want %d (no sweep, no enqueue): %v", got, before, e.fake.snapshot()[before:])
@@ -558,7 +558,7 @@ func TestReconcileAllFromDisk_DiscoverFailureSweepsNothing(t *testing.T) {
 	if err := os.Rename(dir+".off", dir); err != nil {
 		t.Fatal(err)
 	}
-	reconcileAllFromDisk(e.mgr, e.holder)
+	reconcileAllFromDisk(e.mgr)
 	deadline := time.Now().Add(3 * time.Second)                            // REAL-TIME: async drain has no completion signal
 	for len(e.fake.snapshot()) < before+7 && time.Now().Before(deadline) { // REAL-TIME
 		time.Sleep(5 * time.Millisecond) // REAL-TIME

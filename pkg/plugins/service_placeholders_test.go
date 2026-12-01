@@ -10,7 +10,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/liuy/gbot/pkg/config"
 	"github.com/liuy/gbot/pkg/mcp"
 )
 
@@ -93,7 +92,7 @@ func TestPlaceholders_ResolveFromDisk(t *testing.T) {
 	writeSecret(t, "apps", "runtimeToken", "R")
 	statePath := writeServiceStateFile(t, "apps", "oc", `{"hostPort":34567}`)
 
-	pieces, err := LoadPluginPieces(dir, &config.Config{})
+	pieces, err := LoadPluginPieces(dir)
 	if err != nil {
 		t.Fatalf("LoadPluginPieces: %v", err)
 	}
@@ -126,7 +125,7 @@ func TestPlaceholders_ResolveFromDisk(t *testing.T) {
 	}
 
 	buf := captureSlog(t)
-	pieces, err = LoadPluginPieces(dir, &config.Config{})
+	pieces, err = LoadPluginPieces(dir)
 	if err != nil {
 		t.Fatalf("LoadPluginPieces without state.json: %v", err)
 	}
@@ -150,7 +149,7 @@ func TestPlaceholders_DropEmptyHeaders(t *testing.T) {
 		writePluginFixture(t, dir, "plug", map[string]string{
 			"plugin.json": `{"name":"plug","version":"1.0.0","mcpServers":{"oc":{"type":"` + typ + `","url":"http://127.0.0.1:1/mcp","headers":{"Authorization":"","X-Keep":"v"}}}}`,
 		})
-		pieces, err := LoadPluginPieces(dir, &config.Config{})
+		pieces, err := LoadPluginPieces(dir)
 		if err != nil {
 			t.Fatalf("LoadPluginPieces(%s): %v", typ, err)
 		}
@@ -340,12 +339,12 @@ func TestLoadPluginPiecesTolerant_KeepsPluginWithBrokenHooks(t *testing.T) {
 		"hooks/hooks.json": `{"hooks": {`,
 	})
 
-	if pieces, err := LoadPluginPieces(dir, &config.Config{}); err == nil || pieces != nil {
+	if pieces, err := LoadPluginPieces(dir); err == nil || pieces != nil {
 		t.Errorf("strict LoadPluginPieces = %v, %v; want an error and nil pieces", pieces, err)
 	}
 
 	buf := captureSlog(t)
-	pieces, err := LoadPluginPiecesTolerant(dir, &config.Config{})
+	pieces, err := LoadPluginPiecesTolerant(dir)
 	if err != nil {
 		t.Fatalf("LoadPluginPiecesTolerant: %v", err)
 	}
@@ -375,7 +374,7 @@ func TestLoadPluginPiecesTolerant_KeepsPluginWithBrokenHooks(t *testing.T) {
 		t.Fatalf("mkdir hooks.json dir: %v", err)
 	}
 	buf = captureSlog(t)
-	pieces, err = LoadPluginPiecesTolerant(dir, &config.Config{})
+	pieces, err = LoadPluginPiecesTolerant(dir)
 	if err != nil {
 		t.Fatalf("LoadPluginPiecesTolerant: %v", err)
 	}
@@ -417,7 +416,7 @@ func TestLoadPluginPiecesTolerant_DropsUnparseableManifest(t *testing.T) {
 	dir := t.TempDir()
 	writePluginFixture(t, dir, "good", map[string]string{"plugin.json": `{"name":"good","version":"1.0.0"}`})
 	writePluginFixture(t, dir, "bad", map[string]string{"plugin.json": `{"name":`})
-	pieces, err := LoadPluginPiecesTolerant(dir, &config.Config{})
+	pieces, err := LoadPluginPiecesTolerant(dir)
 	if err != nil {
 		t.Fatalf("LoadPluginPiecesTolerant: %v", err)
 	}
@@ -434,11 +433,11 @@ func TestLoadPluginPiecesTolerant_ConfigUnreadable(t *testing.T) {
 	writePluginFixture(t, dir, "plug", map[string]string{"plugin.json": `{"name":"plug","version":"1.0.0","protocol":"./protocol.js"}`})
 	writePluginConfig(t, "plug", `{"adminToken":`)
 
-	if _, err := LoadPluginPieces(dir, &config.Config{}); err == nil {
+	if _, err := LoadPluginPieces(dir); err == nil {
 		t.Errorf("strict LoadPluginPieces = nil error, want the config FileError")
 	}
 	buf := captureSlog(t)
-	pieces, err := LoadPluginPiecesTolerant(dir, &config.Config{})
+	pieces, err := LoadPluginPiecesTolerant(dir)
 	if err != nil {
 		t.Fatalf("LoadPluginPiecesTolerant: %v", err)
 	}
@@ -460,7 +459,7 @@ func TestLoadPluginPiecesTolerant_DiscoverError(t *testing.T) {
 	if err := os.WriteFile(blocker, []byte("x"), 0o644); err != nil {
 		t.Fatalf("write %s: %v", blocker, err)
 	}
-	pieces, err := LoadPluginPiecesTolerant(blocker, nil)
+	pieces, err := LoadPluginPiecesTolerant(blocker)
 	if err == nil {
 		t.Fatalf("LoadPluginPiecesTolerant(%q) = %v, want a discovery error", blocker, pieces)
 	}
@@ -472,27 +471,38 @@ func TestLoadPluginPiecesTolerant_DiscoverError(t *testing.T) {
 	}
 }
 
+// The tolerant source applies the same disabled gate: the Manager must not
+// see a disabled plugin's pieces, or its containers would be kept alive.
 func TestLoadPluginPiecesTolerant_DefaultDirAndDisabled(t *testing.T) {
 	dir := t.TempDir()
 	for _, name := range []string{"on", "off"} {
 		writePluginFixture(t, dir, name, map[string]string{"plugin.json": `{"name":"` + name + `","version":"1.0.0"}`})
 	}
+	marker := DisabledMarkerPath(dir, "off")
+	if err := os.MkdirAll(filepath.Dir(marker), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(marker, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
 	pluginsDirOverride = dir
 	defer func() { pluginsDirOverride = "" }()
-	pieces, err := LoadPluginPiecesTolerant("", &config.Config{Plugins: map[string]bool{"off": false}})
+	pieces, err := LoadPluginPiecesTolerant("")
 	if err != nil {
 		t.Fatalf("LoadPluginPiecesTolerant(\"\"): %v", err)
 	}
 	if len(pieces) != 1 || pieces[0].Name != "on" {
 		t.Errorf("pieces = %v, want exactly [on]", pieceNames(pieces))
 	}
-	// nil cfg means "no gating".
-	pieces, err = LoadPluginPiecesTolerant("", nil)
-	if err != nil {
-		t.Fatalf("LoadPluginPiecesTolerant(\"\", nil): %v", err)
+	if err := os.Remove(marker); err != nil {
+		t.Fatal(err)
 	}
-	if len(pieces) != 2 {
-		t.Errorf("pieces = %v, want both plugins", pieceNames(pieces))
+	pieces, err = LoadPluginPiecesTolerant("")
+	if err != nil {
+		t.Fatalf(`LoadPluginPiecesTolerant(""): %v`, err)
+	}
+	if got := pieceNames(pieces); len(got) != 2 || got[0] != "off" || got[1] != "on" {
+		t.Errorf("pieces = %v, want [off on] once the marker is gone", got)
 	}
 	// A piece without a manifest yields an empty, non-nil server map.
 	if got := (&PluginPieces{Name: "x"}).ResolveMcpServers(); got == nil || len(got) != 0 {

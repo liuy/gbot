@@ -379,6 +379,9 @@ function makeFetchHandler(
         return { ok: true, status }
       }
     }
+    if (url === '/api/settings/plugins') {
+      return { ok: true, status: 200, json: async () => ({ plugins: [] }) }
+    }
     throw new Error('unexpected fetch ' + method + ' ' + url)
   })
 }
@@ -1248,8 +1251,9 @@ describe('createSettingsPage', () => {
       .filter((c) => c.className.includes('text-t3'))
       .map((c) => c.textContent)
     // 远程端点 renders on every backend (not bridge-gated); the 工具 (TOOLS)
-    // section sits between DESKTOPS and GENERAL — the Web card's home slot.
-    expect(labels).toEqual(['提供方', '默认模型', '远程端点', '桌面', '工具', '通用'])
+    // section sits between DESKTOPS and GENERAL — the Web card's home slot —
+    // and 插件 (PLUGINS) between 工具 and GENERAL.
+    expect(labels).toEqual(['提供方', '默认模型', '远程端点', '桌面', '工具', '插件', '通用'])
     // Protocol identifiers stay literal — only UI copy is translated.
     const cards = [...page.root.querySelectorAll('[data-provider-card]')] as HTMLElement[]
     expect(cards[0].querySelector('[data-type-badge]')?.textContent).toBe('AUTO')

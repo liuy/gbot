@@ -7,7 +7,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/liuy/gbot/pkg/config"
 	"github.com/liuy/gbot/pkg/mcp"
 )
 
@@ -56,7 +55,7 @@ func TestLoadPluginPieces_ConfigReadAndCopiedToProtocol(t *testing.T) {
 	})
 	writePluginConfig(t, "plug", `{"adminToken":"tok-1","nested":{"port":8443}}`)
 
-	pieces, err := LoadPluginPieces(dir, &config.Config{})
+	pieces, err := LoadPluginPieces(dir)
 	if err != nil {
 		t.Fatalf("LoadPluginPieces: %v", err)
 	}
@@ -91,7 +90,7 @@ func TestLoadPluginPieces_ConfigWithoutProtocol(t *testing.T) {
 	})
 	writePluginConfig(t, "plug", `{"flag":true}`)
 
-	pieces, err := LoadPluginPieces(dir, &config.Config{})
+	pieces, err := LoadPluginPieces(dir)
 	if err != nil {
 		t.Fatalf("LoadPluginPieces: %v", err)
 	}
@@ -115,7 +114,7 @@ func TestLoadPluginPieces_ConfigAbsentIsNil(t *testing.T) {
 		"protocol.js": "var ch = host.channel()",
 	})
 
-	pieces, err := LoadPluginPieces(dir, &config.Config{})
+	pieces, err := LoadPluginPieces(dir)
 	if err != nil {
 		t.Fatalf("LoadPluginPieces: %v", err)
 	}
@@ -149,7 +148,7 @@ func TestLoadPluginPieces_ConfigBlankFileIsNil(t *testing.T) {
 	writePluginConfig(t, "empty", "")
 	writePluginConfig(t, "blank", " \n\t ")
 
-	pieces, err := LoadPluginPieces(dir, &config.Config{})
+	pieces, err := LoadPluginPieces(dir)
 	if err != nil {
 		t.Fatalf("LoadPluginPieces: %v", err)
 	}
@@ -181,7 +180,7 @@ func TestLoadPluginPieces_ConfigRescanRefreshes(t *testing.T) {
 	})
 	cfgPath := writePluginConfig(t, "plug", `{"adminToken":"first"}`)
 
-	pieces, err := LoadPluginPieces(dir, &config.Config{})
+	pieces, err := LoadPluginPieces(dir)
 	if err != nil {
 		t.Fatalf("LoadPluginPieces: %v", err)
 	}
@@ -192,7 +191,7 @@ func TestLoadPluginPieces_ConfigRescanRefreshes(t *testing.T) {
 	if err := os.WriteFile(cfgPath, []byte(`{"adminToken":"second"}`), 0o644); err != nil {
 		t.Fatalf("rewrite %s: %v", cfgPath, err)
 	}
-	pieces, err = LoadPluginPieces(dir, &config.Config{})
+	pieces, err = LoadPluginPieces(dir)
 	if err != nil {
 		t.Fatalf("LoadPluginPieces(rescan): %v", err)
 	}
@@ -215,7 +214,7 @@ func TestLoadPluginPieces_BrokenConfigFailsWithoutDegradationWarn(t *testing.T) 
 	writePluginConfig(t, "plug", `{nope`)
 	buf := captureSlog(t)
 
-	_, err := LoadPluginPieces(dir, &config.Config{})
+	_, err := LoadPluginPieces(dir)
 	if err == nil {
 		t.Fatal("broken config must fail the strict reload path")
 	}
@@ -240,7 +239,7 @@ func TestLoadPluginPieces_ConfigValueShapes(t *testing.T) {
 	})
 
 	writePluginConfig(t, "plug", `null`)
-	pieces, err := LoadPluginPieces(dir, &config.Config{})
+	pieces, err := LoadPluginPieces(dir)
 	if err != nil {
 		t.Fatalf("null config: %v", err)
 	}
@@ -249,7 +248,7 @@ func TestLoadPluginPieces_ConfigValueShapes(t *testing.T) {
 	}
 
 	writePluginConfig(t, "plug", `5`)
-	_, err = LoadPluginPieces(dir, &config.Config{})
+	_, err = LoadPluginPieces(dir)
 	if err == nil {
 		t.Fatal("scalar config must fail")
 	}
@@ -266,7 +265,7 @@ func TestLoadPluginPieces_StrictMcpJSON(t *testing.T) {
 	writePluginFixture(t, dir, "broken", map[string]string{
 		"plugin.json": `{"name":"broken","version":"1.0.0","mcpServers":{"s":{"url":"not-a-valid-config"}}}`,
 	})
-	_, err := LoadPluginPieces(dir, &config.Config{})
+	_, err := LoadPluginPieces(dir)
 	if err == nil {
 		t.Fatal("LoadPluginPieces must fail on an invalid inline server config")
 	}
@@ -283,7 +282,7 @@ func TestLoadPluginPieces_StrictMcpJSON(t *testing.T) {
 	writePluginFixture(t, validDir, "plug", map[string]string{
 		"plugin.json": manifestAll,
 	})
-	pieces, err := LoadPluginPieces(validDir, &config.Config{})
+	pieces, err := LoadPluginPieces(validDir)
 	if err != nil {
 		t.Fatalf("LoadPluginPieces(valid): %v", err)
 	}
@@ -312,7 +311,7 @@ func TestLoadPluginPieces_StrictMcpJSON_EnvInjection(t *testing.T) {
 	writePluginFixture(t, dir, "plug", map[string]string{
 		"plugin.json": manifestAll,
 	})
-	pieces, err := LoadPluginPieces(dir, &config.Config{})
+	pieces, err := LoadPluginPieces(dir)
 	if err != nil {
 		t.Fatalf("LoadPluginPieces(valid): %v", err)
 	}
@@ -348,7 +347,7 @@ func TestLoadPluginPieces_StrictHooksJSON(t *testing.T) {
 		"plugin.json":      `{"name":"badhooks","version":"1.0.0"}`,
 		"hooks/hooks.json": `{"hooks": {`,
 	})
-	_, err := LoadPluginPieces(dir, &config.Config{})
+	_, err := LoadPluginPieces(dir)
 	if err == nil {
 		t.Fatal("LoadPluginPieces must fail on an unparseable hooks.json")
 	}
@@ -368,7 +367,7 @@ func TestLoadPluginPieces_StrictHooksJSON(t *testing.T) {
 		"plugin.json":      `{"name":"bare","version":"1.0.0"}`,
 		"hooks/hooks.json": `{"SessionStart":[{"matcher":"*","hooks":[{"type":"command","command":"echo bare"}]}]}`,
 	})
-	pieces, err := LoadPluginPieces(okDir, &config.Config{})
+	pieces, err := LoadPluginPieces(okDir)
 	if err != nil {
 		t.Fatalf("LoadPluginPieces(wrapper+bare): %v", err)
 	}
@@ -397,7 +396,7 @@ func TestLoadPluginPieces_TolerantSkillsAgents(t *testing.T) {
 		"agents/nameless.md": "---\ndescription: no name\n---\nbody\n",
 		"agents/planner.md":  "---\nname: planner\ndescription: plans\n---\nbody\n",
 	})
-	pieces, err := LoadPluginPieces(dir, &config.Config{})
+	pieces, err := LoadPluginPieces(dir)
 	if err != nil {
 		t.Fatalf("LoadPluginPieces: %v", err)
 	}
@@ -425,14 +424,29 @@ func TestLoadPluginPieces_TolerantSkillsAgents(t *testing.T) {
 	}
 }
 
+// A disabled plugin is skipped before any piece is read. The marker lives in
+// the directory discovery scanned, beside the plugin — so the same scan flips
+// from loading to skipping the moment the marker lands.
 func TestLoadPluginPieces_DisabledPluginSkipped(t *testing.T) {
 	dir := t.TempDir()
 	writePluginFixture(t, dir, "off", map[string]string{
 		"plugin.json":       `{"name":"off","version":"1.0.0","skills":"./skills/"}`,
 		"skills/s/SKILL.md": "---\nname: s\ndescription: d\n---\nbody\n",
 	})
-	cfg := &config.Config{Plugins: map[string]bool{"off": false}}
-	pieces, err := LoadPluginPieces(dir, cfg)
+	pieces, err := LoadPluginPieces(dir)
+	if err != nil {
+		t.Fatalf("LoadPluginPieces: %v", err)
+	}
+	if len(pieces) != 1 || pieces[0].Name != "off" {
+		t.Fatalf("pieces = %v, want [off] while no marker exists", pieceNames(pieces))
+	}
+	if err := os.MkdirAll(filepath.Join(dir, ".disabled"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(DisabledMarkerPath(dir, "off"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	pieces, err = LoadPluginPieces(dir)
 	if err != nil {
 		t.Fatalf("LoadPluginPieces: %v", err)
 	}
@@ -452,7 +466,7 @@ func TestLoadPluginPieces_ExplicitDir(t *testing.T) {
 		"plugin.json":       `{"name":"elsewhere","version":"1.0.0","skills":"./skills/"}`,
 		"skills/s/SKILL.md": "---\nname: s\ndescription: d\n---\nbody\n",
 	})
-	pieces, err := LoadPluginPieces(dir, &config.Config{})
+	pieces, err := LoadPluginPieces(dir)
 	if err != nil {
 		t.Fatalf("LoadPluginPieces: %v", err)
 	}
@@ -469,7 +483,7 @@ func TestLoadPluginPieces_ReplScripts(t *testing.T) {
 		"repl/b.js":      "globalThis.b = 2",
 		"repl/skip.txt":  "not js",
 	})
-	pieces, err := LoadPluginPieces(dir, &config.Config{})
+	pieces, err := LoadPluginPieces(dir)
 	if err != nil {
 		t.Fatalf("LoadPluginPieces: %v", err)
 	}

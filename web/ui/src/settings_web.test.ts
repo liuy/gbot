@@ -73,6 +73,9 @@ function makeFetchHandler(opts: WebMockOptions = {}) {
     if (url.startsWith('/api/avatar/') && method === 'HEAD') {
       return { ok: false, status: 404, headers: new Headers() }
     }
+    if (url === '/api/settings/plugins') {
+      return { ok: true, status: 200, json: async () => ({ plugins: [] }) }
+    }
     throw new Error('unexpected fetch ' + method + ' ' + url)
   })
 }

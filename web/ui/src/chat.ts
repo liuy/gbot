@@ -971,7 +971,11 @@ export function createChat(initial: { connected: boolean }): ChatHandles {
   // sidebar first keeps the gear's tap from leaving both layers open. A
   // language switch swaps the page's text in place (see settings.ts) — no
   // rebuild, so panel state and scroll survive.
-  const settingsPage = createSettingsPage({ onSelfClose: () => shellRef?.hostedSelfClosed() })
+  const settingsPage = createSettingsPage({
+    onSelfClose: () => shellRef?.hostedSelfClosed(),
+    // A plugin flip (once its reload applied) changes the sidebar's live cards.
+    onPluginsChanged: () => refreshNavLists(),
+  })
   root.appendChild(settingsPage.root)
   sidebar.onOpenSettings(() => {
     if (shell.active()) {

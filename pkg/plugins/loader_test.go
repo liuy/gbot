@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/liuy/gbot/pkg/config"
 	"github.com/liuy/gbot/pkg/hooks"
 	"github.com/liuy/gbot/pkg/mcp"
 	"github.com/liuy/gbot/pkg/types"
@@ -816,7 +815,7 @@ func TestLoadAndInitialize_FullPlugin(t *testing.T) {
 	pluginsDirOverride = pluginsDir
 	defer func() { pluginsDirOverride = "" }()
 
-	loaded, err := LoadAndInitialize(context.Background(), base, nil)
+	loaded, err := LoadAndInitialize(context.Background(), base)
 	if err != nil {
 		t.Fatalf("LoadAndInitialize error: %v", err)
 	}
@@ -906,7 +905,7 @@ func TestLoadAndInitialize_NoPlugins(t *testing.T) {
 	pluginsDirOverride = pluginsDir
 	defer func() { pluginsDirOverride = "" }()
 
-	loaded, err := LoadAndInitialize(context.Background(), base, nil)
+	loaded, err := LoadAndInitialize(context.Background(), base)
 	if err != nil {
 		t.Fatalf("LoadAndInitialize error: %v", err)
 	}
@@ -915,9 +914,9 @@ func TestLoadAndInitialize_NoPlugins(t *testing.T) {
 	}
 }
 
-// TestLoadAndInitialize_DisabledPlugin verifies that a plugin listed as
-// false in cfg.Plugins is skipped entirely — no MCP servers, hooks,
-// skills, or agents loaded.
+// TestLoadAndInitialize_DisabledPlugin verifies that a plugin with its
+// .disabled marker is skipped entirely — no MCP servers, hooks, skills, or
+// agents loaded — and that the skip is logged once, naming the plugin.
 func TestLoadAndInitialize_DisabledPlugin(t *testing.T) {
 	base := t.TempDir()
 	pluginsDir := filepath.Join(base, "plugins")
@@ -928,10 +927,16 @@ func TestLoadAndInitialize_DisabledPlugin(t *testing.T) {
 	pluginsDirOverride = pluginsDir
 	defer func() { pluginsDirOverride = "" }()
 
-	cfg := &config.Config{
-		Plugins: map[string]bool{"full-plugin": false},
+	marker := DisabledMarkerPath(pluginsDir, "full-plugin")
+	if err := os.MkdirAll(filepath.Dir(marker), 0o755); err != nil {
+		t.Fatal(err)
 	}
-	loaded, err := LoadAndInitialize(context.Background(), base, cfg)
+	if err := os.WriteFile(marker, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	buf := captureSlog(t)
+	loaded, err := LoadAndInitialize(context.Background(), base)
 	if err != nil {
 		t.Fatalf("LoadAndInitialize error: %v", err)
 	}
@@ -950,11 +955,20 @@ func TestLoadAndInitialize_DisabledPlugin(t *testing.T) {
 	if len(loaded.Agents) != 0 {
 		t.Errorf("Agents count = %d, want 0 (plugin disabled)", len(loaded.Agents))
 	}
+	if len(loaded.EnvVars) != 0 {
+		t.Errorf("EnvVars = %v, want none for a disabled plugin", loaded.EnvVars)
+	}
+	if n := strings.Count(buf.String(), `msg="plugins: skip disabled" name=full-plugin`); n != 1 {
+		t.Errorf("skip lines = %d, want exactly 1:\n%s", n, buf.String())
+	}
+	if strings.Contains(buf.String(), `msg="plugins: loading"`) {
+		t.Errorf("a disabled plugin must never reach the loading line:\n%s", buf.String())
+	}
 }
 
-// TestLoadAndInitialize_ExplicitlyEnabled verifies that a plugin listed
-// as true in cfg.Plugins loads normally.
-func TestLoadAndInitialize_ExplicitlyEnabled(t *testing.T) {
+// TestLoadAndInitialize_EnabledAfterMarkerRemoved: re-enabling is deleting
+// the marker — the same scan then loads the plugin normally.
+func TestLoadAndInitialize_EnabledAfterMarkerRemoved(t *testing.T) {
 	base := t.TempDir()
 	pluginsDir := filepath.Join(base, "plugins")
 
@@ -964,10 +978,20 @@ func TestLoadAndInitialize_ExplicitlyEnabled(t *testing.T) {
 	pluginsDirOverride = pluginsDir
 	defer func() { pluginsDirOverride = "" }()
 
-	cfg := &config.Config{
-		Plugins: map[string]bool{"full-plugin": true},
+	marker := DisabledMarkerPath(pluginsDir, "full-plugin")
+	if err := os.MkdirAll(filepath.Dir(marker), 0o755); err != nil {
+		t.Fatal(err)
 	}
-	loaded, err := LoadAndInitialize(context.Background(), base, cfg)
+	if err := os.WriteFile(marker, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if loaded, err := LoadAndInitialize(context.Background(), base); err != nil || len(loaded.McpServers) != 0 {
+		t.Fatalf("disabled load = %+v, %v; want no servers", loaded, err)
+	}
+	if err := os.Remove(marker); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := LoadAndInitialize(context.Background(), base)
 	if err != nil {
 		t.Fatalf("LoadAndInitialize error: %v", err)
 	}
@@ -991,10 +1015,14 @@ func TestLoadAndInitialize_PartialDisable(t *testing.T) {
 	pluginsDirOverride = pluginsDir
 	defer func() { pluginsDirOverride = "" }()
 
-	cfg := &config.Config{
-		Plugins: map[string]bool{"alpha": false},
+	marker := DisabledMarkerPath(pluginsDir, "alpha")
+	if err := os.MkdirAll(filepath.Dir(marker), 0o755); err != nil {
+		t.Fatal(err)
 	}
-	loaded, err := LoadAndInitialize(context.Background(), base, cfg)
+	if err := os.WriteFile(marker, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := LoadAndInitialize(context.Background(), base)
 	if err != nil {
 		t.Fatalf("LoadAndInitialize error: %v", err)
 	}
@@ -1017,7 +1045,7 @@ func TestLoadAndInitialize_MissingPluginDir(t *testing.T) {
 	pluginsDirOverride = "/nonexistent/path/plugins"
 	defer func() { pluginsDirOverride = "" }()
 
-	loaded, err := LoadAndInitialize(context.Background(), "/tmp", nil)
+	loaded, err := LoadAndInitialize(context.Background(), "/tmp")
 	if err != nil {
 		t.Fatalf("LoadAndInitialize error: %v", err)
 	}
@@ -1050,7 +1078,7 @@ func TestLoadAndInitialize_BrokenPlugin_FailOpen(t *testing.T) {
 	pluginsDirOverride = pluginsDir
 	defer func() { pluginsDirOverride = "" }()
 
-	loaded, err := LoadAndInitialize(context.Background(), base, nil)
+	loaded, err := LoadAndInitialize(context.Background(), base)
 	if err != nil {
 		t.Fatalf("LoadAndInitialize error: %v", err)
 	}
@@ -1367,7 +1395,7 @@ func TestLoadAndInitialize_DiscoverError(t *testing.T) {
 	_ = os.Setenv("HOME", "")
 	defer func() { _ = os.Setenv("HOME", origHome) }()
 
-	_, err := LoadAndInitialize(context.Background(), "/tmp", nil)
+	_, err := LoadAndInitialize(context.Background(), "/tmp")
 	if err == nil {
 		t.Fatal("expected error when DiscoverPlugins fails")
 	}
@@ -1564,7 +1592,7 @@ func TestLoadProtocolsBranch(t *testing.T) {
 	}
 	pluginsDirOverride = pluginsDir
 	defer func() { pluginsDirOverride = "" }()
-	loaded, err := LoadAndInitialize(context.Background(), base, nil)
+	loaded, err := LoadAndInitialize(context.Background(), base)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1607,7 +1635,7 @@ func TestLoadProtocolsBranchCarriesConfig(t *testing.T) {
 	pluginsDirOverride = pluginsDir
 	defer func() { pluginsDirOverride = "" }()
 
-	loaded, err := LoadAndInitialize(context.Background(), base, nil)
+	loaded, err := LoadAndInitialize(context.Background(), base)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1622,7 +1650,7 @@ func TestLoadProtocolsBranchCarriesConfig(t *testing.T) {
 		[]byte(`{"adminToken":"boot-secret"}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	loaded, err = LoadAndInitialize(context.Background(), base, nil)
+	loaded, err = LoadAndInitialize(context.Background(), base)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1640,7 +1668,7 @@ func TestLoadProtocolsBranchCarriesConfig(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dataDir, "config.json"), []byte(`{nope`), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	loaded, err = LoadAndInitialize(context.Background(), base, nil)
+	loaded, err = LoadAndInitialize(context.Background(), base)
 	if err != nil {
 		t.Fatalf("broken config must not fail the boot path: %v", err)
 	}
@@ -1678,7 +1706,7 @@ func TestBootProtocolSkipsConfigForProtocolless(t *testing.T) {
 	defer func() { pluginsDirOverride = "" }()
 
 	buf := captureSlog(t)
-	loaded, err := LoadAndInitialize(context.Background(), base, nil)
+	loaded, err := LoadAndInitialize(context.Background(), base)
 	if err != nil {
 		t.Fatalf("protocol-less plugin with broken config must not fail boot: %v", err)
 	}

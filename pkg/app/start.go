@@ -195,7 +195,7 @@ func Start(opts Options) (*Instance, error) {
 
 	agent.InitLoader(workingDir)
 
-	loadedPlugins, pluginErr := plugins.LoadAndInitialize(context.Background(), workingDir, cfg)
+	loadedPlugins, pluginErr := plugins.LoadAndInitialize(context.Background(), workingDir)
 	if pluginErr != nil {
 		slog.Warn("main: plugin loading failed", "error", pluginErr)
 	}
@@ -609,7 +609,7 @@ func Start(opts Options) (*Instance, error) {
 	})
 	// The orphan scan and first reconcile can wait on docker for minutes;
 	// the daemon must be interactive before that.
-	go reconcileAllFromDisk(svcMgr, holder)
+	go reconcileAllFromDisk(svcMgr)
 	var sessionID string
 	if store != nil {
 		sessionID = restoreEngines(restoreEnginesDeps{
@@ -790,6 +790,7 @@ func Start(opts Options) (*Instance, error) {
 			wc.SetTransport(transportHub)
 		}
 		wui.RegisterPluginRoutes(wsMux, transportHub)
+		wui.RegisterPluginSettingsRoutes(wsMux, svcMgr.State)
 		wui.RegisterArtifactRoutes(wsMux, filepath.Join(projectDir, tool.ArtifactDirName), wc.ObserveLLM)
 		wui.RegisterSettingsRoutes(wsMux)
 		wui.RegisterAvatarRoutes(wsMux)

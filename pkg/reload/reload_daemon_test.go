@@ -46,7 +46,7 @@ func buildDaemonStartup(t *testing.T, env *reloadTestEnv) (*Orchestrator, string
 		t.Fatalf("ResolvePrimary: %v", err)
 	}
 
-	loadedPlugins, err := plugins.LoadAndInitialize(context.Background(), env.work, cfg)
+	loadedPlugins, err := plugins.LoadAndInitialize(context.Background(), env.work)
 	if err != nil {
 		t.Fatalf("LoadAndInitialize: %v", err)
 	}

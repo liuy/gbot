@@ -2195,6 +2195,7 @@ func TestPinStart_WuiRoutesMounted(t *testing.T) {
 	// path → method (probe expects != 404; the handlers' own error shapes vary)
 	probes := []struct{ method, path string }{
 		{"GET", "/api/settings/providers"},     // RegisterSettingsRoutes
+		{"GET", "/api/settings/plugins"},       // RegisterPluginSettingsRoutes
 		{"PUT", "/api/avatar/agent"},           // RegisterAvatarRoutes (GET of unknown who 404s by design)
 		{"GET", "/api/settings/remotedesktop"}, // RegisterRemoteDesktopRoutes
 		{"GET", "/wui/vnc/pinvnc"},             // RegisterVNCProxyRoutes (device registered below)
@@ -2305,6 +2306,7 @@ func TestPinStart_WuiRoutesServeJSON(t *testing.T) {
 		{"GET", "/api/plugins", "RegisterPluginRoutes"},
 		{"GET", "/api/artifacts", "RegisterArtifactRoutes"},
 		{"GET", "/api/settings/providers", "RegisterSettingsRoutes"},
+		{"GET", "/api/settings/plugins", "RegisterPluginSettingsRoutes"},
 		{"PUT", "/api/avatar/agent", "RegisterAvatarRoutes"},
 		{"GET", "/api/logs", "RegisterLogRoutes"},
 		{"POST", "/api/tts", "RegisterTTSRoutes"},

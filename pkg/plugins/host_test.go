@@ -20,7 +20,6 @@ import (
 
 	"github.com/gorilla/websocket"
 
-	"github.com/liuy/gbot/pkg/config"
 	"github.com/liuy/gbot/pkg/transport"
 )
 
@@ -199,7 +198,7 @@ ch.onMessage(function(m) { ch.send(host.config.adminToken) })
 	})
 	writePluginConfig(t, "cfgplug", `{"adminToken":"secret-1"}`)
 
-	pieces, err := LoadPluginPieces(dir, &config.Config{})
+	pieces, err := LoadPluginPieces(dir)
 	if err != nil {
 		t.Fatalf("LoadPluginPieces: %v", err)
 	}
