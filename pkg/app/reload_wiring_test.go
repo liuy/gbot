@@ -328,3 +328,202 @@ func TestStart_ReloadRouteRegistered(t *testing.T) {
 		}
 	}
 }
+
+// TestStart_ReloadStatusRoutesRegistered proves the lazy status surface end
+// to end: real listener → mux → source tracker → real temp-HOME files →
+// HTTP JSON. The cold-start shape mirrors the Go tracker test: only the four
+// always-present sources emit rows, walk sources stay hidden with no
+// CLAUDE.md/AGENTS.md anywhere in the temp HOME or project.
+func TestStart_ReloadStatusRoutesRegistered(t *testing.T) {
+	t.Setenv("HOME", reloadHome(t, "32k"))
+	port := freeTCPPort(t)
+	t.Setenv("GBOT_WS_ADDR", "127.0.0.1:"+port)
+	startInTempProject(t)
+
+	type startResult struct {
+		inst *Instance
+		err  error
+	}
+	res := make(chan startResult, 1)
+	go func() {
+		inst, err := Start(Options{NoTUI: true})
+		res <- startResult{inst, err}
+	}()
+	var started *Instance
+	t.Cleanup(func() {
+		inst := started
+		if inst == nil {
+			select {
+			case r := <-res:
+				inst = r.inst
+			case <-time.After(2 * time.Second):
+			}
+		}
+		if inst == nil {
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		inst.LSPReg.Shutdown(ctx)
+	})
+	base := "http://127.0.0.1:" + port
+	timeout := time.After(5 * time.Second)
+	var st reload.Status
+	for {
+		resp, err := http.Get(base + "/api/reload/status")
+		if err == nil {
+			body, readErr := io.ReadAll(resp.Body)
+			closeErr := resp.Body.Close()
+			if closeErr != nil {
+				t.Logf("close status body: %v", closeErr)
+			}
+			if readErr != nil {
+				t.Fatalf("read status body: %v", readErr)
+			}
+			if resp.StatusCode != http.StatusOK {
+				t.Fatalf("GET /api/reload/status status = %d, want 200", resp.StatusCode)
+			}
+			if err := json.Unmarshal(body, &st); err != nil {
+				t.Fatalf("decode status: %v", err)
+			}
+			break
+		}
+		select {
+		case <-timeout:
+			t.Fatalf("route never answered: %v", err)
+		case r := <-res:
+			if r.err != nil {
+				t.Fatalf("Start failed: %v", r.err)
+			}
+			started = r.inst
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+
+	byID := map[reload.SourceID]reload.Source{}
+	for _, s := range st.Sources {
+		byID[s.ID] = s
+		if strings.HasPrefix(string(s.ID), "claude_md_") || strings.HasPrefix(string(s.ID), "agents_md_") {
+			t.Errorf("cold start must hide walk sources, got row %q (%s)", s.ID, s.State)
+		}
+	}
+	want := map[string]reload.SourceState{
+		"settings_json": reload.StateSynced,
+		"memory_md":     reload.StateMissing,
+		"system_md":     reload.StateBuiltin,
+		"soul_md":       reload.StateBuiltin,
+	}
+	if len(st.Sources) != len(want) {
+		t.Fatalf("sources = %d rows, want %d: %+v", len(st.Sources), len(want), st.Sources)
+	}
+	for id, state := range want {
+		s, ok := byID[reload.SourceID(id)]
+		if !ok {
+			t.Errorf("missing row %q, have %v", id, st.Sources)
+			continue
+		}
+		if s.State != state {
+			t.Errorf("%s state = %q, want %q", id, s.State, state)
+		}
+	}
+	if st.Stale != 0 {
+		t.Errorf("Stale = %d, want 0 on cold start", st.Stale)
+	}
+
+	resp, err := http.Get(base + "/api/reload/content?id=settings_json")
+	if err != nil {
+		t.Fatalf("GET content: %v", err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("content status = %d, want 200", resp.StatusCode)
+	}
+	var c reload.SourceContent
+	if err := json.Unmarshal(body, &c); err != nil {
+		t.Fatalf("decode content: %v", err)
+	}
+	if !strings.Contains(c.Content, `"max_tokens":"32k"`) {
+		t.Errorf("settings content = %.120q, want the 32k fixture bytes", c.Content)
+	}
+
+	resp2, err := http.Get(base + "/api/reload/content?id=nope")
+	if err != nil {
+		t.Fatalf("GET unknown content: %v", err)
+	}
+	_ = resp2.Body.Close()
+	if resp2.StatusCode != http.StatusBadRequest {
+		t.Errorf("unknown id status = %d, want 400", resp2.StatusCode)
+	}
+
+	// The orchestrator's Deps.Sources wiring: an applied reload must
+	// reinstall the tracker snapshot, so a file edited after Start reads
+	// synced again. A dropped Deps field leaves the tracker at its
+	// construction-time snap and the row would stay stale.
+	settingsPath := filepath.Join(os.Getenv("HOME"), ".gbot", "settings.json")
+	fresh, err := os.ReadFile(settingsPath)
+	if err != nil {
+		t.Fatalf("read settings: %v", err)
+	}
+	if err := os.WriteFile(settingsPath, fresh, 0o600); err != nil {
+		t.Fatalf("touch settings: %v", err)
+	}
+	// Pin the mtime forward: a same-byte rewrite inside one coarse clock
+	// tick would leave the row synced and let the POST-below pass with a
+	// dropped Deps.Sources. The pre-POST stale check is the proof that the
+	// tracker saw the edit at all.
+	future := time.Now().Add(time.Hour) // REAL-TIME: mtime must sit ahead of the real file clock
+	if err := os.Chtimes(settingsPath, future, future); err != nil {
+		t.Fatalf("chtimes settings: %v", err)
+	}
+	respPre, err := http.Get(base + "/api/reload/status")
+	if err != nil {
+		t.Fatalf("GET status after touch: %v", err)
+	}
+	bodyPre, _ := io.ReadAll(respPre.Body)
+	_ = respPre.Body.Close()
+	var stPre reload.Status
+	if err := json.Unmarshal(bodyPre, &stPre); err != nil {
+		t.Fatalf("decode status after touch: %v", err)
+	}
+	if stPre.Stale != 1 {
+		t.Fatalf("Stale after touch = %d, want 1 (settings_json must read stale before any reload)", stPre.Stale)
+	}
+	resp3, err := http.Post(base+"/api/settings/reload", "application/json", strings.NewReader("{}"))
+	if err != nil {
+		t.Fatalf("POST reload: %v", err)
+	}
+	body3, _ := io.ReadAll(resp3.Body)
+	_ = resp3.Body.Close()
+	if resp3.StatusCode != http.StatusOK {
+		t.Fatalf("POST reload status = %d", resp3.StatusCode)
+	}
+	var rep3 reload.Report
+	if err := json.Unmarshal(body3, &rep3); err != nil {
+		t.Fatalf("decode reload report: %v", err)
+	}
+	if !rep3.Applied {
+		t.Fatalf("reload must apply, got %+v", rep3)
+	}
+	resp4, err := http.Get(base + "/api/reload/status")
+	if err != nil {
+		t.Fatalf("GET status after reload: %v", err)
+	}
+	body4, _ := io.ReadAll(resp4.Body)
+	_ = resp4.Body.Close()
+	if resp4.StatusCode != http.StatusOK {
+		t.Fatalf("GET status after reload = %d", resp4.StatusCode)
+	}
+	var st4 reload.Status
+	if err := json.Unmarshal(body4, &st4); err != nil {
+		t.Fatalf("decode status: %v", err)
+	}
+	if st4.Stale != 0 {
+		t.Errorf("Stale = %d after an applied reload, want 0 (Deps.Sources reinstall)", st4.Stale)
+	}
+	for _, src := range st4.Sources {
+		if src.ID == reload.SrcSettingsJSON && src.State != reload.StateSynced {
+			t.Errorf("settings_json = %q after reload, want synced", src.State)
+		}
+	}
+}

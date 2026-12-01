@@ -46,6 +46,7 @@ type reloadTestEnv struct {
 	hookSys   *hooks.Hooks
 	holder    *EnvHolder
 	engineMgr *engine.EngineManager
+	sources   *SourceTracker
 }
 
 func writeSettingsFile(t *testing.T, home, content string) {
@@ -144,6 +145,7 @@ func (e *reloadTestEnv) orchestrator() *Orchestrator {
 		Hooks:      e.hookSys,
 		SkillReg:   e.skillReg,
 		Env:        e.holder,
+		Sources:    e.sources,
 	})
 }
 
@@ -1444,5 +1446,96 @@ func TestPinReload_LateRegistrySurvivesEmptySwap(t *testing.T) {
 	}
 	if env.holder.Load().McpReg != lateReg {
 		t.Error("swap dropped the registry a late registration installed")
+	}
+}
+
+// ---------------------------------------------------------------------------
+// SourceTracker wiring (Deps.Sources)
+// ---------------------------------------------------------------------------
+
+// The scan stamped at the START of Reload is the one installed after an
+// applied reload: a file that changes between that scan and the engine's read
+// (driven here through the afterValidate seam) must surface stale — the
+// engine holds bytes the snapshot never saw. An end-of-reload scan would
+// install v3 and wrongly show synced.
+func TestReload_InstallsStartOfReloadSourceScan(t *testing.T) {
+	env := newReloadTestEnv(t, settingsA)
+	claude := filepath.Join(env.work, "CLAUDE.md")
+	writeFileT(t, claude, "v1")
+	if err := os.Chtimes(claude, stampT0, stampT0); err != nil {
+		t.Fatalf("chtimes: %v", err)
+	}
+	env.sources = NewSourceTracker(env.work)
+	// A touch between tracker construction and orchestrator wiring must be
+	// absorbed by the baseline rescan (captureBaseline); a tracker snap left
+	// at construction time would surface stale right below.
+	writeFileT(t, claude, "v1")
+	if err := os.Chtimes(claude, stampT1, stampT1); err != nil {
+		t.Fatalf("chtimes: %v", err)
+	}
+	orch := env.orchestrator()
+	if r := row(t, env.sources.Status(), SrcClaudeProject); r.State != StateSynced {
+		t.Fatalf("pre-reload claude_md_project = %q, want synced (baseline rescan)", r.State)
+	}
+
+	writeFileT(t, claude, "v2")
+	at := stampT1.Add(time.Minute)
+	if err := os.Chtimes(claude, at, at); err != nil {
+		t.Fatalf("chtimes: %v", err)
+	}
+	if st := env.sources.Status(); st.Stale != 1 {
+		t.Fatalf("Stale = %d before reload, want 1", st.Stale)
+	}
+
+	orch.afterValidate = func() {
+		writeFileT(t, claude, "v3")
+		at := stampT0.Add(2 * time.Hour)
+		if err := os.Chtimes(claude, at, at); err != nil {
+			t.Errorf("chtimes: %v", err)
+		}
+	}
+	rep := orch.Reload(context.Background())
+	if !rep.Applied {
+		t.Fatalf("reload must apply, aborted: %s", rep.Err)
+	}
+	if r := row(t, env.sources.Status(), SrcClaudeProject); r.State != StateStale {
+		t.Errorf("claude_md_project after reload = %q, want stale (snapshot = the v2 the start scan saw; disk = v3)", r.State)
+	}
+
+	// Second reload with no further edits: the start scan sees v3 and the
+	// install after apply clears the row — the hot path closes.
+	orch.afterValidate = nil
+	rep = orch.Reload(context.Background())
+	if !rep.Applied {
+		t.Fatalf("second reload must apply, aborted: %s", rep.Err)
+	}
+	if st := env.sources.Status(); st.Stale != 0 {
+		t.Errorf("Stale = %d after second reload, want 0", st.Stale)
+	}
+	if r := row(t, env.sources.Status(), SrcClaudeProject); r.State != StateSynced {
+		t.Errorf("claude_md_project after second reload = %q, want synced", r.State)
+	}
+}
+
+// An aborted reload must not install anything: the loaded snapshot stays, so
+// the pending change keeps showing stale. Chtimes pins the rewrite a fixed
+// hour away from the fixture's real-now mtime, immune to fs granularity.
+func TestReload_AbortKeepsLoadedSourceSnapshot(t *testing.T) {
+	env := newReloadTestEnv(t, settingsA)
+	env.sources = NewSourceTracker(env.work)
+	orch := env.orchestrator()
+
+	bad := filepath.Join(env.home, ".gbot", "settings.json")
+	writeFileT(t, bad, `{"providers":[`)
+	if err := os.Chtimes(bad, stampT1, stampT1); err != nil {
+		t.Fatalf("chtimes: %v", err)
+	}
+
+	rep := orch.Reload(context.Background())
+	if rep.Applied || rep.Phase != 0 {
+		t.Fatalf("Applied=%v Phase=%d, want abort at phase 0", rep.Applied, rep.Phase)
+	}
+	if r := row(t, env.sources.Status(), SrcSettingsJSON); r.State != StateStale {
+		t.Errorf("settings_json after abort = %q, want stale (abort must not install the start scan)", r.State)
 	}
 }

@@ -122,14 +122,6 @@ export async function postRestart(): Promise<{ status: number; error?: string; r
   return { status: res.status }
 }
 
-// The on-disk settings.json verbatim ("" when the file does not exist yet).
-export async function fetchRawSettings(): Promise<string> {
-  const res = await fetch('/api/settings/raw')
-  if (!res.ok) throw new Error(`settings fetch failed: ${res.status}`)
-  const body = (await res.json()) as { raw: string }
-  return body.raw
-}
-
 // Manual config reload (daemon-side two-phase reload) — request→report.
 export interface ReloadFileEntry {
   path: string
@@ -153,6 +145,47 @@ export async function postReloadConfig(): Promise<ReloadReport> {
   const res = await fetch('/api/settings/reload', { method: 'POST', headers: jsonHeaders })
   if (!res.ok) throw new Error(`reload failed: ${res.status}`)
   return res.json()
+}
+
+// Lazy reload status — the daemon stats the config sources against its
+// load-time snapshot on demand (settings open / row expand / after a
+// reload); nothing watches files in the background.
+export type ReloadScope = 'global' | 'project' | 'memory'
+export type ReloadSourceState = 'synced' | 'stale' | 'builtin' | 'missing'
+export interface ReloadSource {
+  id: string
+  name: string
+  scope: ReloadScope
+  state: ReloadSourceState
+  paths: string[]
+}
+export interface ReloadStatus {
+  sources: ReloadSource[]
+  stale: number
+}
+
+export interface ReloadContent {
+  id: string
+  state: ReloadSourceState
+  content: string
+}
+
+export async function fetchReloadStatus(): Promise<ReloadStatus> {
+  const res = await fetch('/api/reload/status')
+  if (!res.ok) throw new Error(`reload status failed: ${res.status}`)
+  const body = (await res.json()) as ReloadStatus
+  // Boundary check: a reply that is not a status envelope must land as
+  // "Unknown" in the row meta, never as a render crash on undefined rows.
+  if (!Array.isArray(body.sources) || typeof body.stale !== 'number') {
+    throw new Error('malformed reload status')
+  }
+  return body
+}
+
+export async function fetchReloadContent(id: string): Promise<ReloadContent> {
+  const res = await fetch(`/api/reload/content?id=${encodeURIComponent(id)}`)
+  if (!res.ok) throw new Error(`reload content failed: ${res.status}`)
+  return (await res.json()) as ReloadContent
 }
 
 export async function saveSettings(providers: SettingsProvider[]): Promise<void> {
@@ -366,15 +399,6 @@ interface KVRow {
   v: string
 }
 
-const NOTE_KEYS: Record<string, 'configNoteNextRequest' | 'configNoteNewSessions'> = {
-  effectiveNextRequest: 'configNoteNextRequest',
-  newSessionsOnly: 'configNoteNewSessions',
-}
-const noteKeyText = (key: string): string => {
-  const k = NOTE_KEYS[key]
-  return k ? t(k) : key
-}
-
 export function createSettingsPage(opts: { onSelfClose?: () => void } = {}): SettingsPageHandles {
   // ------------------------------------------------------------------ state
   let payload: SettingsPayload = { providers: [], default: { provider: '', model: '' } }
@@ -430,7 +454,7 @@ export function createSettingsPage(opts: { onSelfClose?: () => void } = {}): Set
   // 44px content row under the status-bar strip, on the element itself
   // rather than a wrapper: border-box height = 44px + the inset, so the
   // header's own padding (and card-bg) still frosts the strip, the back /
-  // title / JSON row stays flat, and the desktop pane (inset 0) gets the
+  // title row stays flat, and the desktop pane (inset 0) gets the
   // same 44px as the chat header.
   const hdr = createElement(
     'div',
@@ -442,12 +466,7 @@ export function createSettingsPage(opts: { onSelfClose?: () => void } = {}): Set
   })
   backBtn.append(renderIcon('chevron-left'))
   const titleEl = createNode('div', { className: 'text-base font-semibold flex-1', ...L('settingsTitle', { 'data-title': '' }) })
-  const jsonAction = createNode('div', {
-    className: 'text-blue text-[13px] cursor-pointer select-none px-0.5',
-    text: 'JSON',
-    attrs: { 'data-json-action': '' },
-  })
-  hdr.append(backBtn, titleEl, jsonAction)
+  hdr.append(backBtn, titleEl)
 
   // ------------------------------------------------------------------ home
   const homeScreen = createElement('div', '')
@@ -919,6 +938,252 @@ export function createSettingsPage(opts: { onSelfClose?: () => void } = {}): Set
     if (!open) hljsPanel.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
   })
 
+  // ------------------------------------------------------ config files row
+  // GENERAL's fifth row (prototype: right after Highlights). The panel lists
+  // the daemon's config sources with a synced/stale/builtin mark, a row click
+  // expands the read-only file in place, and the CTA reuses the full
+  // two-phase reload (plugins included) — the per-source rows, re-read after
+  // the POST, ARE the report; only failed rows and an abort's err line are
+  // spelled out separately.
+  const RELOAD_SCOPE_KEY: Record<ReloadScope, StaticKey> = {
+    global: 'configScopeGlobal',
+    project: 'configScopeProject',
+    memory: 'configScopeMemory',
+  }
+  const RELOAD_STATE_KEY: Record<ReloadSourceState, StaticKey> = {
+    synced: 'configStateSynced',
+    stale: 'configStateStale',
+    builtin: 'configStateBuiltin',
+    missing: 'configStateMissing',
+  }
+  const reloadMeta = createNode('span', {
+    className: 'text-[12px] text-t2',
+    text: '…',
+    attrs: { 'data-reload-meta': '' },
+  })
+  const reloadRow = generalRow('configFilesRow', reloadMeta)
+  reloadRow.row.setAttribute('data-reload-row', '')
+  const reloadPanel = createElement('div', 'hidden px-3.5 pb-3')
+  reloadPanel.setAttribute('data-reload-panel', '')
+  const reloadFileList = createElement('div', '')
+  const reloadBtn = createNode('button', {
+    // iOS-style action row: full-width centered blue text under the list,
+    // hairline on top, no box — the user's pick over sm outline (A–E
+    // variants in artifacts/settings-reload-button-variants.html).
+    className:
+      'block w-full pt-3 pb-1 text-[13px] font-medium text-blue text-center cursor-pointer border-t border-hairline disabled:opacity-50',
+    ...L('configReloadBtn', { type: 'button', 'data-config-reload': '' }),
+  }) as HTMLButtonElement
+  const reloadOutcome = createElement('div', 'hidden mt-2')
+  reloadOutcome.setAttribute('data-config-report', '')
+  const reloadBanner = createNode('div', {
+    className: 'text-xs leading-relaxed',
+    attrs: { 'data-config-banner': '' },
+  })
+  const reloadErrLine = createNode('div', {
+    className: 'hidden font-mono text-[11px] text-red mt-1 break-words',
+    attrs: { 'data-config-err': '' },
+  })
+  const reloadFailRows = createElement('div', '')
+  reloadOutcome.append(reloadBanner, reloadErrLine, reloadFailRows)
+  reloadPanel.append(reloadFileList, reloadBtn, reloadOutcome)
+
+  let reloadStatusSeq = 0
+  const reloadContentSeqs = new Map<string, number>()
+  let reloadInFlight = false
+  let reloadDoneTimer: number | undefined
+
+  const renderReloadMeta = (kind: 'stale' | 'synced' | 'unknown', n = 0) => {
+    reloadMeta.className = 'text-[12px] ' + (kind === 'stale' ? 'text-amber' : 'text-t3')
+    if (kind === 'stale') {
+      reloadMeta.textContent = t('configPendingCount')(n)
+      reloadMeta.setAttribute('data-i18n', 'configPendingCount')
+      reloadMeta.setAttribute('data-i18n-arg', String(n))
+      return
+    }
+    reloadMeta.removeAttribute('data-i18n-arg')
+    const key: StaticKey = kind === 'synced' ? 'configStateSynced' : 'configStateUnknown'
+    reloadMeta.textContent = t(key)
+    reloadMeta.setAttribute('data-i18n', key)
+  }
+
+  const reloadStateEl = (state: ReloadSourceState) => {
+    const key = RELOAD_STATE_KEY[state]
+    if (state === 'builtin' || state === 'missing') {
+      return createNode('span', {
+        className: 'ml-auto text-[11.5px] text-t3 whitespace-nowrap',
+        ...L(key, { 'data-reload-state-label': '' }),
+      })
+    }
+    const stale = state === 'stale'
+    const el = createElement(
+      'span',
+      'ml-auto flex items-center gap-1.5 text-[11.5px] whitespace-nowrap ' + (stale ? 'text-amber' : 'text-t3'),
+    )
+    el.append(
+      createElement('span', 'w-[6px] h-[6px] rounded-full flex-none ' + (stale ? 'bg-amber' : 'bg-green')),
+      createNode('span', { ...L(key, { 'data-reload-state-label': '' }) }),
+    )
+    return el
+  }
+
+  const loadReloadContent = async (id: string, view: HTMLElement) => {
+    const seq = (reloadContentSeqs.get(id) ?? 0) + 1
+    reloadContentSeqs.set(id, seq)
+    view.textContent = '…'
+    try {
+      const c = await fetchReloadContent(id)
+      if (seq !== reloadContentSeqs.get(id)) return
+      // textContent only: file bytes never reach innerHTML.
+      view.textContent =
+        c.state === 'builtin'
+          ? t('configBuiltinHint') + '\n\n' + c.content
+          : c.content === ''
+            ? t('configContentMissing')
+            : c.content
+    } catch (err) {
+      if (seq !== reloadContentSeqs.get(id)) return
+      view.textContent = t('loadFailed')(err instanceof Error ? err.message : String(err))
+    }
+  }
+
+  const renderReloadStatus = (st: ReloadStatus) => {
+    reloadFileList.replaceChildren()
+    for (const s of st.sources) {
+      const wrap = createElement('div', 'border-b border-hairline last:border-b-0')
+      const row = createElement('div', 'flex items-center gap-3 py-2.5 cursor-pointer select-none')
+      row.setAttribute('data-reload-file', s.id)
+      row.setAttribute('data-reload-state', s.state)
+      row.title = s.paths.join('\n')
+      const view = createNode('pre', {
+        className:
+          'hidden mt-0.5 mb-2.5 bg-ink3 border border-hairline rounded-lg px-2.5 py-2 font-mono text-[11.5px] leading-relaxed text-t2 whitespace-pre-wrap break-words max-h-[200px] overflow-auto',
+        attrs: { 'data-reload-view': s.id },
+      })
+      row.append(
+        createNode('span', { className: 'font-mono text-[12.5px] text-t1', text: s.name }),
+        createNode('span', {
+          className:
+            'text-[10.5px] text-t3 bg-ink3 border border-hairline rounded px-1.5 py-px whitespace-nowrap',
+          ...L(RELOAD_SCOPE_KEY[s.scope], { 'data-reload-scope': '' }),
+        }),
+        reloadStateEl(s.state),
+      )
+      row.addEventListener('click', () => {
+        const open = view.classList.toggle('hidden')
+        // toggle('hidden') is false when the class was just removed — i.e.
+        // the view became visible (same idiom as the hljs row above).
+        if (!open) void loadReloadContent(s.id, view)
+      })
+      wrap.append(row, view)
+      reloadFileList.append(wrap)
+    }
+    renderReloadMeta(st.stale > 0 ? 'stale' : 'synced', st.stale)
+  }
+
+  const refreshReloadStatus = async () => {
+    const seq = ++reloadStatusSeq
+    try {
+      const st = await fetchReloadStatus()
+      if (seq !== reloadStatusSeq) return
+      renderReloadStatus(st)
+    } catch {
+      if (seq !== reloadStatusSeq) return
+      renderReloadMeta('unknown')
+    }
+  }
+
+  const renderReloadOutcome = (report: ReloadReport) => {
+    reloadOutcome.classList.remove('hidden')
+    reloadFailRows.replaceChildren()
+    reloadErrLine.classList.add('hidden')
+    const busy = report.err?.includes('already in progress') ?? false
+    if (report.applied) {
+      reloadBanner.className = 'text-xs leading-relaxed text-green'
+      reloadBanner.textContent = t('configBannerOk')(
+        report.counts.reloaded,
+        report.counts.unchanged,
+        report.counts.failed,
+      )
+    } else if (busy) {
+      reloadBanner.className = 'text-xs leading-relaxed text-t2'
+      reloadBanner.textContent = t('configBannerBusy')
+    } else {
+      reloadBanner.className = 'text-xs leading-relaxed text-red'
+      reloadBanner.textContent = t('configBannerErr')(report.counts.failed)
+      if (report.err) {
+        reloadErrLine.classList.remove('hidden')
+        reloadErrLine.textContent = report.err
+      }
+    }
+    for (const f of report.files) {
+      if (f.status !== 'failed') continue
+      const row = createElement('div', 'flex items-start gap-2 py-1.5')
+      row.setAttribute('data-config-file', '')
+      row.setAttribute('data-config-file-status', f.status)
+      const body = createElement('div', 'flex-1 min-w-0')
+      body.append(createNode('div', { className: 'font-mono text-[11.5px] text-t1 break-all', text: f.path }))
+      if (f.errLine) {
+        body.append(
+          createNode('span', {
+            className:
+              'bg-red/10 text-red font-mono text-[11px] rounded px-1.5 py-0.5 inline-block mt-1',
+            text: f.errLine,
+          }),
+        )
+      }
+      row.append(body)
+      reloadFailRows.append(row)
+    }
+  }
+
+  const renderReloadError = (msg: string) => {
+    reloadOutcome.classList.remove('hidden')
+    reloadFailRows.replaceChildren()
+    reloadErrLine.classList.add('hidden')
+    reloadBanner.className = 'text-xs leading-relaxed text-red'
+    reloadBanner.textContent = msg
+  }
+
+  reloadRow.row.addEventListener('click', () => {
+    const open = reloadPanel.classList.toggle('hidden')
+    reloadRow.chev.classList.toggle('rotate-90', !open)
+    if (!open) {
+      void refreshReloadStatus()
+      reloadPanel.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+    }
+  })
+
+  reloadBtn.addEventListener('click', () => {
+    if (reloadInFlight) return
+    reloadInFlight = true
+    window.clearTimeout(reloadDoneTimer)
+    reloadBtn.disabled = true
+    reloadBtn.textContent = t('configReloading')
+    reloadOutcome.classList.add('hidden')
+    let applied = false
+    postReloadConfig()
+      .then((report) => {
+        applied = report.applied
+        renderReloadOutcome(report)
+      })
+      .catch((err: unknown) => {
+        renderReloadError(err instanceof Error ? err.message : String(err))
+      })
+      .finally(() => {
+        reloadBtn.disabled = false
+        reloadBtn.textContent = t('configReloadBtn')
+        reloadInFlight = false
+        void refreshReloadStatus().then(() => {
+          if (!applied) return
+          reloadBtn.textContent = t('configReloadedBtn')
+          reloadDoneTimer = window.setTimeout(() => {
+            reloadBtn.textContent = t('configReloadBtn')
+          }, 1000)
+        })
+      })
+  })
+
   generalCard.append(
     avatarRow.row,
     avatarPanel,
@@ -931,6 +1196,9 @@ export function createSettingsPage(opts: { onSelfClose?: () => void } = {}): Set
     divider(),
     hljsRow.row,
     hljsPanel,
+    divider(),
+    reloadRow.row,
+    reloadPanel,
   )
 
   // ------------------------------------------------------------- SYSTEM row
@@ -1690,215 +1958,6 @@ export function createSettingsPage(opts: { onSelfClose?: () => void } = {}): Set
     return row
   }
 
-  // ------------------------------------------------- configuration reload
-  // Manual two-phase config reload. The card is request→report: the daemon
-  // answers once, so while the POST is in flight the phase list shows an
-  // ADVANCING ACTIVE PULSE only — never a done mark. Done/fail marks appear
-  // exclusively from real daemon data in the response (applied / phase).
-  const configCard = createElement(
-    'div',
-    'mx-3 mb-2.5 bg-ink2 border border-hairline rounded-xl overflow-hidden',
-  )
-  configCard.setAttribute('data-config-card', '')
-  configCard.append(
-    createNode('div', { className: 'px-3.5 pt-3 text-[13px] font-medium text-t1', ...L('configRow') }),
-    createNode('div', { className: 'px-3.5 pt-1 text-[11.5px] text-t3', ...L('configScope') }),
-  )
-
-  const configPhases = createElement('div', 'hidden px-3.5 py-1')
-  configPhases.setAttribute('data-config-phases', '')
-  const phaseRows: HTMLElement[] = []
-  for (let i = 0; i < 5; i++) {
-    const row = createElement('div', 'flex items-center gap-2.5 py-1 text-[13px] text-t3')
-    row.setAttribute('data-config-phase', String(i))
-    const dot = createElement(
-      'span',
-      'w-[17px] h-[17px] rounded-full border border-hairline grid place-items-center text-[10px] flex-none',
-    )
-    row.append(dot, createNode('span', { ...L(`configPhase${i}` as StaticKey) }))
-    phaseRows.push(row)
-    configPhases.append(row)
-  }
-  const setPhaseState = (i: number, state: 'idle' | 'active' | 'done' | 'fail') => {
-    const row = phaseRows[i]
-    const dot = row.firstElementChild as HTMLElement
-    row.classList.remove('hidden')
-    row.classList.toggle('text-t1', state !== 'idle')
-    dot.className =
-      'w-[17px] h-[17px] rounded-full border grid place-items-center text-[10px] flex-none ' +
-      (state === 'active'
-        ? 'border-blue'
-        : state === 'done'
-          ? 'border-green bg-green text-ink font-bold'
-          : state === 'fail'
-            ? 'border-red bg-red text-white font-bold'
-            : 'border-hairline')
-    dot.replaceChildren()
-    if (state === 'active') {
-      dot.append(createElement('span', 'w-[7px] h-[7px] rounded-full bg-blue animate-pulse'))
-    } else if (state === 'done') {
-      dot.textContent = '✓'
-    } else if (state === 'fail') {
-      dot.textContent = '✕'
-    }
-  }
-  const resetPhases = () => {
-    for (let i = 0; i < 5; i++) setPhaseState(i, 'idle')
-  }
-  configCard.append(configPhases)
-
-  const configReloadBtn = createNode('button', {
-    className:
-      'block w-[calc(100%-28px)] mx-3.5 mt-3 mb-1 py-2.5 rounded-xl text-[13px] font-semibold bg-blue/15 text-blue border border-blue/35 cursor-pointer',
-    ...L('configReloadBtn', { type: 'button', 'data-config-reload': '' }),
-  }) as HTMLButtonElement
-  const configMeta = createNode('div', {
-    className: 'text-t3 text-[11px] text-center pb-2.5',
-    text: t('configNeverReloaded'),
-    attrs: { 'data-config-meta': '' },
-  })
-  configCard.append(configReloadBtn, configMeta)
-
-  const configReport = createElement('div', 'hidden px-3.5 pb-2')
-  configReport.setAttribute('data-config-report', '')
-  const configBanner = createElement('div', 'flex-1 min-w-0 text-xs leading-relaxed')
-  configBanner.setAttribute('data-config-banner', '')
-  const configRows = createElement('div', '')
-  const configDetailsLabel = createNode('span', {
-    className: 'text-t3 text-[13px] shrink-0',
-    ...L('configDetails'),
-  })
-  const configChev = createNode('span', {
-    className: 'text-t3 text-[15px] leading-none transition-transform',
-    text: '›',
-    attrs: { 'data-config-chev': '' },
-  })
-  const configBannerRow = createElement('div', 'flex items-center gap-2 px-3.5 pt-2 cursor-pointer')
-  configBannerRow.setAttribute('data-config-banner-row', '')
-  configBannerRow.append(configBanner, configDetailsLabel, configChev)
-  configReport.append(configBannerRow, configRows)
-  configCard.append(configReport)
-
-  const badgeFor = (status: ReloadFileEntry['status']) => {
-    const key =
-      status === 'reloaded' ? 'configBadgeReloaded' : status === 'failed' ? 'configBadgeFailed' : 'configBadgeUnchanged'
-    const cls =
-      status === 'reloaded'
-        ? 'bg-blue/10 text-blue'
-        : status === 'failed'
-          ? 'bg-red/10 text-red'
-          : 'bg-ink3 text-t3'
-    return createNode('span', {
-      className: `flex-none text-[10.5px] font-semibold rounded px-1.5 py-0.5 mt-0.5 ${cls}`,
-      ...L(key as StaticKey, { 'data-config-badge': '' }),
-    })
-  }
-  const renderReloadReport = (report: ReloadReport) => {
-    // Banner: busy disclosure beats the generic abort copy when the daemon
-    // reports single-flight contention.
-    const busy = report.err?.includes('already in progress') ?? false
-    if (report.applied) {
-      configBanner.className =
-        'flex-1 min-w-0 text-xs leading-relaxed text-green'
-      configBanner.textContent = t('configBannerOk')(
-        report.counts.reloaded,
-        report.counts.unchanged,
-        report.counts.failed,
-      )
-    } else if (busy) {
-      configBanner.className =
-        'flex-1 min-w-0 text-xs leading-relaxed text-t2'
-      configBanner.textContent = t('configBannerBusy')
-    } else {
-      configBanner.className =
-        'flex-1 min-w-0 text-xs leading-relaxed text-red'
-      configBanner.textContent = t('configBannerErr')(report.counts.failed)
-    }
-    configRows.replaceChildren()
-    for (const f of report.files) {
-      const row = createElement('div', 'flex items-start gap-2 py-2 border-b border-hairline last:border-b-0')
-      row.setAttribute('data-config-file', '')
-      row.setAttribute('data-config-file-status', f.status)
-      const body = createElement('div', 'flex-1 min-w-0')
-      body.append(createNode('div', { className: 'font-mono text-[11.5px] text-t1 break-all', text: f.path }))
-      if (f.note || f.noteKey) {
-        const noteText = [f.note, f.noteKey ? noteKeyText(f.noteKey) : ''].filter(Boolean).join(' · ')
-        body.append(createNode('div', { className: 'text-[11.5px] text-t2 mt-0.5', text: noteText }))
-      }
-      if (f.errLine)
-        body.append(
-          createNode('span', {
-            className: 'bg-red/10 text-red font-mono text-[11px] rounded px-1.5 py-0.5 inline-block mt-1',
-            text: f.errLine,
-          }),
-        )
-      row.append(badgeFor(f.status), body)
-      configRows.append(row)
-    }
-    // Progressive disclosure: a clean reload shows only the one-line banner;
-    // failures need attention, so the rows start expanded.
-    const expand = !report.applied || report.counts.failed > 0
-    configBannerRow.classList.toggle('cursor-pointer', report.files.length > 0)
-    setReportExpanded(expand)
-  }
-  const setReportExpanded = (open: boolean) => {
-    configRows.classList.toggle('hidden', !open)
-    configChev.classList.toggle('rotate-90', open)
-    configDetailsLabel.textContent = open ? t('configHide') : t('configDetails')
-  }
-  configBannerRow.addEventListener('click', () => {
-    setReportExpanded(configRows.classList.contains('hidden'))
-  })
-
-  let reloadInFlight = false
-  configReloadBtn.addEventListener('click', () => {
-    if (reloadInFlight) return
-    reloadInFlight = true
-    configReloadBtn.disabled = true
-    configReloadBtn.textContent = t('configReloading')
-    configReport.classList.add('hidden')
-    configPhases.classList.remove('hidden')
-    resetPhases()
-    // Activity pulse: advance "active" every 700ms. Honest by design — the
-    // daemon answers once, so no phase is marked done before the response.
-    let pulse = 0
-    setPhaseState(0, 'active')
-    const timer = window.setInterval(() => {
-      setPhaseState(pulse, 'idle')
-      pulse = Math.min(pulse + 1, 4)
-      setPhaseState(pulse, 'active')
-    }, 700)
-    postReloadConfig()
-      .then((report) => {
-        window.clearInterval(timer)
-        if (report.applied) {
-          for (let i = 0; i < 5; i++) setPhaseState(i, 'done')
-        } else {
-          for (let i = 0; i < report.phase; i++) setPhaseState(i, 'done')
-          setPhaseState(report.phase, 'fail')
-          for (let i = report.phase + 1; i < 5; i++) phaseRows[i].classList.add('hidden')
-        }
-        renderReloadReport(report)
-        configMeta.textContent = t('configLastReload')(new Date(report.lastReloadAt).toLocaleString())
-      })
-      .catch((err: unknown) => {
-        window.clearInterval(timer)
-        configPhases.classList.add('hidden')
-        configBanner.className =
-          'flex-1 min-w-0 text-xs leading-relaxed text-red'
-        configBanner.textContent = err instanceof Error ? err.message : String(err)
-        configRows.replaceChildren()
-        configReport.classList.remove('hidden')
-      })
-      .finally(() => {
-        configPhases.classList.add('hidden')
-        configReport.classList.remove('hidden')
-        configReloadBtn.disabled = false
-        configReloadBtn.textContent = t('configReloadBtn')
-        reloadInFlight = false
-      })
-  })
-
   // ------------------------------------------------------------------ tools
   // Web tool config. Engine ids are the provider ID()s stored lowercase in
   // settings.json; display names are capitalized. DuckDuckGo never appears:
@@ -2183,7 +2242,6 @@ export function createSettingsPage(opts: { onSelfClose?: () => void } = {}): Set
   webAddCancelBtn.addEventListener('click', () => showScreen('web'))
 
   homeScreen.append(sectionLabel('toolsSection'), webCard)
-  homeScreen.append(sectionLabel('configSection'), configCard)
   homeScreen.append(sectionLabel('generalSection'), generalCard)
   addProviderBtn.addEventListener('click', () => loadForm(null, true, payload.providers.length))
 
@@ -2322,69 +2380,8 @@ export function createSettingsPage(opts: { onSelfClose?: () => void } = {}): Set
     btnRow(cancelBtn, saveBtn),
   )
 
-  // ------------------------------------------------------------- JSON sheet
-  const sheetWrap = createNode('div', { style: { display: 'none' }, attrs: { 'data-json-sheet': '' } })
-  const sheetMask = createNode('div', { className: 'fixed inset-0 z-[70] bg-black/50' })
-  const sheet = createNode('div', {
-    className:
-      'fixed left-1/2 -translate-x-1/2 bottom-0 z-[71] w-full max-w-[420px] md:max-w-2xl bg-ink border border-hairline rounded-t-[20px] p-4 max-h-[70vh] overflow-y-auto',
-  })
-  const sheetTitle = createElement('div', 'flex justify-between text-[13px] font-semibold mb-2.5')
-  sheetTitle.append(
-    createNode('span', L('jsonSheetTitle')),
-    createNode('span', { className: 'text-t3 cursor-pointer', text: '✕', attrs: { 'data-sheet-close': '' } }),
-  )
-  const jsonBox = createElement('pre', 'bg-ink2 border border-hairline rounded-xl p-3 font-mono text-[10.5px] leading-relaxed text-t2 whitespace-pre overflow-auto max-h-[380px] md:max-h-[50vh]')
-  sheet.append(sheetTitle, jsonBox)
-  sheetWrap.append(sheetMask, sheet)
-  const closeSheet = () => {
-    sheetWrap.style.display = 'none'
-  }
-  sheetMask.addEventListener('click', closeSheet)
-  sheetTitle.querySelector('[data-sheet-close]')?.addEventListener('click', closeSheet)
-
-  // The sheet is a file viewer: it fetches the on-disk settings.json each
-  // time it opens (fresh after a save), and never reflects unsaved form
-  // edits — that is the "file content" semantic. Escape first, then wrap
-  // with highlight spans — same chain as the prototype; nothing dynamic
-  // reaches innerHTML unescaped.
-  // Bumped on every sheet open; stale renders check it before writing DOM.
-  let renderSeq = 0
-  const renderJSONPreview = async () => {
-    // Generation guard: a fast second open must not be overwritten by a
-    // slow first fetch resolving afterwards.
-    const seq = ++renderSeq
-    jsonBox.textContent = '…'
-    let raw: string
-    try {
-      raw = await fetchRawSettings()
-    } catch {
-      // Network failure is not "file missing" — the empty placeholder
-      // promises the file will exist after first save.
-      if (seq === renderSeq) jsonBox.textContent = t('jsonSheetError')
-      return
-    }
-    if (seq !== renderSeq) return
-    if (raw.trim() === '') {
-      jsonBox.textContent = t('jsonSheetEmpty')
-      return
-    }
-    const j = raw
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/"([^"]+)":/g, '<span class="text-[#7fd4ff]">"$1"</span>:')
-      .replace(/: "([^"]*)"/g, ': <span class="text-[#a8d8b9]">"$1"</span>')
-      .replace(/: (\d+)/g, ': <span class="text-[#e8b98a]">$1</span>')
-    jsonBox.innerHTML = j
-  }
-  const openSheet = () => {
-    sheetWrap.style.display = ''
-    void renderJSONPreview()
-  }
-  jsonAction.addEventListener('click', openSheet)
-
   frame.append(hdr, homeScreen, editScreen, webScreen, webAddScreen)
-  root.append(frame, sheetWrap, toastEl)
+  root.append(frame, toastEl)
 
   // --------------------------------------------------------------- screens
   const screenEls: Record<ScreenId, HTMLElement> = {
@@ -3040,8 +3037,8 @@ export function createSettingsPage(opts: { onSelfClose?: () => void } = {}): Set
         renderHome()
         showScreen('home')
       })
-    // Independent fetch: a device-list failure must not blank the page (the
-    // section just renders empty, editable via +).
+    // Independent fetches: a status/device failure must not blank the page.
+    void refreshReloadStatus()
     void fetchRemoteDevices()
       .then((list) => {
         devicesState = list
@@ -3053,7 +3050,6 @@ export function createSettingsPage(opts: { onSelfClose?: () => void } = {}): Set
     opened = false
     root.style.display = 'none'
     if (systemPollTimer) { clearInterval(systemPollTimer); systemPollTimer = null }
-    closeSheet()
     // The shell's undock hook: the home-level back button is the only
     // self-close entry, and it funnels through this close.
     opts.onSelfClose?.()

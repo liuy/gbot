@@ -31,3 +31,41 @@ func RegisterReloadRoute(mux *http.ServeMux, reloadFn func(ctx context.Context) 
 		writeJSON(w, http.StatusOK, report)
 	})
 }
+
+// ReloadSources is the tracker seam the lazy status routes read.
+type ReloadSources interface {
+	Status() reload.Status
+	Content(id string) (reload.SourceContent, bool)
+}
+
+// RegisterReloadStatusRoutes mounts the lazy reload-status surface:
+//
+//   - GET /api/reload/status          — per-source synced/stale/builtin/missing vs the load snapshot
+//   - GET /api/reload/content?id=<id> — read-only content of ONE whitelisted source
+//
+// Both are cheap stat/read calls the wui fires on settings open, row expand
+// and after a reload; no watcher exists behind them. Content never accepts a
+// path: an id outside the enum is a 400 before any filesystem call.
+func RegisterReloadStatusRoutes(mux *http.ServeMux, src ReloadSources) {
+	mux.HandleFunc("GET /api/reload/status", func(w http.ResponseWriter, r *http.Request) {
+		if src == nil {
+			errorJSON(w, http.StatusServiceUnavailable, "reload status not available")
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		writeJSON(w, http.StatusOK, src.Status())
+	})
+	mux.HandleFunc("GET /api/reload/content", func(w http.ResponseWriter, r *http.Request) {
+		if src == nil {
+			errorJSON(w, http.StatusServiceUnavailable, "reload status not available")
+			return
+		}
+		c, ok := src.Content(r.URL.Query().Get("id"))
+		if !ok {
+			errorJSON(w, http.StatusBadRequest, "unknown source id")
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		writeJSON(w, http.StatusOK, c)
+	})
+}

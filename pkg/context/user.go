@@ -106,15 +106,22 @@ func loadSystemFileFrom(homeDir string) (string, error) {
 	return strings.TrimSpace(string(data)), nil
 }
 
-// LoadContextFiles reads AGENTS.md and CLAUDE.md from user-global (~/.gbot/)
-// and project paths (CWD to root walk).
-// Returns a map matching TS getUserContext() structure.
-func LoadContextFiles(workingDir string) map[string]string {
-	result := make(map[string]string)
+// ContextFile is one AGENTS.md / CLAUDE.md file LoadContextFiles consumes.
+type ContextFile struct {
+	Path    string
+	Content string // TrimSpace'd; never empty
+	Depth   int    // project walk: 0 = cwd, +1 per parent; 0 for global
+}
 
+// ContextFiles returns the non-empty AGENTS.md / CLAUDE.md files
+// LoadContextFiles consumes — global (~/.gbot/, name order AGENTS.md,
+// CLAUDE.md) and project (cwd → root walk, cwd first, same name order per
+// dir). Unreadable and whitespace-only files are skipped here, exactly where
+// LoadContextFiles skipped them, so anything that lists "what the engine
+// sees" (the reload status surface) reads through the same filter.
+func ContextFiles(workingDir string) (global, project []ContextFile) {
 	// User-global: ~/.gbot/AGENTS.md and ~/.gbot/CLAUDE.md
 	if homeDir, err := os.UserHomeDir(); err == nil {
-		var globalParts []string
 		for _, name := range []string{"AGENTS.md", "CLAUDE.md"} {
 			p := filepath.Join(homeDir, ".gbot", name)
 			data, err := os.ReadFile(p)
@@ -123,21 +130,12 @@ func LoadContextFiles(workingDir string) map[string]string {
 			}
 			content := strings.TrimSpace(string(data))
 			if content != "" {
-				globalParts = append(globalParts, fmt.Sprintf("Contents of %s:\n\n%s", p, content))
+				global = append(global, ContextFile{Path: p, Content: content})
 			}
-		}
-		if len(globalParts) > 0 {
-			result[KeyClaudeMd] = strings.Join(globalParts, "\n\n")
 		}
 	}
 
 	// Project: walk from workingDir upward to filesystem root
-	type dirContent struct {
-		depth   int
-		content string
-	}
-	var projectParts []dirContent
-
 	dir := workingDir
 	depth := 0
 	for {
@@ -149,10 +147,7 @@ func LoadContextFiles(workingDir string) map[string]string {
 			}
 			content := strings.TrimSpace(string(data))
 			if content != "" {
-				projectParts = append(projectParts, dirContent{
-					depth:   depth,
-					content: fmt.Sprintf("Contents of %s:\n\n%s", p, content),
-				})
+				project = append(project, ContextFile{Path: p, Content: content, Depth: depth})
 			}
 		}
 		parent := filepath.Dir(dir)
@@ -163,12 +158,35 @@ func LoadContextFiles(workingDir string) map[string]string {
 		depth++
 	}
 
+	return global, project
+}
+
+// LoadContextFiles reads AGENTS.md and CLAUDE.md from user-global (~/.gbot/)
+// and project paths (CWD to root walk).
+// Returns a map matching TS getUserContext() structure.
+func LoadContextFiles(workingDir string) map[string]string {
+	result := make(map[string]string)
+	global, project := ContextFiles(workingDir)
+
+	var globalParts []string
+	for _, f := range global {
+		globalParts = append(globalParts, fmt.Sprintf("Contents of %s:\n\n%s", f.Path, f.Content))
+	}
+	if len(globalParts) > 0 {
+		result[KeyClaudeMd] = strings.Join(globalParts, "\n\n")
+	}
+
+	type dirContent struct {
+		depth   int
+		content string
+	}
+	projectParts := make([]dirContent, 0, len(project))
+	for _, f := range project {
+		projectParts = append(projectParts, dirContent{depth: f.Depth, content: fmt.Sprintf("Contents of %s:\n\n%s", f.Path, f.Content)})
+	}
 	if len(projectParts) > 0 {
-		// Sort by depth descending: root first (highest depth), CWD last (depth 0 = highest priority)
-		sort.Slice(projectParts, func(i, j int) bool {
-			return projectParts[i].depth > projectParts[j].depth
-		})
-		var parts []string
+		sort.Slice(projectParts, func(i, j int) bool { return projectParts[i].depth > projectParts[j].depth })
+		parts := make([]string, 0, len(projectParts))
 		for _, pc := range projectParts {
 			parts = append(parts, pc.content)
 		}

@@ -593,6 +593,7 @@ func Start(opts Options) (*Instance, error) {
 	// baseline snapshot reads the just-wired state. LSPReg/ShortStore match
 	// the boot-time deps so the ToolPrompts harvest reproduces the startup
 	// tool set exactly.
+	srcTracker := reload.NewSourceTracker(workingDir)
 	orch := reload.NewOrchestrator(reload.Deps{
 		WorkingDir: workingDir,
 		ProjectDir: projectDir,
@@ -604,6 +605,7 @@ func Start(opts Options) (*Instance, error) {
 		Services:   svcMgr,
 		LSPReg:     lspReg,
 		ShortStore: store,
+		Sources:    srcTracker,
 	})
 	// The orphan scan and first reconcile can wait on docker for minutes;
 	// the daemon must be interactive before that.
@@ -792,6 +794,7 @@ func Start(opts Options) (*Instance, error) {
 		wui.RegisterSettingsRoutes(wsMux)
 		wui.RegisterAvatarRoutes(wsMux)
 		wui.RegisterReloadRoute(wsMux, orch.Reload)
+		wui.RegisterReloadStatusRoutes(wsMux, srcTracker)
 		wui.RegisterRemoteDesktopRoutes(wsMux)
 		wui.RegisterVNCProxyRoutes(wsMux)
 		wui.RegisterSTTRoutes(wsMux)

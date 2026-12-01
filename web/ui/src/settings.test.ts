@@ -8,7 +8,6 @@ import type { RemoteDevice } from './vnc'
 import {
   fetchSettings,
   fetchAdminState,
-  fetchRawSettings,
   saveSettings,
   saveDefaultModel,
   saveSttDefault,
@@ -19,10 +18,14 @@ import {
   testProvider,
   fetchProviderModels,
   createSettingsPage,
+  fetchReloadStatus,
+  fetchReloadContent,
   type SettingsPayload,
   type SettingsProvider,
   type ModelsResult,
   type ReloadReport,
+  type ReloadStatus,
+  type ReloadContent,
 } from './settings'
 import { dict as enDict } from './i18n/locales/en'
 import { dict as zhDict } from './i18n/locales/zh'
@@ -134,26 +137,8 @@ const PAYLOAD: SettingsPayload = {
   default: { provider: 'zhipu', model: 'glm-5.3' },
 }
 
-// The main and mutate suites pin different reports through one base shape:
-// the main variant's 3 files drive banner 2/0/1 and expanded-failure rows,
-// the mutate variant's 2 files drive banner 1/1/0 with settingsChanged off.
-// One parameterized fixture keeps both assertable without drifting copies.
-function makeReloadReport(variant: 'main' | 'mutate'): ReloadReport {
-  if (variant === 'mutate') {
-    return {
-      applied: true,
-      phase: 4,
-      files: [
-        { path: '/root/.gbot/settings.json', status: 'reloaded' },
-        { path: '/root/.gbot/prompt.md', status: 'unchanged' },
-      ],
-      counts: { reloaded: 1, unchanged: 1, failed: 0 },
-      promptChanged: true,
-      enginesRefreshed: 2,
-      settingsChanged: false,
-      lastReloadAt: '2026-11-03T00:00:00Z',
-    }
-  }
+// The wire-shaped report the config-row tests drive the reload button with.
+function makeReloadReport(): ReloadReport {
   return {
     applied: true,
     phase: 4,
@@ -174,13 +159,43 @@ function makeReloadReport(variant: 'main' | 'mutate'): ReloadReport {
   }
 }
 
-const OK_REPORT: ReloadReport = makeReloadReport('main')
+const OK_REPORT: ReloadReport = makeReloadReport()
+
+// Cold-start shapes mirrored from the Go tracker tests. SYNCED_STATUS: the
+// memory file exists; MISSING_STATUS: cold start, MEMORY.md never created.
+const SYNCED_STATUS: ReloadStatus = {
+  sources: [
+    { id: 'settings_json', name: 'settings.json', scope: 'global', state: 'synced', paths: ['~/.gbot/settings.json'] },
+    { id: 'memory_md', name: 'MEMORY.md', scope: 'memory', state: 'synced', paths: ['~/.gbot/projects/-tmp-w/memory/MEMORY.md'] },
+    { id: 'system_md', name: 'SYSTEM.md', scope: 'global', state: 'builtin', paths: [] },
+    { id: 'soul_md', name: 'SOUL.md', scope: 'global', state: 'synced', paths: ['~/.gbot/SOUL.md'] },
+  ],
+  stale: 0,
+}
+const MISSING_STATUS: ReloadStatus = {
+  sources: [
+    { id: 'settings_json', name: 'settings.json', scope: 'global', state: 'synced', paths: ['~/.gbot/settings.json'] },
+    { id: 'memory_md', name: 'MEMORY.md', scope: 'memory', state: 'missing', paths: [] },
+    { id: 'system_md', name: 'SYSTEM.md', scope: 'global', state: 'builtin', paths: [] },
+    { id: 'soul_md', name: 'SOUL.md', scope: 'global', state: 'synced', paths: ['~/.gbot/SOUL.md'] },
+  ],
+  stale: 0,
+}
+const STALE_STATUS: ReloadStatus = {
+  sources: [
+    { id: 'settings_json', name: 'settings.json', scope: 'global', state: 'synced', paths: ['~/.gbot/settings.json'] },
+    { id: 'claude_md_project', name: 'CLAUDE.md', scope: 'project', state: 'stale', paths: ['/home/y/work/CLAUDE.md', '/home/y/CLAUDE.md'] },
+    { id: 'agents_md_project', name: 'AGENTS.md', scope: 'project', state: 'stale', paths: ['/home/y/work/AGENTS.md'] },
+    { id: 'memory_md', name: 'MEMORY.md', scope: 'memory', state: 'synced', paths: ['~/.gbot/projects/-tmp-w/memory/MEMORY.md'] },
+    { id: 'system_md', name: 'SYSTEM.md', scope: 'global', state: 'builtin', paths: [] },
+    { id: 'soul_md', name: 'SOUL.md', scope: 'global', state: 'synced', paths: ['~/.gbot/SOUL.md'] },
+  ],
+  stale: 2,
+}
 
 interface MockOptions {
   payload?: SettingsPayload
   providersGetError?: boolean
-  raw?: string
-  rawError?: boolean
   models?: unknown
   testResult?: { ok: boolean; latencyMs?: number; error?: string }
   putError?: string
@@ -210,6 +225,10 @@ interface MockOptions {
   restartPostReject?: boolean
   reloadReport?: ReloadReport
   reloadError?: string
+  reloadStatus?: ReloadStatus
+  reloadStatusError?: boolean
+  reloadContent?: Record<string, ReloadContent>
+  reloadContentError?: boolean
   // Avatar endpoint surface. HEAD defaults to 404 (no custom avatar); a
   // 200 override must go through the ETag header below, never a bare
   // object — probeAvatar reads resp.headers.
@@ -253,12 +272,6 @@ function makeFetchHandler(
       opts.onPutDefault?.(JSON.parse(String(init?.body)) as { provider: string; model: string })
       return { ok: true, status: 200, json: async () => ({ ok: true }) }
     }
-    if (url === '/api/settings/raw') {
-      if (opts.rawError) {
-        return { ok: false, status: 500, json: async () => ({}) }
-      }
-      return { ok: true, status: 200, json: async () => ({ raw: opts.raw ?? '' }) }
-    }
     if (url === '/api/settings/remotedesktop') {
       if (method === 'PUT') {
         if (opts.devicesPutError) {
@@ -298,6 +311,15 @@ function makeFetchHandler(
         return { ok: opts.restartPostStatus !== 409, status: opts.restartPostStatus ?? 202, json: async () => ({ status: 'upgrading' }) }
       }
       return { ok: true, status: 200, json: async () => opts.admin ?? { busy: false, items: [], upgradable: true, build: 'dev · none' } }
+    }
+    if (url === '/api/reload/status') {
+      if (opts.reloadStatusError) return { ok: false, status: 500, json: async () => ({}) }
+      return { ok: true, status: 200, json: async () => opts.reloadStatus ?? SYNCED_STATUS }
+    }
+    if (url.startsWith('/api/reload/content?')) {
+      const id = new URLSearchParams(url.slice(url.indexOf('?') + 1)).get('id') ?? ''
+      if (opts.reloadContentError) return { ok: false, status: 500, json: async () => ({}) }
+      return { ok: true, status: 200, json: async () => opts.reloadContent?.[id] ?? { id, state: 'synced', content: 'body of ' + id } }
     }
     if (url === '/api/settings/reload') {
       if (method === 'POST') {
@@ -442,18 +464,6 @@ describe('fetchSettings', () => {
     expect(mock).toHaveBeenCalledTimes(1)
     expect(mock).toHaveBeenCalledWith('/api/settings/providers')
     expect(got).toEqual(PAYLOAD)
-  })
-})
-
-describe('fetchRawSettings', () => {
-  it('GETs /api/settings/raw and unwraps the raw string', async () => {
-    const mock = makeFetchHandler({ raw: '{\n  "providers": []\n}' })
-    vi.stubGlobal('fetch', mock)
-
-    await expect(fetchRawSettings()).resolves.toBe('{\n  "providers": []\n}')
-
-    expect(mock).toHaveBeenCalledTimes(1)
-    expect(mock).toHaveBeenCalledWith('/api/settings/raw')
   })
 })
 
@@ -1092,133 +1102,6 @@ describe('createSettingsPage', () => {
     })
   })
 
-  // File content deliberately carrying a top-level key that exists in NO
-  // provider — its presence in the sheet is the proof we render the FILE,
-  // not a re-stringified providers slice.
-  const RAW_FILE = `{
-  "permission_mode": "default",
-  "providers": [{"name": "zhipu"}]
-}`
-
-  it('JSON sheet shows the full settings.json file with key highlighting, refetching on every open', async () => {
-    const mock = makeFetchHandler({ payload: PAYLOAD, raw: RAW_FILE })
-    const page = await openPage(mock)
-
-    ;(page.root.querySelector('[data-json-action]') as HTMLElement).click()
-
-    const sheet = page.root.querySelector('[data-json-sheet]') as HTMLElement
-    expect(sheet.style.display).not.toBe('none')
-    const pre = sheet.querySelector('pre') as HTMLElement
-    await vi.waitFor(() => {
-      expect(pre.textContent).toContain('permission_mode')
-    })
-    // Highlight chain ran over the file: keys are wrapped in spans.
-    expect([...pre.querySelectorAll('span')].map((s) => s.textContent)).toContain('"permission_mode"')
-
-    ;(sheet.querySelector('[data-sheet-close]') as HTMLElement).click()
-    expect(sheet.style.display).toBe('none')
-    ;(page.root.querySelector('[data-json-action]') as HTMLElement).click()
-    await vi.waitFor(() => {
-      expect(pre.textContent).toContain('permission_mode')
-    })
-    expect(mock.mock.calls.filter((c) => c[0] === '/api/settings/raw')).toHaveLength(2)
-  })
-
-  it('JSON sheet from the edit screen shows the file, not the unsaved form state', async () => {
-    // File lists zhipu only; the opened form edits xiaomi — the old
-    // slice/collectFormProvider branch would render xiaomi instead.
-    const page = await openPage(makeFetchHandler({ payload: PAYLOAD, raw: RAW_FILE }))
-
-    ;(page.root.querySelectorAll('[data-provider-card]')[0] as HTMLElement).click()
-    ;(page.root.querySelector('[data-json-action]') as HTMLElement).click()
-
-    const pre = page.root.querySelector('[data-json-sheet] pre') as HTMLElement
-    await vi.waitFor(() => {
-      expect(pre.textContent).toContain('permission_mode')
-    })
-    expect(pre.textContent).not.toContain('xiaomi')
-  })
-
-  // The sheet funnels arbitrary user-written file bytes into innerHTML —
-  // the escape chain is the only guard. Swapping the &/< escape order or
-  // widening a capture group must fail HERE, not in production.
-  it('JSON sheet escapes hostile file content instead of parsing it as HTML', async () => {
-    const hostile = '{"note": "<img src=x onerror=alert(1)></span><script>evil()</script> & \\"q\\""}'
-    const page = await openPage(makeFetchHandler({ payload: PAYLOAD, raw: hostile }))
-
-    ;(page.root.querySelector('[data-json-action]') as HTMLElement).click()
-
-    const pre = page.root.querySelector('[data-json-sheet] pre') as HTMLElement
-    await vi.waitFor(() => {
-      // textContent decodes entities, so the payload appears as literal
-      // text — proof it was escaped, not parsed as markup.
-      expect(pre.textContent).toContain('<img src=x onerror=alert(1)>')
-    })
-    expect(pre.querySelectorAll('img, script')).toHaveLength(0)
-    // A stray closing tag must not break out of a highlight span either.
-    expect(pre.querySelectorAll('script')).toHaveLength(0)
-  })
-
-  it('JSON sheet distinguishes a fetch failure from a missing file', async () => {
-    const page = await openPage(makeFetchHandler({ payload: PAYLOAD, rawError: true }))
-
-    ;(page.root.querySelector('[data-json-action]') as HTMLElement).click()
-
-    const pre = page.root.querySelector('[data-json-sheet] pre') as HTMLElement
-    await vi.waitFor(() => {
-      expect(pre.textContent).toContain('Failed to load settings.json')
-    })
-    expect(pre.textContent).not.toContain('not found')
-  })
-
-  it('JSON sheet shows a loading placeholder and a stale fetch cannot overwrite a newer open', async () => {
-    const inner = makeFetchHandler({ payload: PAYLOAD })
-    const parked: Array<{ reject: (e: unknown) => void }> = []
-    const mock = vi.fn(async (url: string, init?: RequestInit) => {
-      if (url === '/api/settings/raw') {
-        if (parked.length === 0) {
-          // First open: park the fetch until the test rejects it.
-          return new Promise((_resolve, reject) => parked.push({ reject }))
-        }
-        return { ok: true, status: 200, json: async () => ({ raw: '{"note":"second"}' }) }
-      }
-      return inner(url, init)
-    })
-    const page = await openPage(mock as unknown as ReturnType<typeof makeFetchHandler>)
-    const pre = page.root.querySelector('[data-json-sheet] pre') as HTMLElement
-
-    // First open: the placeholder shows while the fetch is parked.
-    ;(page.root.querySelector('[data-json-action]') as HTMLElement).click()
-    expect(pre.textContent).toBe('…')
-
-    // Close, reopen: the second fetch resolves and renders the file.
-    ;(page.root.querySelector('[data-sheet-close]') as HTMLElement).click()
-    ;(page.root.querySelector('[data-json-action]') as HTMLElement).click()
-    await vi.waitFor(() => {
-      expect(pre.textContent).toContain('second')
-    })
-
-    // Now the stale first fetch rejects — it must not clobber the sheet.
-    parked[0].reject(new Error('stale'))
-    // Drain microtasks (the stale catch is 2-3 awaits deep) — a real write
-    // would land deterministically, no timer race.
-    for (let i = 0; i < 5; i++) await Promise.resolve()
-    expect(pre.textContent).toContain('second')
-  })
-
-  it('JSON sheet shows a placeholder when settings.json does not exist yet', async () => {
-    const page = await openPage(makeFetchHandler({ payload: PAYLOAD }))
-
-    ;(page.root.querySelector('[data-json-action]') as HTMLElement).click()
-
-    const pre = page.root.querySelector('[data-json-sheet] pre') as HTMLElement
-    await vi.waitFor(() => {
-      expect(pre.textContent).toContain('not found')
-    })
-    // No highlight spans over a placeholder.
-    expect(pre.querySelectorAll('span')).toHaveLength(0)
-  })
-
   it('toast auto-hides after 2.2s', async () => {
     vi.useFakeTimers()
     vi.stubGlobal('fetch', makeFetchHandler({ payload: PAYLOAD }))
@@ -1346,11 +1229,11 @@ describe('createSettingsPage', () => {
     // 44px on a notched phone and on the desktop pane (inset 0) alike.
     expect(hdr.className).not.toContain('pb-')
     expect(hdr.className).not.toContain('+14px)')
-    // The back/title/JSON row stays flat: no wrapper row between them.
+    // The back/title row stays flat: no wrapper row between them.
     const roles = Array.from(hdr.children).map((c) =>
-      c.hasAttribute('data-back') ? 'back' : c.hasAttribute('data-title') ? 'title' : c.hasAttribute('data-json-action') ? 'json' : 'other',
+      c.hasAttribute('data-back') ? 'back' : c.hasAttribute('data-title') ? 'title' : 'other',
     )
-    expect(roles).toEqual(['back', 'title', 'json'])
+    expect(roles).toEqual(['back', 'title'])
   })
 
   it('renders the page in Chinese when localStorage pins zh', async () => {
@@ -1365,8 +1248,8 @@ describe('createSettingsPage', () => {
       .filter((c) => c.className.includes('text-t3'))
       .map((c) => c.textContent)
     // 远程端点 renders on every backend (not bridge-gated); the 工具 (TOOLS)
-    // section sits between DESKTOPS and CONFIG — the Web card's home slot.
-    expect(labels).toEqual(['提供方', '默认模型', '远程端点', '桌面', '工具', '配置', '通用'])
+    // section sits between DESKTOPS and GENERAL — the Web card's home slot.
+    expect(labels).toEqual(['提供方', '默认模型', '远程端点', '桌面', '工具', '通用'])
     // Protocol identifiers stay literal — only UI copy is translated.
     const cards = [...page.root.querySelectorAll('[data-provider-card]')] as HTMLElement[]
     expect(cards[0].querySelector('[data-type-badge]')?.textContent).toBe('AUTO')
@@ -2732,168 +2615,17 @@ describe('config reload card', () => {
   beforeEach(() => {
     setLocale('en')
   })
-
-  it('renders report rows from a successful daemon report', async () => {
-    const page = await openPage(makeFetchHandler({ payload: PAYLOAD, reloadReport: OK_REPORT }))
-    const btn = page.root.querySelector('[data-config-reload]') as HTMLButtonElement
-    expect(btn).toBeTruthy()
-    btn.click()
-    await vi.waitFor(() => {
-      expect((page.root.querySelector('[data-config-banner]') as HTMLElement).textContent).toBe(
-        t('configBannerOk')(2, 0, 1),
-      )
-    })
-    const rows = page.root.querySelectorAll('[data-config-file]')
-    expect(rows.length).toBe(3)
-    const failedRow = page.root.querySelector('[data-config-file-status="failed"]') as HTMLElement
-    expect(failedRow.textContent).toContain('line 7: invalid character')
-    const reloadedRow = page.root.querySelector('[data-config-file-status="reloaded"]') as HTMLElement
-    expect(reloadedRow.textContent).toContain('max_tokens: 32768 → 16384')
-    expect(reloadedRow.textContent).toContain(t('configNoteNewSessions'))
-    const failedBadge = failedRow.querySelector('[data-config-badge]') as HTMLElement
-    const reloadedBadge = reloadedRow.querySelector('[data-config-badge]') as HTMLElement
-    expect(failedBadge.className).toContain('bg-red/10')
-    expect(reloadedBadge.className).toContain('bg-blue/10')
-    expect((page.root.querySelector('[data-config-phases]') as HTMLElement).classList.contains('hidden')).toBe(true)
-    expect((page.root.querySelector('[data-config-reload]') as HTMLButtonElement).disabled).toBe(false)
-    const meta = (page.root.querySelector('[data-config-meta]') as HTMLElement).textContent ?? ''
-    expect(meta.startsWith('Last reload:')).toBe(true)
-  })
-  it('collapses file rows after a clean reload and expands on demand', async () => {
-    const clean = { ...OK_REPORT, counts: { reloaded: 3, unchanged: 0, failed: 0 } }
-    const page = await openPage(makeFetchHandler({ payload: PAYLOAD, reloadReport: clean }))
-    ;(page.root.querySelector('[data-config-reload]') as HTMLButtonElement).click()
-    await vi.waitFor(() => {
-      expect((page.root.querySelector('[data-config-banner]') as HTMLElement).textContent).toBe(
-        t('configBannerOk')(3, 0, 0),
-      )
-    })
-    const rows = page.root.querySelector('[data-config-file]')?.parentElement as HTMLElement
-    expect(rows.classList.contains('hidden')).toBe(true)
-    const bannerRow = page.root.querySelector('[data-config-banner-row]') as HTMLElement
-    const chev = bannerRow.querySelector('[data-config-chev]') as HTMLElement
-    expect(chev.classList.contains('rotate-90')).toBe(false)
-    bannerRow.click()
-    expect(rows.classList.contains('hidden')).toBe(false)
-    expect(chev.classList.contains('rotate-90')).toBe(true)
-    expect(page.root.querySelectorAll('[data-config-file]').length).toBe(3)
-  })
-
-  it('marks the failed phase and shows the abort banner on an aborted reload', async () => {
-    const report: ReloadReport = {
-      applied: false,
-      phase: 1,
-      err: 'plugins: invalid mcp.json',
-      files: [{ path: '/x/plugins/broken/mcp.json', status: 'failed', errLine: 'bad json' }],
-      counts: { reloaded: 0, unchanged: 0, failed: 1 },
-      promptChanged: false,
-      enginesRefreshed: 0,
-      settingsChanged: false,
-      lastReloadAt: '2026-10-09T04:12:58Z',
-    }
-    const page = await openPage(makeFetchHandler({ payload: PAYLOAD, reloadReport: report }))
-    ;(page.root.querySelector('[data-config-reload]') as HTMLButtonElement).click()
-    await vi.waitFor(() => {
-      expect((page.root.querySelector('[data-config-banner]') as HTMLElement).textContent).toBe(
-        t('configBannerErr')(1),
-      )
-    })
-    const phase0 = page.root.querySelector('[data-config-phase="0"]') as HTMLElement
-    const phase1 = page.root.querySelector('[data-config-phase="1"]') as HTMLElement
-    const phase2 = page.root.querySelector('[data-config-phase="2"]') as HTMLElement
-    expect(phase0.textContent).toContain('✓')
-    expect(phase1.textContent).toContain('✕')
-    expect(phase2.classList.contains('hidden')).toBe(true)
-  })
-
-  it('uses only theme utilities — no hardcoded colors', async () => {
-    const page = await openPage(makeFetchHandler({ payload: PAYLOAD, reloadReport: OK_REPORT }))
-    const card = page.root.querySelector('[data-config-card]') as HTMLElement
-    expect(card.className).toContain('bg-ink2')
-    expect(card.className).toContain('border-hairline')
-    // Drive a full reload first: the phase dots only get their terminal
-    // (done/fail) classNames after the daemon answers, and those are where
-    // hardcoded hex would sneak in.
-    ;(page.root.querySelector('[data-config-reload]') as HTMLButtonElement).click()
-    await vi.waitFor(() => {
-      expect((page.root.querySelector('[data-config-banner]') as HTMLElement).textContent).toBe(
-        t('configBannerOk')(2, 0, 1),
-      )
-    })
-    const walk = [card as Element, ...card.querySelectorAll('*')]
-    for (const el of walk) {
-      const style = el.getAttribute('style') ?? ''
-      expect(style.includes('#')).toBe(false)
-      expect(style.includes('rgb(')).toBe(false)
-      const cls = el.getAttribute('class') ?? ''
-      expect(cls.includes('[#')).toBe(false)
-      expect(cls.includes('rgb(')).toBe(false)
-    }
-  })
-
-  it('disables the button and advances the phase pulse while in flight', async () => {
-    let resolveFetch!: (v: unknown) => void
-    const mock = makeFetchHandler({ payload: PAYLOAD })
-    const hanging = vi.fn(async (url: string, init?: RequestInit) => {
-      if (url === '/api/settings/reload' && init?.method === 'POST') {
-        await new Promise((r) => {
-          resolveFetch = r
-        })
-        return { ok: true, status: 200, json: async () => OK_REPORT }
-      }
-      return (mock as unknown as (u: string, i?: RequestInit) => Promise<unknown>)(url, init)
-    })
-    const page = await openPage(hanging as unknown as ReturnType<typeof makeFetchHandler>)
-    const btn = page.root.querySelector('[data-config-reload]') as HTMLButtonElement
-    btn.click()
-    await flushMicrotasks()
-    expect(btn.disabled).toBe(true)
-    expect(btn.textContent).toBe(t('configReloading'))
-    const phases = page.root.querySelector('[data-config-phases]') as HTMLElement
-    expect(phases.classList.contains('hidden')).toBe(false)
-    for (const ph of page.root.querySelectorAll('[data-config-phase]')) {
-      expect((ph as HTMLElement).textContent).not.toContain('✓')
-      expect((ph as HTMLElement).textContent).not.toContain('✕')
-    }
-    resolveFetch(undefined)
-    await vi.waitFor(() => {
-      expect((page.root.querySelector('[data-config-reload]') as HTMLButtonElement).disabled).toBe(false)
-    })
-  })
-
-  it('shows busy banner when the daemon reports a reload in progress', async () => {
-    const report: ReloadReport = {
-      applied: false,
-      phase: 0,
-      err: 'reload already in progress',
-      files: [],
-      counts: { reloaded: 0, unchanged: 0, failed: 0 },
-      promptChanged: false,
-      enginesRefreshed: 0,
-      settingsChanged: false,
-      lastReloadAt: '2026-10-09T04:12:58Z',
-    }
-    const page = await openPage(makeFetchHandler({ payload: PAYLOAD, reloadReport: report }))
-    ;(page.root.querySelector('[data-config-reload]') as HTMLButtonElement).click()
-    await vi.waitFor(() => {
-      expect((page.root.querySelector('[data-config-banner]') as HTMLElement).textContent).toBe(
-        t('configBannerBusy'),
-      )
-    })
-  })
-
   it('config card keys exist in every locale', () => {
     const configKeys = Object.keys(enDict).filter((k) => k.startsWith('config')) as Array<
       keyof typeof enDict
     >
-    expect(configKeys.length).toBe(22)
+    expect(configKeys.length).toBe(18)
     for (const key of configKeys) {
       expect(String((zhDict as Record<string, unknown>)[key] ?? '')).not.toBe('')
       expect(String((zhTWDict as Record<string, unknown>)[key] ?? '')).not.toBe('')
     }
   })
 })
-
 describe('STT settings surface', () => {
   const STT_PAYLOAD: SettingsPayload = {
     ...PAYLOAD,
@@ -3465,14 +3197,28 @@ describe('wire helpers', () => {
     await expect(postRestart()).resolves.toStrictEqual({ status: 500, error: undefined, reason: undefined })
   })
 
-  it('fetchRawSettings rejects with the HTTP status on !ok', async () => {
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async () => ({ ok: false, status: 404, json: async () => ({}) })),
-    )
-    await expect(fetchRawSettings()).rejects.toThrow('settings fetch failed: 404')
+  it('fetchReloadStatus rejects with the HTTP status on !ok', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: false, status: 500, json: async () => ({}) })))
+    await expect(fetchReloadStatus()).rejects.toThrow('reload status failed: 500')
   })
-
+  it('fetchReloadStatus rejects a malformed non-status envelope', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ providers: [] }) })))
+    await expect(fetchReloadStatus()).rejects.toThrow('malformed reload status')
+  })
+  it('fetchReloadStatus rejects sources without a numeric stale count', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ sources: [], stale: '2' }) })))
+    await expect(fetchReloadStatus()).rejects.toThrow('malformed reload status')
+  })
+  it('fetchReloadContent rejects with the HTTP status on !ok', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: false, status: 500, json: async () => ({}) })))
+    await expect(fetchReloadContent('system_md')).rejects.toThrow('reload content failed: 500')
+  })
+  it('fetchReloadContent GETs the whitelisted id and returns the body', async () => {
+    const mock = vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ id: 'system_md', state: 'synced', content: 'sys body' }) }))
+    vi.stubGlobal('fetch', mock)
+    await expect(fetchReloadContent('system_md')).resolves.toStrictEqual({ id: 'system_md', state: 'synced', content: 'sys body' })
+    expect(mock).toHaveBeenCalledWith('/api/reload/content?id=system_md')
+  })
   it('postReloadConfig rejects with the HTTP status on !ok', async () => {
     vi.stubGlobal(
       'fetch',
@@ -4921,333 +4667,6 @@ describe('app log card', () => {
 // Config reload card — phase dots, badges, notes, error paths, pulse.
 // ---------------------------------------------------------------------------
 
-describe('config reload card', () => {
-  const dotOf = (page: { root: HTMLElement }, i: number) =>
-    (page.root.querySelector(`[data-config-phase="${i}"]`) as HTMLElement).firstElementChild as HTMLElement
-  const BASE_DOT = 'w-[17px] h-[17px] rounded-full border grid place-items-center text-[10px] flex-none'
-
-  const abortReport = (): ReloadReport => ({
-    applied: false,
-    phase: 1,
-    err: 'plugins: invalid mcp.json',
-    files: [{ path: '/x/broken.json', status: 'failed', errLine: 'bad json' }],
-    counts: { reloaded: 0, unchanged: 0, failed: 1 },
-    promptChanged: false,
-    enginesRefreshed: 0,
-    settingsChanged: false,
-    lastReloadAt: '2026-11-03T00:00:00Z',
-  })
-
-  it('an applied report marks all five phases done with exact classes', async () => {
-    const page = await openPage(makeFetchHandler({ payload: PAYLOAD, reloadReport: makeReloadReport('mutate') }))
-    ;(page.root.querySelector('[data-config-reload]') as HTMLElement).click()
-    await vi.waitFor(() => {
-      expect((page.root.querySelector('[data-config-banner]') as HTMLElement).textContent).toBe(
-        t('configBannerOk')(1, 1, 0),
-      )
-    })
-    for (let i = 0; i < 5; i++) {
-      expect(dotOf(page, i).className).toBe(BASE_DOT + ' border-green bg-green text-ink font-bold')
-      expect(dotOf(page, i).textContent).toBe('✓')
-      const row = page.root.querySelector(`[data-config-phase="${i}"]`) as HTMLElement
-      expect(row.classList.contains('hidden')).toBe(false)
-      expect(row.classList.contains('text-t1')).toBe(true)
-    }
-  })
-
-  it('an aborted report splits done/fail/hidden phases at the reported boundary', async () => {
-    const page = await openPage(makeFetchHandler({ payload: PAYLOAD, reloadReport: abortReport() }))
-    ;(page.root.querySelector('[data-config-reload]') as HTMLElement).click()
-    await vi.waitFor(() => {
-      expect((page.root.querySelector('[data-config-banner]') as HTMLElement).textContent).toBe(
-        t('configBannerErr')(1),
-      )
-    })
-    expect(dotOf(page, 0).className).toBe(BASE_DOT + ' border-green bg-green text-ink font-bold')
-    expect(dotOf(page, 0).textContent).toBe('✓')
-    expect(dotOf(page, 1).className).toBe(BASE_DOT + ' border-red bg-red text-white font-bold')
-    expect(dotOf(page, 1).textContent).toBe('✕')
-    for (const i of [2, 3, 4]) {
-      const row = page.root.querySelector(`[data-config-phase="${i}"]`) as HTMLElement
-      expect(row.classList.contains('hidden')).toBe(true)
-    }
-  })
-
-  it('a not-applied report without a busy err is the plain error banner', async () => {
-    const report = { ...abortReport(), err: undefined, files: [] }
-    const page = await openPage(makeFetchHandler({ payload: PAYLOAD, reloadReport: report }))
-    ;(page.root.querySelector('[data-config-reload]') as HTMLElement).click()
-    const banner = page.root.querySelector('[data-config-banner]') as HTMLElement
-    await vi.waitFor(() => expect(banner.textContent).toBe(t('configBannerErr')(1)))
-    expect(banner.className).toBe('flex-1 min-w-0 text-xs leading-relaxed text-red')
-    // No files: the banner row is not even clickable.
-    const bannerRow = page.root.querySelector('[data-config-banner-row]') as HTMLElement
-    expect(bannerRow.classList.contains('cursor-pointer')).toBe(false)
-  })
-
-  it('banner classes are exact for the ok and busy branches', async () => {
-    const page = await openPage(makeFetchHandler({ payload: PAYLOAD, reloadReport: makeReloadReport('mutate') }))
-    ;(page.root.querySelector('[data-config-reload]') as HTMLElement).click()
-    const banner = page.root.querySelector('[data-config-banner]') as HTMLElement
-    await vi.waitFor(() => expect(banner.textContent).toBe(t('configBannerOk')(1, 1, 0)))
-    expect(banner.className).toBe('flex-1 min-w-0 text-xs leading-relaxed text-green')
-
-    const busy: ReloadReport = {
-      ...abortReport(),
-      err: 'reload already in progress',
-      files: [],
-    }
-    const page2 = await openPage(makeFetchHandler({ payload: PAYLOAD, reloadReport: busy }))
-    ;(page2.root.querySelector('[data-config-reload]') as HTMLElement).click()
-    const banner2 = page2.root.querySelector('[data-config-banner]') as HTMLElement
-    await vi.waitFor(() => expect(banner2.textContent).toBe(t('configBannerBusy')))
-    expect(banner2.className).toBe('flex-1 min-w-0 text-xs leading-relaxed text-t2')
-  })
-
-  it('badges and rows render exact classes, paths, and note joins for all three statuses', async () => {
-    const report: ReloadReport = {
-      ...makeReloadReport('mutate'),
-      files: [
-        { path: '/a.json', status: 'reloaded', note: 'meta only', noteKey: 'effectiveNextRequest' },
-        { path: '/b.json', status: 'unchanged', note: 'same bytes' },
-        { path: '/c.json', status: 'failed', noteKey: 'newSessionsOnly', errLine: 'line 9: boom' },
-      ],
-      counts: { reloaded: 1, unchanged: 1, failed: 1 },
-    }
-    const page = await openPage(makeFetchHandler({ payload: PAYLOAD, reloadReport: report }))
-    ;(page.root.querySelector('[data-config-reload]') as HTMLElement).click()
-    await vi.waitFor(() => {
-      expect(page.root.querySelectorAll('[data-config-file]').length).toBe(3)
-    })
-    const rows = Array.from(page.root.querySelectorAll('[data-config-file]')) as HTMLElement[]
-    expect(rows.map((r) => r.getAttribute('data-config-file-status'))).toEqual([
-      'reloaded',
-      'unchanged',
-      'failed',
-    ])
-    for (const r of rows) {
-      expect(r.className).toBe('flex items-start gap-2 py-2 border-b border-hairline last:border-b-0')
-      expect((r.children[1] as HTMLElement).className).toBe('flex-1 min-w-0')
-      const path = (r.children[1] as HTMLElement).firstElementChild as HTMLElement
-      expect(path.className).toBe('font-mono text-[11.5px] text-t1 break-all')
-    }
-    expect((rows[0].children[1].children[1] as HTMLElement).textContent).toBe(
-      `meta only · ${t('configNoteNextRequest')}`,
-    )
-    expect((rows[1].children[1].children[1] as HTMLElement).textContent).toBe('same bytes')
-    expect((rows[2].children[1].children[1] as HTMLElement).textContent).toBe(t('configNoteNewSessions'))
-    const errLine = rows[2].children[1].children[2] as HTMLElement
-    expect(errLine.className).toBe(
-      'bg-red/10 text-red font-mono text-[11px] rounded px-1.5 py-0.5 inline-block mt-1',
-    )
-    expect(errLine.textContent).toBe('line 9: boom')
-    const badges = rows.map((r) => r.querySelector('[data-config-badge]') as HTMLElement)
-    for (const b of badges) expect(b.getAttribute('data-config-badge')).toBe('')
-    expect(badges.map((b) => b.textContent)).toEqual([
-      t('configBadgeReloaded'),
-      t('configBadgeUnchanged'),
-      t('configBadgeFailed'),
-    ])
-    expect(badges[0].className).toBe('flex-none text-[10.5px] font-semibold rounded px-1.5 py-0.5 mt-0.5 bg-blue/10 text-blue')
-    expect(badges[1].className).toBe('flex-none text-[10.5px] font-semibold rounded px-1.5 py-0.5 mt-0.5 bg-ink3 text-t3')
-    expect(badges[2].className).toBe('flex-none text-[10.5px] font-semibold rounded px-1.5 py-0.5 mt-0.5 bg-red/10 text-red')
-  })
-
-  it('a failed reload keeps rows expanded; a second reload replaces them wholesale', async () => {
-    let calls = 0
-    const mock = vi.fn(async (url: string, init?: RequestInit) => {
-      if (url === '/api/settings/reload' && init?.method === 'POST') {
-        calls++
-        return { ok: true, status: 200, json: async () => abortReport() }
-      }
-      return (makeFetchHandler({ payload: PAYLOAD }) as unknown as (u: string, i?: RequestInit) => Promise<unknown>)(url, init)
-    })
-    const page = await openPage(mock as unknown as ReturnType<typeof makeFetchHandler>)
-    const reportEl = page.root.querySelector('[data-config-report]') as HTMLElement
-    const rows = reportEl.lastElementChild as HTMLElement
-    ;(page.root.querySelector('[data-config-reload]') as HTMLElement).click()
-    await vi.waitFor(() => {
-      expect((page.root.querySelector('[data-config-banner]') as HTMLElement).textContent).toBe(
-        t('configBannerErr')(1),
-      )
-    })
-    expect(rows.classList.contains('hidden')).toBe(false)
-    // Second reload: rows reset, not appended.
-    ;(page.root.querySelector('[data-config-reload]') as HTMLElement).click()
-    await vi.waitFor(() => expect(calls).toBe(2))
-    await vi.waitFor(() => {
-      expect(page.root.querySelectorAll('[data-config-file]').length).toBe(1)
-    })
-  })
-
-  it('the button is single-flight: a second click while hanging sends no second POST', async () => {
-    let resolveFetch!: () => void
-    const mock = vi.fn(async (url: string, init?: RequestInit) => {
-      if (url === '/api/settings/reload' && init?.method === 'POST') {
-        await new Promise<void>((r) => (resolveFetch = r))
-        return { ok: true, status: 200, json: async () => makeReloadReport('mutate') }
-      }
-      return (makeFetchHandler({ payload: PAYLOAD }) as unknown as (u: string, i?: RequestInit) => Promise<unknown>)(url, init)
-    })
-    const page = await openPage(mock as unknown as ReturnType<typeof makeFetchHandler>)
-    const btn = page.root.querySelector('[data-config-reload]') as HTMLButtonElement
-    btn.click()
-    await flushMicrotasks()
-    btn.click()
-    await flushMicrotasks()
-    const posts = mock.mock.calls.filter(([u, i]) => u === '/api/settings/reload' && i?.method === 'POST')
-    expect(posts).toHaveLength(1)
-    resolveFetch()
-    await vi.waitFor(() => expect(btn.disabled).toBe(false))
-  })
-
-  it('the phase pulse advances one dot at a time and resets before a new reload', async () => {
-    vi.useFakeTimers()
-    try {
-      let resolveFetch!: () => void
-      const mock = vi.fn(async (url: string, init?: RequestInit) => {
-        if (url === '/api/settings/reload' && init?.method === 'POST') {
-          await new Promise<void>((r) => (resolveFetch = r))
-          return { ok: true, status: 200, json: async () => makeReloadReport('mutate') }
-        }
-        return (makeFetchHandler({ payload: PAYLOAD }) as unknown as (u: string, i?: RequestInit) => Promise<unknown>)(url, init)
-      })
-      const page = await openPage(mock as unknown as ReturnType<typeof makeFetchHandler>)
-      const btn = page.root.querySelector('[data-config-reload]') as HTMLButtonElement
-      const activeDots = () =>
-        Array.from(page.root.querySelectorAll('[data-config-phase]'))
-          .map((r) => r.firstElementChild as HTMLElement)
-          .filter((d) => d.className.includes('border-blue'))
-      btn.click()
-      await flushMicrotasks()
-      expect(activeDots().length).toBe(1)
-      expect(dotOf(page, 0).className).toBe(BASE_DOT + ' border-blue')
-      expect((dotOf(page, 0).firstElementChild as HTMLElement).className).toBe(
-        'w-[7px] h-[7px] rounded-full bg-blue animate-pulse',
-      )
-      vi.advanceTimersByTime(700)
-      expect(dotOf(page, 0).className).toBe(BASE_DOT + ' border-hairline')
-      expect(dotOf(page, 1).className).toBe(BASE_DOT + ' border-blue')
-      vi.advanceTimersByTime(700 * 10)
-      expect(activeDots().length).toBe(1)
-      expect(dotOf(page, 4).className).toBe(BASE_DOT + ' border-blue')
-      resolveFetch()
-      await flushMicrotasks()
-      await vi.waitFor(() => expect(dotOf(page, 4).textContent).toBe('✓'))
-      // The interval is dead after completion — no dot returns to active.
-      vi.advanceTimersByTime(3000)
-      expect(activeDots().length).toBe(0)
-      // A second reload resets the done marks before the pulse restarts —
-      // its response stays gated so the reset is observable.
-      btn.click()
-      await flushMicrotasks()
-      expect(activeDots().length).toBe(1)
-      expect(dotOf(page, 0).className).toBe(BASE_DOT + ' border-blue')
-      for (const i of [1, 2, 3, 4]) {
-        expect(dotOf(page, i).textContent).not.toBe('✓')
-      }
-      resolveFetch()
-      await vi.waitFor(() => expect(dotOf(page, 4).textContent).toBe('✓'))
-    } finally {
-      vi.useRealTimers()
-    }
-  })
-
-  it('a reload POST failure hides the phases and shows the error banner', async () => {
-    const page = await openPage(makeFetchHandler({ payload: PAYLOAD, reloadError: 'daemon gone' }))
-    ;(page.root.querySelector('[data-config-reload]') as HTMLElement).click()
-    const banner = page.root.querySelector('[data-config-banner]') as HTMLElement
-    await vi.waitFor(() => expect(banner.textContent).toBe('reload failed: 500'))
-    expect(banner.className).toBe('flex-1 min-w-0 text-xs leading-relaxed text-red')
-    expect((page.root.querySelector('[data-config-phases]') as HTMLElement).classList.contains('hidden')).toBe(true)
-    expect((page.root.querySelector('[data-config-report]') as HTMLElement).classList.contains('hidden')).toBe(false)
-    expect(page.root.querySelectorAll('[data-config-file]').length).toBe(0)
-    const btn = page.root.querySelector('[data-config-reload]') as HTMLButtonElement
-    expect(btn.disabled).toBe(false)
-    expect(btn.textContent).toBe(t('configReloadBtn'))
-  })
-})
-
-// ---------------------------------------------------------------------------
-// JSON sheet — highlight chain, stale guards, placeholder for whitespace.
-// ---------------------------------------------------------------------------
-
-describe('JSON sheet', () => {
-  const openSheet = async (raw: string) => {
-    const page = await openPage(makeFetchHandler({ payload: PAYLOAD, raw }))
-    ;(page.root.querySelector('[data-json-action]') as HTMLElement).click()
-    await vi.waitFor(() => {
-      expect((page.root.querySelector('pre') as HTMLElement).textContent).not.toBe('…')
-    })
-    return page
-  }
-
-  it('highlights keys, string values, and numbers with exact HTML', async () => {
-    const page = await openSheet('{"a": "b", "n": 42, "u": "&<"}')
-    const pre = page.root.querySelector('pre') as HTMLElement
-    expect(pre.innerHTML).toBe(
-      '{<span class="text-[#7fd4ff]">"a"</span>: <span class="text-[#a8d8b9]">"b"</span>, ' +
-        '<span class="text-[#7fd4ff]">"n"</span>: <span class="text-[#e8b98a]">42</span>, ' +
-        '<span class="text-[#7fd4ff]">"u"</span>: <span class="text-[#a8d8b9]">"&amp;&lt;"</span>}',
-    )
-  })
-
-  it('a whitespace-only file shows the empty placeholder', async () => {
-    const page = await openSheet('   ')
-    const pre = page.root.querySelector('pre') as HTMLElement
-    expect(pre.textContent).toBe(t('jsonSheetEmpty'))
-  })
-
-  it('a fetch failure shows the error placeholder and survives a later good open', async () => {
-    let fail = true
-    const mock = vi.fn(async (url: string, init?: RequestInit) => {
-      if (url === '/api/settings/raw') {
-        if (fail) return { ok: false, status: 500, json: async () => ({}) }
-        return { ok: true, status: 200, json: async () => ({ raw: '{"ok": 1}' }) }
-      }
-      return (makeFetchHandler({ payload: PAYLOAD }) as unknown as (u: string, i?: RequestInit) => Promise<unknown>)(url, init)
-    })
-    const page = await openPage(mock as unknown as ReturnType<typeof makeFetchHandler>)
-    ;(page.root.querySelector('[data-json-action]') as HTMLElement).click()
-    await vi.waitFor(() => {
-      expect((page.root.querySelector('pre') as HTMLElement).textContent).toBe(t('jsonSheetError'))
-    })
-    fail = false
-    ;(page.root.querySelector('[data-sheet-close]') as HTMLElement).click()
-    ;(page.root.querySelector('[data-json-action]') as HTMLElement).click()
-    await vi.waitFor(() => {
-      expect((page.root.querySelector('pre') as HTMLElement).textContent).toContain('"ok"')
-    })
-  })
-
-  it('a slow first open cannot overwrite a fast second open', async () => {
-    const gates: Array<() => void> = []
-    const mock = vi.fn(async (url: string, init?: RequestInit) => {
-      if (url === '/api/settings/raw') {
-        const idx = gates.length
-        await new Promise<void>((r) => gates.push(r))
-        return { ok: true, status: 200, json: async () => ({ raw: `{"payload": ${idx}}` }) }
-      }
-      return (makeFetchHandler({ payload: PAYLOAD }) as unknown as (u: string, i?: RequestInit) => Promise<unknown>)(url, init)
-    })
-    const page = await openPage(mock as unknown as ReturnType<typeof makeFetchHandler>)
-    ;(page.root.querySelector('[data-json-action]') as HTMLElement).click()
-    await flushMicrotasks()
-    ;(page.root.querySelector('[data-sheet-close]') as HTMLElement).click()
-    ;(page.root.querySelector('[data-json-action]') as HTMLElement).click()
-    await flushMicrotasks()
-    // Second fetch resolves first; the stale first reply lands afterwards.
-    gates[1]()
-    await flushMicrotasks()
-    await flushMicrotasks()
-    expect((page.root.querySelector('pre') as HTMLElement).textContent).toContain('"payload": 1')
-    gates[0]()
-    await flushMicrotasks()
-    await flushMicrotasks()
-    expect((page.root.querySelector('pre') as HTMLElement).textContent).toContain('"payload": 1')
-  })
-})
-
 // ---------------------------------------------------------------------------
 // Home rendering — provider cards, default titles, screen swapping.
 // ---------------------------------------------------------------------------
@@ -6263,7 +5682,7 @@ describe('save, delete, open, close', () => {
     expect((page.root.querySelector('[data-screen="edit"]') as HTMLElement).classList.contains('hidden')).toBe(false)
   })
 
-  it('open polls system state on a 5s cadence; close stops the poll and the sheet', async () => {
+  it('open polls system state on a 5s cadence; close stops the poll', async () => {
     vi.useFakeTimers()
     try {
       const admin = { busy: false, items: [] as unknown[], upgradable: true, build: 'v1' }
@@ -6281,15 +5700,9 @@ describe('save, delete, open, close', () => {
       await vi.waitFor(() => {
         expect((page.root.querySelector('[data-system-build]') as HTMLElement).textContent).toBe('v2')
       })
-      // Open the JSON sheet, then close the page: the sheet hides too.
-      ;(page.root.querySelector('[data-json-action]') as HTMLElement).click()
-      await vi.waitFor(() => {
-        expect((page.root.querySelector('[data-json-sheet]') as HTMLElement).style.display).toBe('')
-      })
       page.close()
       expect(page.root.style.display).toBe('none')
       expect(page.isOpen()).toBe(false)
-      expect((page.root.querySelector('[data-json-sheet]') as HTMLElement).style.display).toBe('none')
       const getsAfterClose = mock.mock.calls.filter(([u, i]) => u === '/api/admin/restart' && !i?.method).length
       admin.build = 'v3'
       vi.advanceTimersByTime(15000)
@@ -6708,140 +6121,6 @@ describe('mutate round two', () => {
     expect(Array.from(body0(page).children).map((c) => c.textContent)).toEqual(['daemon payload 1'])
   })
 
-  it('idle phase rows stay dim while the pulse is elsewhere', async () => {
-    vi.useFakeTimers()
-    try {
-      let resolveFetch!: () => void
-      const mock = vi.fn(async (url: string, init?: RequestInit) => {
-        if (url === '/api/settings/reload' && init?.method === 'POST') {
-          await new Promise<void>((r) => (resolveFetch = r))
-          return { ok: true, status: 200, json: async () => makeReloadReport('mutate') }
-        }
-        return (makeFetchHandler({ payload: PAYLOAD }) as unknown as (u: string, i?: RequestInit) => Promise<unknown>)(url, init)
-      })
-      const page = await openPage(mock as unknown as ReturnType<typeof makeFetchHandler>)
-      ;(page.root.querySelector('[data-config-reload]') as HTMLElement).click()
-      await flushMicrotasks()
-      vi.advanceTimersByTime(1400)
-      const row0 = page.root.querySelector('[data-config-phase="0"]') as HTMLElement
-      const row2 = page.root.querySelector('[data-config-phase="2"]') as HTMLElement
-      const row3 = page.root.querySelector('[data-config-phase="3"]') as HTMLElement
-      expect(row0.classList.contains('text-t1')).toBe(false)
-      expect(row2.classList.contains('text-t1')).toBe(true)
-      expect(row3.classList.contains('text-t1')).toBe(false)
-      resolveFetch()
-      await vi.waitFor(() =>
-        expect((page.root.querySelector('[data-config-phase="4"]') as HTMLElement).firstElementChild!.textContent).toBe('✓'),
-      )
-    } finally {
-      vi.useRealTimers()
-    }
-  })
-
-  it('config file rows replace wholesale, carry the attribute, and an error after a report clears them', async () => {
-    let calls = 0
-    let fail = false
-    const mock = vi.fn(async (url: string, init?: RequestInit) => {
-      if (url === '/api/settings/reload' && init?.method === 'POST') {
-        calls++
-        if (fail) return { ok: false, status: 500, text: async () => 'nope' }
-        return {
-          ok: true,
-          status: 200,
-          json: async () =>
-            calls === 1
-              ? makeReloadReport('mutate')
-              : { ...makeReloadReport('mutate'), files: [{ path: '/only.json', status: 'reloaded' }] },
-        }
-      }
-      return (makeFetchHandler({ payload: PAYLOAD }) as unknown as (u: string, i?: RequestInit) => Promise<unknown>)(url, init)
-    })
-    const page = await openPage(mock as unknown as ReturnType<typeof makeFetchHandler>)
-    const btn = page.root.querySelector('[data-config-reload]') as HTMLElement
-    btn.click()
-    await vi.waitFor(() => expect(page.root.querySelectorAll('[data-config-file]').length).toBe(2))
-    expect((page.root.querySelector('[data-config-file]') as HTMLElement).getAttribute('data-config-file')).toBe('')
-    btn.click()
-    await vi.waitFor(() => expect(calls).toBe(2))
-    await vi.waitFor(() => {
-      const rows = page.root.querySelectorAll('[data-config-file]')
-      expect(rows.length).toBe(1)
-      expect((rows[0] as HTMLElement).textContent).toContain('/only.json')
-    })
-    // A failed reload afterwards clears the rows and shows the raw error.
-    fail = true
-    btn.click()
-    const banner = page.root.querySelector('[data-config-banner]') as HTMLElement
-    await vi.waitFor(() => expect(banner.textContent).toBe('reload failed: 500'))
-    expect(page.root.querySelectorAll('[data-config-file]').length).toBe(0)
-  })
-
-  it('a no-note file renders only the path; notes carry their exact class', async () => {
-    const report: ReloadReport = {
-      ...makeReloadReport('mutate'),
-      files: [
-        { path: '/plain.json', status: 'unchanged' },
-        { path: '/noted.json', status: 'reloaded', note: 'note text' },
-      ],
-      counts: { reloaded: 1, unchanged: 1, failed: 0 },
-    }
-    const page = await openPage(makeFetchHandler({ payload: PAYLOAD, reloadReport: report }))
-    ;(page.root.querySelector('[data-config-reload]') as HTMLElement).click()
-    await vi.waitFor(() => expect(page.root.querySelectorAll('[data-config-file]').length).toBe(2))
-    const rows = Array.from(page.root.querySelectorAll('[data-config-file]')) as HTMLElement[]
-    const plainBody = rows[0].children[1] as HTMLElement
-    expect(plainBody.children.length).toBe(1)
-    const note = (rows[1].children[1] as HTMLElement).children[1] as HTMLElement
-    expect(note.className).toBe('text-[11.5px] text-t2 mt-0.5')
-    expect(note.textContent).toBe('note text')
-  })
-
-  it('an aborted report with zero failures still expands rows; files make the banner clickable', async () => {
-    const report: ReloadReport = {
-      applied: false,
-      phase: 0,
-      err: undefined,
-      files: [{ path: '/stuck.json', status: 'unchanged' }],
-      counts: { reloaded: 0, unchanged: 1, failed: 0 },
-      promptChanged: false,
-      enginesRefreshed: 0,
-      settingsChanged: false,
-      lastReloadAt: '2026-11-03T00:00:00Z',
-    }
-    const page = await openPage(makeFetchHandler({ payload: PAYLOAD, reloadReport: report }))
-    ;(page.root.querySelector('[data-config-reload]') as HTMLElement).click()
-    await vi.waitFor(() =>
-      expect((page.root.querySelector('[data-config-banner]') as HTMLElement).textContent).toBe(
-        t('configBannerErr')(0),
-      ),
-    )
-    const rows = (page.root.querySelector('[data-config-report]') as HTMLElement).lastElementChild as HTMLElement
-    expect(rows.classList.contains('hidden')).toBe(false)
-    const bannerRow = page.root.querySelector('[data-config-banner-row]') as HTMLElement
-    expect(bannerRow.classList.contains('cursor-pointer')).toBe(true)
-  })
-
-  it('a synthetic double click on the disabled reload button stays single-flight', async () => {
-    let resolveFetch!: () => void
-    const mock = vi.fn(async (url: string, init?: RequestInit) => {
-      if (url === '/api/settings/reload' && init?.method === 'POST') {
-        await new Promise<void>((r) => (resolveFetch = r))
-        return { ok: true, status: 200, json: async () => makeReloadReport('mutate') }
-      }
-      return (makeFetchHandler({ payload: PAYLOAD }) as unknown as (u: string, i?: RequestInit) => Promise<unknown>)(url, init)
-    })
-    const page = await openPage(mock as unknown as ReturnType<typeof makeFetchHandler>)
-    const btn = page.root.querySelector('[data-config-reload]') as HTMLButtonElement
-    btn.click()
-    await flushMicrotasks()
-    btn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
-    btn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
-    await flushMicrotasks()
-    expect(mock.mock.calls.filter(([u, i]) => u === '/api/settings/reload' && i?.method === 'POST')).toHaveLength(1)
-    resolveFetch()
-    await vi.waitFor(() => expect(btn.disabled).toBe(false))
-  })
-
   it('switching to a non-default hljs theme restyles every chip and label', async () => {
     localStorage.setItem('gbot-theme', 'light')
     try {
@@ -7234,23 +6513,7 @@ describe('mutate round four', () => {
     expect(JSON.parse(set.mock.calls[0][0])).toEqual([{ name: 'edge', host: 'edge.box', port: 1 }])
   })
 
-  it('an applied report with a failed file starts with its rows expanded', async () => {
-    const report: ReloadReport = {
-      ...makeReloadReport('mutate'),
-      counts: { reloaded: 1, unchanged: 0, failed: 1 },
-    }
-    const page = await openPage(makeFetchHandler({ payload: PAYLOAD, reloadReport: report }))
-    ;(page.root.querySelector('[data-config-reload]') as HTMLElement).click()
-    await vi.waitFor(() =>
-      expect((page.root.querySelector('[data-config-banner]') as HTMLElement).textContent).toBe(
-        t('configBannerOk')(1, 0, 1),
-      ),
-    )
-    const rows = (page.root.querySelector('[data-config-report]') as HTMLElement).lastElementChild as HTMLElement
-    expect(rows.classList.contains('hidden')).toBe(false)
-  })
 })
-
 describe('mutate round five', () => {
   it('a second build press without a release copies exactly once', async () => {
     vi.useFakeTimers()
@@ -7335,14 +6598,657 @@ describe('settings onSelfClose + mobile byte pin', () => {
     const page = createSettingsPage()
     parent.appendChild(page.root)
     expect(page.root.className).toBe('fixed inset-0 z-[60] overflow-y-auto bg-bg')
-    expect(page.root.children.length).toBe(3)
+    expect(page.root.children.length).toBe(2)
     expect(page.root.children[0].hasAttribute('data-json-sheet')).toBe(false)
-    expect(page.root.children[1].getAttribute('data-json-sheet')).not.toBeNull()
-    expect(page.root.children[2].getAttribute('data-toast')).not.toBeNull()
+    expect(page.root.children[1].getAttribute('data-toast')).not.toBeNull()
     page.open()
     await flushMicrotasks()
     expect(page.root.classList.contains('pane-hosted-page')).toBe(false)
     page.close()
     expect(page.root.classList.contains('pane-hosted-page')).toBe(false)
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Config files row — the General card's fifth row replaces the config card.
+// ---------------------------------------------------------------------------
+describe('config files row', () => {
+  beforeEach(() => {
+    setLocale('en')
+  })
+
+  it('open() GETs /api/reload/status once and renders rows in wire order', async () => {
+    const mock = makeFetchHandler({ payload: PAYLOAD })
+    const page = await openPage(mock)
+    const rows = page.root.querySelectorAll('[data-reload-file]')
+    expect([...rows].map((r) => r.getAttribute('data-reload-file'))).toEqual(SYNCED_STATUS.sources.map((s) => s.id))
+    expect(page.root.querySelectorAll('[data-general-row]')[4]).toBe(page.root.querySelector('[data-reload-row=""]'))
+    const meta = page.root.querySelector('[data-reload-meta=""]') as HTMLElement
+    expect(meta.textContent).toBe('Synced')
+    expect(meta.className).toBe('text-[12px] text-t3')
+    expect(meta.getAttribute('data-i18n')).toBe('configStateSynced')
+    const settingsRow = page.root.querySelector('[data-reload-file="settings_json"]') as HTMLElement
+    expect((settingsRow.children[0] as HTMLElement).textContent).toBe('settings.json')
+    expect((settingsRow.children[0] as HTMLElement).className).toBe('font-mono text-[12.5px] text-t1')
+    expect(settingsRow.className).toBe('flex items-center gap-3 py-2.5 cursor-pointer select-none')
+    expect((settingsRow.parentElement as HTMLElement).className).toBe('border-b border-hairline last:border-b-0')
+    const chip = settingsRow.querySelector('[data-reload-scope=""]') as HTMLElement
+    expect(chip.textContent).toBe('Global')
+    expect(chip.className).toBe('text-[10.5px] text-t3 bg-ink3 border border-hairline rounded px-1.5 py-px whitespace-nowrap')
+    expect(chip.getAttribute('data-i18n')).toBe('configScopeGlobal')
+    expect(settingsRow.getAttribute('data-reload-state')).toBe('synced')
+    expect(settingsRow.title).toBe('~/.gbot/settings.json')
+    const syncedState = settingsRow.querySelector('span.ml-auto') as HTMLElement
+    expect(syncedState.className).toBe('ml-auto flex items-center gap-1.5 text-[11.5px] whitespace-nowrap text-t3')
+    const systemRow = page.root.querySelector('[data-reload-file="system_md"]') as HTMLElement
+    expect(systemRow.getAttribute('data-reload-state')).toBe('builtin')
+    expect(systemRow.querySelector('.bg-green, .bg-amber')).toBe(null)
+    const builtinLabel = systemRow.querySelector('[data-reload-state-label=""]') as HTMLElement
+    expect(builtinLabel.textContent).toBe('Built-in')
+    expect(builtinLabel.className).toBe('ml-auto text-[11.5px] text-t3 whitespace-nowrap')
+    const dot = settingsRow.querySelector('span.bg-green') as HTMLElement
+    expect(dot.className).toBe('w-[6px] h-[6px] rounded-full flex-none bg-green')
+    // The outcome block ships hidden; only a reload response reveals it.
+    expect((page.root.querySelector('[data-config-report=""]') as HTMLElement).classList.contains('hidden')).toBe(true)
+    expect((page.root.querySelector('[data-config-err=""]') as HTMLElement).classList.contains('hidden')).toBe(true)
+    // iOS-style action row (user's pick D): full-width centered blue text,
+    // hairline on top, no box — never the inherited full-width CTA.
+    const reloadBtn = page.root.querySelector('[data-config-reload=""]') as HTMLElement
+    expect(reloadBtn.className).toBe(
+      'block w-full pt-3 pb-1 text-[13px] font-medium text-blue text-center cursor-pointer border-t border-hairline disabled:opacity-50',
+    )
+    expect(mock.mock.calls.filter((c) => c[0] === '/api/reload/status')).toHaveLength(1)
+  })
+
+  it('stale status: amber meta with plural count, amber dot, dynamic rows only', async () => {
+    const page = await openPage(makeFetchHandler({ payload: PAYLOAD, reloadStatus: STALE_STATUS }))
+    const meta = page.root.querySelector('[data-reload-meta=""]') as HTMLElement
+    expect(meta.textContent).toBe('2 files pending reload')
+    expect(meta.className).toBe('text-[12px] text-amber')
+    expect(meta.getAttribute('data-i18n-arg')).toBe('2')
+    const claudeRow = page.root.querySelector('[data-reload-file="claude_md_project"]') as HTMLElement
+    expect(claudeRow.getAttribute('data-reload-state')).toBe('stale')
+    expect(claudeRow.title).toBe('/home/y/work/CLAUDE.md\n/home/y/CLAUDE.md')
+    expect((claudeRow.querySelector('span.bg-amber') as HTMLElement).className).toBe(
+      'w-[6px] h-[6px] rounded-full flex-none bg-amber',
+    )
+    expect((claudeRow.querySelector('span.ml-auto') as HTMLElement).className).toBe(
+      'ml-auto flex items-center gap-1.5 text-[11.5px] whitespace-nowrap text-amber',
+    )
+    expect((claudeRow.querySelector('[data-reload-scope=""]') as HTMLElement).textContent).toBe('Project')
+    expect(page.root.querySelector('[data-reload-file="agents_md_global"]')).toBe(null)
+    // Singular: the numeric anchor drives the plural category, not string concat.
+    const single = await openPage(
+      makeFetchHandler({
+        payload: PAYLOAD,
+        reloadStatus: { sources: [SYNCED_STATUS.sources[0], STALE_STATUS.sources[1]], stale: 1 },
+      }),
+    )
+    expect((single.root.querySelector('[data-reload-meta=""]') as HTMLElement).textContent).toBe('1 file pending reload')
+  })
+
+  it('row click expands the panel, rotates the chevron, refetches status, scrolls', async () => {
+    const mock = makeFetchHandler({ payload: PAYLOAD })
+    const page = await openPage(mock)
+    const row = page.root.querySelector('[data-reload-row=""]') as HTMLElement
+    const panel = page.root.querySelector('[data-reload-panel=""]') as HTMLElement
+    expect(panel.classList.contains('hidden')).toBe(true)
+    const scrollIntoView = vi.fn()
+    panel.scrollIntoView = scrollIntoView
+    const chev = row.children[2] as HTMLElement
+    row.click()
+    expect(panel.classList.contains('hidden')).toBe(false)
+    expect(chev.classList.contains('rotate-90')).toBe(true)
+    expect(mock.mock.calls.filter((c) => c[0] === '/api/reload/status')).toHaveLength(2)
+    expect(scrollIntoView).toHaveBeenCalledTimes(1)
+    expect(scrollIntoView).toHaveBeenCalledWith({ behavior: 'smooth', block: 'nearest' })
+    row.click()
+    expect(panel.classList.contains('hidden')).toBe(true)
+    expect(chev.classList.contains('rotate-90')).toBe(false)
+    expect(mock.mock.calls.filter((c) => c[0] === '/api/reload/status')).toHaveLength(2)
+    expect(scrollIntoView).toHaveBeenCalledTimes(1)
+  })
+
+  it('file row click fetches content once and toggles the viewer', async () => {
+    const mock = makeFetchHandler({ payload: PAYLOAD })
+    const page = await openPage(mock)
+    const settingsRow = page.root.querySelector('[data-reload-file="settings_json"]') as HTMLElement
+    const view = page.root.querySelector('[data-reload-view="settings_json"]') as HTMLElement
+    expect(view.classList.contains('hidden')).toBe(true)
+    settingsRow.click()
+    await flushMicrotasks()
+    const contentCalls = () => mock.mock.calls.filter((c) => String(c[0]).startsWith('/api/reload/content?')).length
+    expect(contentCalls()).toBe(1)
+    expect(view.classList.contains('hidden')).toBe(false)
+    expect(view.textContent).toBe('body of settings_json')
+    settingsRow.click()
+    expect(view.classList.contains('hidden')).toBe(true)
+    expect(contentCalls()).toBe(1)
+    settingsRow.click()
+    await flushMicrotasks()
+    expect(contentCalls()).toBe(2)
+  })
+
+  it('builtin content shows the hint above the embedded default', async () => {
+    const page = await openPage(
+      makeFetchHandler({
+        payload: PAYLOAD,
+        reloadContent: { system_md: { id: 'system_md', state: 'builtin', content: '# DEFAULT' } },
+      }),
+    )
+    ;(page.root.querySelector('[data-reload-file="system_md"]') as HTMLElement).click()
+    await flushMicrotasks()
+    const view = page.root.querySelector('[data-reload-view="system_md"]') as HTMLElement
+    expect(view.textContent).toBe('Built-in default — file not created\n\n# DEFAULT')
+  })
+
+  it('missing row: no dot and Not created label; missing and vanished content render the placeholder', async () => {
+    const missingPage = await openPage(makeFetchHandler({ payload: PAYLOAD, reloadStatus: MISSING_STATUS }))
+    const memRow = missingPage.root.querySelector('[data-reload-file="memory_md"]') as HTMLElement
+    expect(memRow.getAttribute('data-reload-state')).toBe('missing')
+    expect(memRow.querySelector('.bg-green, .bg-amber')).toBe(null)
+    expect((memRow.querySelector('[data-reload-state-label=""]') as HTMLElement).textContent).toBe('Not created')
+    expect(memRow.title).toBe('')
+    const missingMock = makeFetchHandler({
+      payload: PAYLOAD,
+      reloadStatus: MISSING_STATUS,
+      reloadContent: { memory_md: { id: 'memory_md', state: 'missing', content: '' } },
+    })
+    const page = await openPage(missingMock)
+    ;(page.root.querySelector('[data-reload-file="memory_md"]') as HTMLElement).click()
+    await flushMicrotasks()
+    expect((page.root.querySelector('[data-reload-view="memory_md"]') as HTMLElement).textContent).toBe(
+      'File does not exist',
+    )
+    // A vanished walk file keeps its stale row with empty content — the same
+    // placeholder (Go case 6's wire shape).
+    const staleMock = makeFetchHandler({
+      payload: PAYLOAD,
+      reloadStatus: STALE_STATUS,
+      reloadContent: { claude_md_project: { id: 'claude_md_project', state: 'stale', content: '' } },
+    })
+    const stalePage = await openPage(staleMock)
+    ;(stalePage.root.querySelector('[data-reload-file="claude_md_project"]') as HTMLElement).click()
+    await flushMicrotasks()
+    expect((stalePage.root.querySelector('[data-reload-view="claude_md_project"]') as HTMLElement).textContent).toBe(
+      'File does not exist',
+    )
+  })
+
+  it('content fetch failure renders loadFailed(msg)', async () => {
+    const page = await openPage(makeFetchHandler({ payload: PAYLOAD, reloadContentError: true }))
+    ;(page.root.querySelector('[data-reload-file="settings_json"]') as HTMLElement).click()
+    await flushMicrotasks()
+    expect((page.root.querySelector('[data-reload-view="settings_json"]') as HTMLElement).textContent).toBe(
+      'Load failed: reload content failed: 500',
+    )
+  })
+
+  it('a stale content reply never overwrites a newer expand of the same row', async () => {
+    let release!: (v: unknown) => void
+    const gate = new Promise<void>((r) => (release = r))
+    let contentCalls = 0
+    const base = makeFetchHandler({ payload: PAYLOAD })
+    const mock = vi.fn(async (url: string, init?: RequestInit) => {
+      if (String(url).startsWith('/api/reload/content?')) {
+        contentCalls++
+        if (contentCalls === 1) {
+          await gate
+          return { ok: true, status: 200, json: async () => ({ id: 'settings_json', state: 'synced', content: 'first' }) }
+        }
+        return { ok: true, status: 200, json: async () => ({ id: 'settings_json', state: 'synced', content: 'second' }) }
+      }
+      return base(url, init)
+    })
+    const page = await openPage(mock as unknown as ReturnType<typeof makeFetchHandler>)
+    const row = page.root.querySelector('[data-reload-file="settings_json"]') as HTMLElement
+    const view = page.root.querySelector('[data-reload-view="settings_json"]') as HTMLElement
+    row.click() // expand: request 1 hangs
+    await flushMicrotasks()
+    expect(view.textContent).toBe('…')
+    row.click() // collapse
+    row.click() // expand again: request 2 answers immediately
+    await flushMicrotasks()
+    expect(view.textContent).toBe('second')
+    release() // the stale reply lands last and must be dropped
+    await flushMicrotasks()
+    await flushMicrotasks()
+    expect(view.textContent).toBe('second')
+    // Same guard on the rejection path: a stale FAILURE must not clobber.
+    const rejects: Array<(e: unknown) => void> = []
+    let contentSeq = 0
+    const base2 = makeFetchHandler({ payload: PAYLOAD })
+    const mock2 = vi.fn(async (url: string, init?: RequestInit) => {
+      if (String(url).startsWith('/api/reload/content?')) {
+        contentSeq++
+        if (contentSeq === 1) {
+          await new Promise<void>((_, rej) => rejects.push(rej))
+        }
+        return { ok: true, status: 200, json: async () => ({ id: 'settings_json', state: 'synced', content: 'fresh' }) }
+      }
+      return base2(url, init)
+    })
+    const page2 = await openPage(mock2 as unknown as ReturnType<typeof makeFetchHandler>)
+    const row2 = page2.root.querySelector('[data-reload-file="settings_json"]') as HTMLElement
+    const view2 = page2.root.querySelector('[data-reload-view="settings_json"]') as HTMLElement
+    row2.click() // expand: request 1 hangs (will reject)
+    await flushMicrotasks()
+    row2.click() // collapse
+    row2.click() // expand again: request 2 answers 'fresh'
+    await flushMicrotasks()
+    expect(view2.textContent).toBe('fresh')
+    rejects[0](new Error('stale failure'))
+    await flushMicrotasks()
+    await flushMicrotasks()
+    expect(view2.textContent).toBe('fresh')
+  })
+
+  it('status fetch failure shows Unknown in the meta and keeps rows', async () => {
+    let statusCalls = 0
+    const base = makeFetchHandler({ payload: PAYLOAD })
+    const mock = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === '/api/reload/status') {
+        statusCalls++
+        if (statusCalls === 1) return { ok: true, status: 200, json: async () => SYNCED_STATUS }
+        return { ok: false, status: 500, json: async () => ({}) }
+      }
+      return base(url, init)
+    })
+    const page = await openPage(mock as unknown as ReturnType<typeof makeFetchHandler>)
+    expect(page.root.querySelectorAll('[data-reload-file]').length).toBe(4)
+    expect((page.root.querySelector('[data-reload-meta=""]') as HTMLElement).textContent).toBe('Synced')
+    ;(page.root.querySelector('[data-reload-row=""]') as HTMLElement).click()
+    await flushMicrotasks()
+    const meta = page.root.querySelector('[data-reload-meta=""]') as HTMLElement
+    expect(meta.textContent).toBe('Unknown')
+    expect(meta.getAttribute('data-i18n')).toBe('configStateUnknown')
+    expect(page.root.querySelectorAll('[data-reload-file]').length).toBe(4)
+  })
+
+  it('reload button is single-flight, then banner ok + failed rows only + status refetch + Reloaded flash', async () => {
+    vi.useFakeTimers()
+    try {
+      let releasePost!: (v: unknown) => void
+      const gate = new Promise<void>((r) => (releasePost = r))
+      let postCount = 0
+      const base = makeFetchHandler({ payload: PAYLOAD })
+      const mock = vi.fn(async (url: string, init?: RequestInit) => {
+        if (url === '/api/settings/reload' && init?.method === 'POST') {
+          postCount++
+          await gate
+          return { ok: true, status: 200, json: async () => OK_REPORT }
+        }
+        return base(url, init)
+      })
+      vi.stubGlobal('fetch', mock)
+      const page = createSettingsPage()
+      document.body.appendChild(page.root)
+      page.open()
+      await flushMicrotasks()
+      const btn = page.root.querySelector('[data-config-reload=""]') as HTMLButtonElement
+      const statusCalls = () => mock.mock.calls.filter((c) => c[0] === '/api/reload/status').length
+      btn.click()
+      await flushMicrotasks()
+      expect(btn.disabled).toBe(true)
+      expect(btn.textContent).toBe('Reloading…')
+      expect((page.root.querySelector('[data-config-report=""]') as HTMLElement).classList.contains('hidden')).toBe(true)
+      // jsdom swallows .click() on a disabled button, so the disabled state
+      // alone proves nothing about the in-flight guard — synthetic events
+      // bypass it and must still be refused by reloadInFlight.
+      btn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
+      btn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
+      btn.click()
+      btn.click()
+      await flushMicrotasks()
+      expect(postCount).toBe(1)
+      releasePost()
+      // The POST→render→finally→status-refetch chain is several awaits deep;
+      // flush past all of it before pinning the post-report state.
+      await flushMicrotasks()
+      await flushMicrotasks()
+      await flushMicrotasks()
+      const banner = page.root.querySelector('[data-config-banner=""]') as HTMLElement
+      expect(banner.textContent).toBe(t('configBannerOk')(2, 0, 1))
+      expect(banner.className).toBe('text-xs leading-relaxed text-green')
+      const files = page.root.querySelectorAll('[data-config-file=""]')
+      expect(files.length).toBe(1)
+      expect(files[0].getAttribute('data-config-file-status')).toBe('failed')
+      expect(files[0].className).toBe('flex items-start gap-2 py-1.5')
+      expect((files[0].children[0] as HTMLElement).className).toBe('flex-1 min-w-0')
+      expect((files[0].querySelector('div.font-mono') as HTMLElement).textContent).toBe('~/.gbot/plugins/dbquery/mcp.json')
+      expect((files[0].querySelector('span.inline-block') as HTMLElement).textContent).toBe('line 7: invalid character')
+      expect((page.root.querySelector('[data-config-err=""]') as HTMLElement).classList.contains('hidden')).toBe(true)
+      expect(statusCalls()).toBe(2)
+      expect(btn.disabled).toBe(false)
+      expect(btn.textContent).toBe('Reloaded')
+      vi.advanceTimersByTime(1000)
+      expect(btn.textContent).toBe('Reload')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('aborted reload: red banner + the daemon err line', async () => {
+    const report: ReloadReport = {
+      applied: false,
+      phase: 1,
+      err: 'plugins: invalid mcp.json',
+      files: [{ path: '/x/mcp.json', status: 'failed', errLine: 'bad json' }],
+      counts: { reloaded: 0, unchanged: 0, failed: 1 },
+      promptChanged: false,
+      enginesRefreshed: 0,
+      settingsChanged: false,
+      lastReloadAt: '2026-10-09T04:12:58Z',
+    }
+    const page = await openPage(makeFetchHandler({ payload: PAYLOAD, reloadReport: report }))
+    ;(page.root.querySelector('[data-config-reload=""]') as HTMLElement).click()
+    await vi.waitFor(() => {
+      expect((page.root.querySelector('[data-config-banner=""]') as HTMLElement).textContent).toBe(t('configBannerErr')(1))
+    })
+    const errLine = page.root.querySelector('[data-config-err=""]') as HTMLElement
+    expect(errLine.classList.contains('hidden')).toBe(false)
+    expect(errLine.textContent).toBe('plugins: invalid mcp.json')
+    expect(page.root.querySelectorAll('[data-config-file=""]')).toHaveLength(1)
+    // A failed file with no errLine renders no chip; an abort with no err
+    // keeps the err line hidden — the red banner alone carries the outcome.
+    const noErr: ReloadReport = { ...report, files: [{ path: '/x/mcp.json', status: 'failed' }], err: '' }
+    const page2 = await openPage(makeFetchHandler({ payload: PAYLOAD, reloadReport: noErr }))
+    ;(page2.root.querySelector('[data-config-reload=""]') as HTMLElement).click()
+    await vi.waitFor(() => {
+      expect((page2.root.querySelector('[data-config-banner=""]') as HTMLElement).textContent).toBe(t('configBannerErr')(1))
+    })
+    expect(page2.root.querySelectorAll('[data-config-file=""]')).toHaveLength(1)
+    expect(page2.root.querySelector('[data-config-file=""] span.inline-block')).toBe(null)
+    expect((page2.root.querySelector('[data-config-err=""]') as HTMLElement).classList.contains('hidden')).toBe(true)
+    expect((page2.root.querySelector('[data-config-banner=""]') as HTMLElement).className).toBe('text-xs leading-relaxed text-red')
+    // An abort with no err at all (undefined, not just empty) must stay on the
+    // red branch — the busy fallback keys on err?.includes, not on absence.
+    const noErrAtAll: ReloadReport = { ...report, err: undefined, files: [] }
+    const page3 = await openPage(makeFetchHandler({ payload: PAYLOAD, reloadReport: noErrAtAll }))
+    ;(page3.root.querySelector('[data-config-reload=""]') as HTMLElement).click()
+    await vi.waitFor(() => {
+      expect((page3.root.querySelector('[data-config-banner=""]') as HTMLElement).textContent).toBe(t('configBannerErr')(1))
+    })
+    expect((page3.root.querySelector('[data-config-banner=""]') as HTMLElement).className).toBe('text-xs leading-relaxed text-red')
+  })
+
+  it('a second reload clears the previous failed rows and a POST throw clears them too', async () => {
+    const posts: Array<unknown> = [OK_REPORT, { ...OK_REPORT, files: [], counts: { reloaded: 1, unchanged: 1, failed: 0 } }]
+    let post = 0
+    const base = makeFetchHandler({ payload: PAYLOAD })
+    const mock = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === '/api/settings/reload' && init?.method === 'POST') {
+        const body = posts[Math.min(post, posts.length - 1)]
+        post++
+        return { ok: true, status: 200, json: async () => body }
+      }
+      return base(url, init)
+    })
+    const page = await openPage(mock as unknown as ReturnType<typeof makeFetchHandler>)
+    const btn = page.root.querySelector('[data-config-reload=""]') as HTMLButtonElement
+    btn.click()
+    await vi.waitFor(() => {
+      expect(page.root.querySelectorAll('[data-config-file=""]')).toHaveLength(1)
+    })
+    btn.click()
+    await vi.waitFor(() => {
+      expect(page.root.querySelectorAll('[data-config-file=""]')).toHaveLength(0)
+    })
+    // A thrown POST after a failed report: the error render must clear rows.
+    const failing = makeFetchHandler({ payload: PAYLOAD })
+    const mock2 = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === '/api/settings/reload' && init?.method === 'POST') {
+        if (post2++ === 0) return { ok: true, status: 200, json: async () => OK_REPORT }
+        return { ok: false, status: 500, text: async () => 'daemon gone' }
+      }
+      return failing(url, init)
+    })
+    let post2 = 0
+    const page2 = await openPage(mock2 as unknown as ReturnType<typeof makeFetchHandler>)
+    const btn2 = page2.root.querySelector('[data-config-reload=""]') as HTMLButtonElement
+    btn2.click()
+    await vi.waitFor(() => {
+      expect(page2.root.querySelectorAll('[data-config-file=""]')).toHaveLength(1)
+    })
+    btn2.click()
+    await vi.waitFor(() => {
+      expect((page2.root.querySelector('[data-config-banner=""]') as HTMLElement).textContent).toBe('reload failed: 500')
+    })
+    expect(page2.root.querySelectorAll('[data-config-file=""]')).toHaveLength(0)
+  })
+
+  it('busy abort: t2 banner, no err line', async () => {
+    const report: ReloadReport = {
+      applied: false,
+      phase: 0,
+      err: 'reload already in progress',
+      files: [],
+      counts: { reloaded: 0, unchanged: 0, failed: 0 },
+      promptChanged: false,
+      enginesRefreshed: 0,
+      settingsChanged: false,
+      lastReloadAt: '2026-10-09T04:12:58Z',
+    }
+    const page = await openPage(makeFetchHandler({ payload: PAYLOAD, reloadReport: report }))
+    ;(page.root.querySelector('[data-config-reload=""]') as HTMLElement).click()
+    await vi.waitFor(() => {
+      expect((page.root.querySelector('[data-config-banner=""]') as HTMLElement).textContent).toBe(t('configBannerBusy'))
+    })
+    const banner = page.root.querySelector('[data-config-banner=""]') as HTMLElement
+    expect(banner.className).toBe('text-xs leading-relaxed text-t2')
+    expect((page.root.querySelector('[data-config-err=""]') as HTMLElement).classList.contains('hidden')).toBe(true)
+    expect(page.root.querySelectorAll('[data-config-file=""]')).toHaveLength(0)
+  })
+
+  it('POST throw: red banner with the message, no rows', async () => {
+    const page = await openPage(makeFetchHandler({ payload: PAYLOAD, reloadError: 'daemon gone' }))
+    ;(page.root.querySelector('[data-config-reload=""]') as HTMLElement).click()
+    await vi.waitFor(() => {
+      expect((page.root.querySelector('[data-config-banner=""]') as HTMLElement).textContent).toBe('reload failed: 500')
+    })
+    expect((page.root.querySelector('[data-config-banner=""]') as HTMLElement).className).toBe('text-xs leading-relaxed text-red')
+    expect(page.root.querySelectorAll('[data-config-file=""]')).toHaveLength(0)
+    expect((page.root.querySelector('[data-config-err=""]') as HTMLElement).classList.contains('hidden')).toBe(true)
+    const btn = page.root.querySelector('[data-config-reload=""]') as HTMLButtonElement
+    expect(btn.disabled).toBe(false)
+    expect(btn.textContent).toBe('Reload')
+  })
+
+  it('a second click during the Reloaded flash clears the timer and restarts cleanly', async () => {
+    vi.useFakeTimers()
+    try {
+      // One gate per POST: releasing the first must not resolve the second.
+      const gates: Array<() => void> = []
+      let postCount = 0
+      const base = makeFetchHandler({ payload: PAYLOAD })
+      const mock = vi.fn(async (url: string, init?: RequestInit) => {
+        if (url === '/api/settings/reload' && init?.method === 'POST') {
+          postCount++
+          await new Promise<void>((r) => gates.push(r))
+          return { ok: true, status: 200, json: async () => OK_REPORT }
+        }
+        return base(url, init)
+      })
+      vi.stubGlobal('fetch', mock)
+      const page = createSettingsPage()
+      document.body.appendChild(page.root)
+      page.open()
+      await flushMicrotasks()
+      const btn = page.root.querySelector('[data-config-reload=""]') as HTMLButtonElement
+      btn.click()
+      await flushMicrotasks()
+      gates.shift()!()
+      await flushMicrotasks()
+      await flushMicrotasks()
+      await flushMicrotasks()
+      expect(btn.textContent).toBe('Reloaded')
+      // Click while the flash timer is armed: the old timer must die.
+      btn.click()
+      await flushMicrotasks()
+      expect(btn.textContent).toBe('Reloading…')
+      vi.advanceTimersByTime(1000)
+      expect(btn.textContent).toBe('Reloading…')
+      gates.shift()!()
+      await flushMicrotasks()
+      await flushMicrotasks()
+      await flushMicrotasks()
+      expect(btn.textContent).toBe('Reloaded')
+      expect(postCount).toBe(2)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('zh renders the row, chips, states and pending count in place', async () => {
+    setLocale('zh')
+    const page = await openPage(makeFetchHandler({ payload: PAYLOAD, reloadStatus: STALE_STATUS }))
+    const row = page.root.querySelector('[data-reload-row=""]') as HTMLElement
+    expect((row.children[0] as HTMLElement).textContent).toBe('配置')
+    expect((page.root.querySelector('[data-reload-meta=""]') as HTMLElement).textContent).toBe('2 个待重载')
+    const chips = [...page.root.querySelectorAll('[data-reload-scope=""]')].map((c) => c.textContent)
+    expect(chips).toEqual(['全局', '项目', '项目', '记忆', '全局', '全局'])
+    const labels = [...page.root.querySelectorAll('[data-reload-state-label=""]')].map((l) => l.textContent)
+    expect(labels).toContain('待重载')
+    expect(labels).toContain('内置')
+    expect(labels).toContain('已同步')
+    for (const r of page.root.querySelectorAll('[data-reload-state="stale"]')) {
+      expect(((r as HTMLElement).querySelector('[data-reload-state-label=""]') as HTMLElement).textContent).toBe('待重载')
+    }
+  })
+
+  it('switching language retranslates the meta via its numeric anchor and every chip', async () => {
+    const page = await openPage(makeFetchHandler({ payload: PAYLOAD, reloadStatus: STALE_STATUS }))
+    ;(page.root.querySelectorAll('[data-general-row]')[1] as HTMLElement).click()
+    ;(page.root.querySelector('[data-lang-opt="zh"]') as HTMLElement).click()
+    const meta = page.root.querySelector('[data-reload-meta=""]') as HTMLElement
+    expect(meta.textContent).toBe('2 个待重载')
+    expect(meta.getAttribute('data-i18n-arg')).toBe('2')
+    const chips = [...page.root.querySelectorAll('[data-reload-scope=""]')].map((c) => c.textContent)
+    expect(chips).toEqual(['全局', '项目', '项目', '记忆', '全局', '全局'])
+  })
+
+  it('uses only theme utilities — no hardcoded colors', async () => {
+    const page = await openPage(makeFetchHandler({ payload: PAYLOAD, reloadStatus: STALE_STATUS }))
+    const panel = page.root.querySelector('[data-reload-panel=""]') as HTMLElement
+    ;(page.root.querySelector('[data-reload-row=""]') as HTMLElement).click()
+    ;(page.root.querySelector('[data-config-reload=""]') as HTMLElement).click()
+    await vi.waitFor(() => {
+      expect((page.root.querySelector('[data-config-banner=""]') as HTMLElement).textContent).toBe(t('configBannerOk')(2, 0, 1))
+    })
+    const walk = [panel as Element, ...panel.querySelectorAll('*')]
+    for (const el of walk) {
+      const style = el.getAttribute('style') ?? ''
+      expect(style.includes('#')).toBe(false)
+      expect(style.includes('rgb(')).toBe(false)
+      const cls = el.getAttribute('class') ?? ''
+      expect(cls.includes('[#')).toBe(false)
+      expect(cls.includes('rgb(')).toBe(false)
+    }
+  })
+
+  it('before the first status reply the meta shows the loading ellipsis', async () => {
+    vi.stubGlobal('fetch', makeFetchHandler({ payload: PAYLOAD }))
+    const page = createSettingsPage()
+    document.body.appendChild(page.root)
+    page.open() // fetches are in flight; the sync prefix must not fake a state
+    const meta = page.root.querySelector('[data-reload-meta=""]') as HTMLElement
+    expect(meta.textContent).toBe('…')
+    expect(meta.className).toBe('text-[12px] text-t2')
+    await flushMicrotasks()
+    expect(meta.textContent).toBe('Synced')
+  })
+
+  it('a newer status render replaces the rows wholesale and clears the numeric anchor', async () => {
+    const statuses = [SYNCED_STATUS, STALE_STATUS, SYNCED_STATUS]
+    let calls = 0
+    const base = makeFetchHandler({ payload: PAYLOAD })
+    const mock = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === '/api/reload/status') {
+        const st = statuses[Math.min(calls, statuses.length - 1)]
+        calls++
+        return { ok: true, status: 200, json: async () => st }
+      }
+      return base(url, init)
+    })
+    const page = await openPage(mock as unknown as ReturnType<typeof makeFetchHandler>)
+    await vi.waitFor(() => expect(page.root.querySelectorAll('[data-reload-file]').length).toBe(4))
+    const row = page.root.querySelector('[data-reload-row=""]') as HTMLElement
+    row.click()
+    await vi.waitFor(() => expect(page.root.querySelectorAll('[data-reload-file]').length).toBe(6))
+    expect((page.root.querySelector('[data-reload-meta=""]') as HTMLElement).getAttribute('data-i18n-arg')).toBe('2')
+    row.click() // collapse
+    row.click() // expand again: synced replaces the stale rows wholesale
+    await vi.waitFor(() => expect(page.root.querySelectorAll('[data-reload-file]').length).toBe(4))
+    const meta = page.root.querySelector('[data-reload-meta=""]') as HTMLElement
+    expect(meta.textContent).toBe('Synced')
+    expect(meta.getAttribute('data-i18n-arg')).toBe(null)
+  })
+
+  it('a stale older status reply never overwrites a newer render', async () => {
+    let release!: (v: unknown) => void
+    const gate = new Promise<void>((r) => (release = r))
+    let calls = 0
+    const base = makeFetchHandler({ payload: PAYLOAD })
+    const mock = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === '/api/reload/status') {
+        calls++
+        if (calls === 1) {
+          await gate
+          return { ok: true, status: 200, json: async () => STALE_STATUS }
+        }
+        return { ok: true, status: 200, json: async () => SYNCED_STATUS }
+      }
+      return base(url, init)
+    })
+    vi.stubGlobal('fetch', mock)
+    const page = createSettingsPage()
+    document.body.appendChild(page.root)
+    page.open() // refresh 1 hangs on STALE
+    await vi.waitFor(() => {
+      expect(page.root.querySelectorAll('[data-provider-card]').length).toBe(PAYLOAD.providers.length)
+    })
+    ;(page.root.querySelector('[data-reload-row=""]') as HTMLElement).click() // refresh 2: SYNCED lands now
+    await vi.waitFor(() => expect(page.root.querySelectorAll('[data-reload-file]').length).toBe(4))
+    release() // the stale reply lands last and must be dropped
+    await flushMicrotasks()
+    await flushMicrotasks()
+    expect(page.root.querySelectorAll('[data-reload-file]').length).toBe(4)
+    expect((page.root.querySelector('[data-reload-meta=""]') as HTMLElement).textContent).toBe('Synced')
+  })
+
+  it('a stale rejected status reply never flips the meta to Unknown', async () => {
+    const rejects: Array<(e: unknown) => void> = []
+    let calls = 0
+    const base = makeFetchHandler({ payload: PAYLOAD })
+    const mock = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === '/api/reload/status') {
+        calls++
+        if (calls === 1) {
+          await new Promise<void>((_, rej) => rejects.push(rej))
+        }
+        return { ok: true, status: 200, json: async () => STALE_STATUS }
+      }
+      return base(url, init)
+    })
+    vi.stubGlobal('fetch', mock)
+    const page = createSettingsPage()
+    document.body.appendChild(page.root)
+    page.open() // refresh 1 hangs (will reject)
+    await vi.waitFor(() => {
+      expect(page.root.querySelectorAll('[data-provider-card]').length).toBe(PAYLOAD.providers.length)
+    })
+    ;(page.root.querySelector('[data-reload-row=""]') as HTMLElement).click() // refresh 2: STALE renders
+    await flushMicrotasks()
+    const meta = page.root.querySelector('[data-reload-meta=""]') as HTMLElement
+    expect(meta.textContent).toBe('2 files pending reload')
+    rejects[0](new Error('stale failure')) // refresh 1 rejects last
+    await flushMicrotasks()
+    await flushMicrotasks()
+    expect(meta.textContent).toBe('2 files pending reload')
+  })
+
+  it('JSON entry is gone', async () => {
+    const page = await openPage(makeFetchHandler({ payload: PAYLOAD }))
+    expect(page.root.querySelector('[data-json-action]')).toBe(null)
   })
 })

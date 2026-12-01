@@ -112,6 +112,9 @@ type Deps struct {
 	// tool wired to the same registry) must match the harvested prompts.
 	LSPReg     *lsp.Registry
 	ShortStore *short.Store
+	// Sources feeds the lazy /api/reload/status surface: rescanned at the
+	// startup baseline and after every applied reload. nil = no surface.
+	Sources *SourceTracker
 }
 
 // Orchestrator runs the two-phase reload.
@@ -170,6 +173,9 @@ func (o *Orchestrator) captureBaseline() {
 	}
 	s.ctxMap = ctxbuild.LoadContextFiles(o.deps.WorkingDir)
 	o.baseline = s
+	if o.deps.Sources != nil {
+		o.deps.Sources.Rescan()
+	}
 }
 
 // readSettingsRaw reads the user (~/.gbot) and project (.gbot) settings.json
@@ -201,6 +207,14 @@ func (o *Orchestrator) Reload(ctx context.Context) *Report {
 
 	rep := &Report{LastReloadAt: time.Now()}
 	d := o.deps
+
+	// Stamp the sources BEFORE any phase reads them: a file edited between
+	// this scan and the engine's read shows a spurious "stale" (one more
+	// reload clears it), never a false "synced" over content never loaded.
+	var scanned sourcesSnap
+	if d.Sources != nil {
+		scanned = d.Sources.Scan()
+	}
 
 	// ------------------------------------------------------------------
 	// Phase 0 — settings.json: load, strict hooks parse, providers, primary.
@@ -480,6 +494,9 @@ func (o *Orchestrator) Reload(ctx context.Context) *Report {
 		// reason as captureBaseline: it is the primary engine's prompt mirror.
 		prompt: ctxbuild.AppendVoiceBlock(ctxbuild.BuildSystemPrompt(d.WorkingDir, d.ProjectDir, newEnv.ToolPrompts, newEnv.SkillListing, "")),
 		ctxMap: ctxbuild.LoadContextFiles(d.WorkingDir),
+	}
+	if d.Sources != nil {
+		d.Sources.Install(scanned)
 	}
 	return rep
 }
