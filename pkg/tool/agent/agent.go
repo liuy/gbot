@@ -162,10 +162,10 @@ func (t *AgentTool) Name() string { return "Agent" }
 // Aliases returns no aliases.
 func (t *AgentTool) Aliases() []string { return nil }
 
-// agentToolFallbackDescription carries the type rule so even the degenerate
-// card description states it — the rule exists because the silent General
-// default let orchestration prompts drop agent discipline.
-const agentToolFallbackDescription = "Execute a sub-agent task (subagent_type required unless fork is true)"
+// agentToolFallbackDescription is the degenerate card text shown when input
+// won't parse — it is user-visible, so it stays clean; the type rule lives
+// in the subagent_type parameter schema, not here.
+const agentToolFallbackDescription = "Execute a sub-agent task"
 
 // Description returns the tool description for the given input.
 // Source: AgentTool.tsx — description pre-computed from input.

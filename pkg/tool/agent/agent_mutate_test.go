@@ -33,12 +33,12 @@ func TestAgentToolDescription_PromptFallbackBoundaries(t *testing.T) {
 		{`{"description":"","prompt":"` + strings.Repeat("q", 79) + `"}`, strings.Repeat("q", 79)},
 		{`{"description":"","prompt":"` + strings.Repeat("q", 80) + `"}`, strings.Repeat("q", 80)},
 		{`{"description":"","prompt":"` + strings.Repeat("q", 81) + `"}`, strings.Repeat("q", 80) + "..."},
-		{`{"description":"","prompt":""}`, "Execute a sub-agent task (subagent_type required unless fork is true)"},
-		{`{"description":"unterminated`, "Execute a sub-agent task (subagent_type required unless fork is true)"},
+		{`{"description":"","prompt":""}`, "Execute a sub-agent task"},
+		{`{"description":"unterminated`, "Execute a sub-agent task"},
 		// A type error still populates the other fields ("unmarshals as best
 		// it can"), so the error branch must return the fallback before the
 		// populated Prompt can leak into the card description.
-		{`{"description":123,"prompt":"typed prompt"}`, "Execute a sub-agent task (subagent_type required unless fork is true)"},
+		{`{"description":123,"prompt":"typed prompt"}`, "Execute a sub-agent task"},
 	} {
 		got, err := at.Description(json.RawMessage(tc.in))
 		if err != nil {
