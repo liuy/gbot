@@ -509,3 +509,25 @@ func TestLoadPluginPiecesTolerant_DefaultDirAndDisabled(t *testing.T) {
 		t.Errorf("ResolveMcpServers without a manifest = %v, want an empty non-nil map", got)
 	}
 }
+
+// A user-authored secret file may carry a double quote or a backslash —
+// validSecret rejects only single quotes and control characters. The value
+// is spliced into the raw JSON text, so it must be escaped there or the
+// server config is dropped as invalid JSON.
+func TestPlaceholders_SecretWithJSONMetaCharsArrivesVerbatim(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	dir := t.TempDir()
+	writePluginFixture(t, dir, "apps", map[string]string{"plugin.json": appsServiceManifestJSON})
+	const secret = `p"w\x`
+	writeSecret(t, "apps", "runtimeToken", secret)
+	writeServiceStateFile(t, "apps", "oc", `{"hostPort":34567}`)
+	pieces, err := LoadPluginPieces(dir)
+	if err != nil {
+		t.Fatalf("LoadPluginPieces: %v", err)
+	}
+	srv := httpServerOf(t, pieces[0].McpServers, "plugin:apps:oc")
+	if want := "Bearer " + secret; srv.Headers["Authorization"] != want {
+		t.Errorf("Authorization = %q, want %q", srv.Headers["Authorization"], want)
+	}
+}

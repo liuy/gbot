@@ -132,6 +132,9 @@ func parseMcpServers(pluginName, pluginRoot string, m *PluginManifest, strict bo
 		// Substitute ${GBOT_PLUGIN_ROOT} in the raw JSON before parsing —
 		// the values live in the manifest now, but the var-substitution
 		// contract from the old .mcp.json file form carries over unchanged.
+		// The values are spliced into JSON text, so a Windows home's
+		// backslashes (C:\Users → \U) must be escaped or the server config
+		// is dropped as an invalid escape sequence.
 		raw, err := json.Marshal(rawMsg)
 		if err != nil {
 			if strict {
@@ -140,7 +143,7 @@ func parseMcpServers(pluginName, pluginRoot string, m *PluginManifest, strict bo
 			slog.Warn("plugins: re-marshal server config", "plugin", pluginName, "server", serverName, "error", err)
 			continue
 		}
-		expanded := substitutePluginVars(string(raw), pluginRoot, pluginData, CacheDir())
+		expanded := substitutePluginVars(string(raw), jsonLiteral(pluginRoot), jsonLiteral(pluginData), jsonLiteral(CacheDir()))
 		resolved, unresolved := resolveManifestVars(expanded, pluginData)
 		if len(unresolved) > 0 {
 			slog.Warn("plugins: mcp server waits for service/secret", "plugin", pluginName, "server", serverName, "placeholders", unresolved)
@@ -195,6 +198,14 @@ func dropEmptyHeaders(cfg mcp.McpServerConfig) {
 
 var manifestVarRe = regexp.MustCompile(`\$\{(secret:([A-Za-z0-9_-]+)|service\.([A-Za-z0-9_-]+)\.(hostPort|proxyPort|proxyOrigin))\}`)
 
+// jsonLiteral escapes a value for splicing into JSON string-literal text.
+// json.Marshal is the escaper: strconv.Quote emits \xNN, which JSON rejects.
+// Marshaling a string never fails, so the error is not surfaced.
+func jsonLiteral(s string) string {
+	b, _ := json.Marshal(s)
+	return string(b[1 : len(b)-1])
+}
+
 // resolveManifestVars fills ${secret:*} and ${service.*} reading disk only
 // (secret files, state.json); loading never generates anything. A ${service.*}
 // whose container is not up yet stays unresolved and the server is skipped.
@@ -211,7 +222,9 @@ func resolveManifestVars(raw, dataDir string) (string, []string) {
 			value, ok = serviceVar(dataDir, m[3], m[4])
 		}
 		if ok {
-			return value
+			// Spliced into JSON text like the ${GBOT_*} values above; a
+			// user-authored secret may carry quotes or backslashes.
+			return jsonLiteral(value)
 		}
 		if !slices.Contains(unresolved, ph) {
 			unresolved = append(unresolved, ph)

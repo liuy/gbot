@@ -498,3 +498,40 @@ func TestLoadPluginPieces_ReplScripts(t *testing.T) {
 		t.Errorf("ReplScripts order = [%s %s], want sorted [b.js helper.js]", rs[0].Name, rs[1].Name)
 	}
 }
+
+// The ${GBOT_*} values are substituted into the raw JSON text before it is
+// parsed, so a Windows home (C:\Users\...) puts \U into a JSON string literal
+// and the whole server config is dropped as an invalid escape.
+func TestLoadPluginPieces_BackslashPathsKeepServerConfigValid(t *testing.T) {
+	home := t.TempDir() + `/C:\Users\Docker`
+	t.Setenv("HOME", home)
+	// The plugin root sits under the same backslash home so the
+	// ${GBOT_PLUGIN_ROOT} splice is pinned too, not just the cache dir.
+	dir := filepath.Join(home, "plugins")
+	writePluginFixture(t, dir, "plug", map[string]string{
+		"plugin.json": `{"name":"plug","version":"1.0.0","mcpServers":{"srv":{"command":"echo","args":["${GBOT_PLUGIN_ROOT}/run.sh","${GBOT_CACHE_DIR}/traces/browser"],"env":{"DATA_DIR":"${GBOT_PLUGIN_DATA}"}}}}`,
+	})
+	pieces, err := LoadPluginPieces(dir)
+	if err != nil {
+		t.Fatalf("LoadPluginPieces: %v", err)
+	}
+	if len(pieces) != 1 {
+		t.Fatalf("pieces = %d, want 1", len(pieces))
+	}
+	srv, ok := pieces[0].McpServers["plugin:plug:srv"].Config.(*mcp.StdioConfig)
+	if !ok {
+		t.Fatalf("McpServers[plugin:plug:srv] = %T, want *mcp.StdioConfig", pieces[0].McpServers["plugin:plug:srv"].Config)
+	}
+	if want := filepath.Join(dir, "plug") + "/run.sh"; srv.Args[0] != want {
+		t.Errorf("Args[0] = %q, want %q", srv.Args[0], want)
+	}
+	if want := CacheDir() + "/traces/browser"; srv.Args[1] != want {
+		t.Errorf("Args[1] = %q, want %q", srv.Args[1], want)
+	}
+	if want := PluginDataDir("plug"); srv.Env["DATA_DIR"] != want {
+		t.Errorf("Env[DATA_DIR] = %q, want %q", srv.Env["DATA_DIR"], want)
+	}
+	if want := filepath.Join(dir, "plug"); srv.Env["GBOT_PLUGIN_ROOT"] != want {
+		t.Errorf("Env[GBOT_PLUGIN_ROOT] = %q, want %q (raw path, not JSON-escaped)", srv.Env["GBOT_PLUGIN_ROOT"], want)
+	}
+}
