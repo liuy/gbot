@@ -403,6 +403,9 @@ async function openPage(
 function toastText(page: { root: HTMLElement }): string {
   return (page.root.querySelector('[data-toast]') as HTMLElement).textContent ?? ''
 }
+const screenOf = (page: { root: HTMLElement }, id: string) =>
+  page.root.querySelector(`[data-screen="${id}"]`) as HTMLElement
+const isHidden = (el: HTMLElement) => el.classList.contains('hidden')
 
 // Flush the open() fetch→render chain with microtasks only — usable under
 // fake timers (which must not be advanced past the toast window).
@@ -1141,7 +1144,7 @@ describe('createSettingsPage', () => {
     expect(page.root.style.display).toBe('none')
     expect(page.isOpen()).toBe(false)
   })
-  it('back on the edit screen returns to the settings home, not out of Settings', async () => {
+  it('back on the edit screen returns to the providers list, not out of Settings', async () => {
     const page = await openPage(makeFetchHandler({ payload: PAYLOAD }))
     ;(page.root.querySelector('[data-provider-card]') as HTMLElement).click()
     const back = page.root.querySelector('[data-back]') as HTMLElement
@@ -1149,7 +1152,9 @@ describe('createSettingsPage', () => {
     expect(page.isOpen()).toBe(true)
     expect(page.root.style.display).not.toBe('none')
     const title = page.root.querySelector('[data-title]') as HTMLElement
-    expect(title.textContent).toBe('Settings')
+    expect(title.textContent).toBe('PROVIDERS')
+    expect(isHidden(screenOf(page, 'providers'))).toBe(false)
+    expect(isHidden(screenOf(page, 'home'))).toBe(true)
   })
   it('DEFAULT MODEL expands to a picker; selecting PUTs default and updates the title', async () => {
     let putBody: { provider: string; model: string } | undefined
@@ -1247,13 +1252,23 @@ describe('createSettingsPage', () => {
     expect((page.root.querySelector('[data-title]') as HTMLElement).textContent).toBe('设置')
     expect((page.root.querySelector('[data-add-provider]') as HTMLElement).textContent).toBe('添加提供方')
     const home = page.root.querySelector('[data-screen="home"]') as HTMLElement
+    // Home is one card: the menu rows (the five accordion panels live inside
+    // it, under their rows; the six rows carry the section names) with the
+    // 通用 rows as its lower half — no section label anywhere. 远程端点
+    // renders on every backend — not bridge-gated.
+    expect(home.children.length).toBe(1)
+    const menuCard = page.root.querySelector('[data-menu-card]') as HTMLElement
+    const menuNames = [...menuCard.querySelectorAll('[data-menu-row] > span:first-child')].map(
+      (s) => s.textContent,
+    )
+    expect(menuNames).toEqual(['提供方', '默认模型', '远程端点', '桌面', '插件', '工具'])
     const labels = [...home.children]
       .filter((c) => c.className.includes('text-t3'))
       .map((c) => c.textContent)
-    // 远程端点 renders on every backend (not bridge-gated); the 工具 (TOOLS)
-    // section sits between DESKTOPS and GENERAL — the Web card's home slot —
-    // and 插件 (PLUGINS) between 工具 and GENERAL.
-    expect(labels).toEqual(['提供方', '默认模型', '远程端点', '桌面', '工具', '插件', '通用'])
+    expect(labels).toEqual([])
+    expect((page.root.querySelector('[data-general-row]') as HTMLElement).closest('.mx-3')).toBe(menuCard)
+    expect(home.children[0]).toBe(menuCard)
+    expect(home.lastElementChild).toBe(menuCard)
     // Protocol identifiers stay literal — only UI copy is translated.
     const cards = [...page.root.querySelectorAll('[data-provider-card]')] as HTMLElement[]
     expect(cards[0].querySelector('[data-type-badge]')?.textContent).toBe('AUTO')
@@ -1708,13 +1723,14 @@ describe('remote endpoints card list + detail form', () => {
     return stub
   }
 
+  // The remote panel hosts the list, the add action and the form.
   const card = (page: { root: HTMLElement }): HTMLElement =>
-    page.root.querySelector('[data-remote-card]') as HTMLElement
+    page.root.querySelector('[data-menu-panel="remote"]') as HTMLElement
   const entries = (page: { root: HTMLElement }): HTMLElement[] =>
     Array.from(card(page).querySelectorAll('[data-remote-entry]')) as HTMLElement[]
-  // entry DOM: [0] = name row (name div + chevron), [1] = host:port subtitle.
+  // entry DOM: [0] = two-line title block (name div over host:port), [1] = ›.
   const entryName = (e: HTMLElement): string => (e.children[0].children[0] as HTMLElement).textContent ?? ''
-  const entrySubtitle = (e: HTMLElement): string => (e.children[1] as HTMLElement).textContent ?? ''
+  const entrySubtitle = (e: HTMLElement): string => (e.children[0].children[1] as HTMLElement).textContent ?? ''
   const formInput = (page: { root: HTMLElement }, sel: string): HTMLInputElement =>
     card(page).querySelector(sel) as HTMLInputElement
   const formVisible = (page: { root: HTMLElement }): boolean =>
@@ -1730,11 +1746,13 @@ describe('remote endpoints card list + detail form', () => {
 
   it('renders without the GBotNative bridge (web store) with an empty list', async () => {
     const page = await openPage(makeFetchHandler({ payload: PAYLOAD }))
-    expect(card(page)).not.toBeNull()
+    const panel = card(page)
+    expect(panel).not.toBeNull()
     expect(entries(page)).toHaveLength(0)
-    expect(card(page).querySelector('[data-remote-add]')).not.toBeNull()
-    // sectionLabel puts the text in the wrap's inner span, so the wrap's textContent is the key.
-    expect(card(page).previousElementSibling?.textContent).toBe(t('remoteSection'))
+    expect(panel.querySelector('[data-remote-add]')).not.toBeNull()
+    // The panel has no section label — the menu row carries remoteSection —
+    // and starts collapsed.
+    expect(panel.classList.contains('hidden')).toBe(true)
   })
 
   it('renders one card per stored endpoint — name + host:port subtitle', async () => {
@@ -1752,9 +1770,13 @@ describe('remote endpoints card list + detail form', () => {
     expect(entrySubtitle(entries(page)[0])).toBe('nas.box.local:9000')
   })
 
-  it('card click opens the prefilled detail form; back returns to the list', async () => {
+  it('menu row expands the panel; card click opens the prefilled detail form; back returns to the list', async () => {
     stubNative(ENDPOINTS)
     const page = await openPage(makeFetchHandler({ payload: PAYLOAD }))
+    const panel = page.root.querySelector('[data-menu-panel="remote"]') as HTMLElement
+    ;(page.root.querySelector('[data-menu-row="remote"]') as HTMLElement).click()
+    expect(panel.classList.contains('hidden')).toBe(false)
+    expect(formVisible(page)).toBe(false)
     entries(page)[1].click()
     expect(formVisible(page)).toBe(true)
     expect(formInput(page, '[data-remote-name]').value).toBe('nas')
@@ -1764,6 +1786,7 @@ describe('remote endpoints card list + detail form', () => {
     ;(card(page).querySelector('[data-remote-back]') as HTMLElement).click()
     expect(formVisible(page)).toBe(false)
     expect(entries(page)).toHaveLength(2)
+    expect(panel.classList.contains('hidden')).toBe(false)
   })
 
   it('+ opens an empty form; saving persists ALL entries in ONE setRemoteTargets call', async () => {
@@ -1916,11 +1939,11 @@ describe('remote endpoints card (web store)', () => {
   })
 
   const card = (page: { root: HTMLElement }): HTMLElement =>
-    page.root.querySelector('[data-remote-card]') as HTMLElement
+    page.root.querySelector('[data-menu-panel="remote"]') as HTMLElement
   const entries = (page: { root: HTMLElement }): HTMLElement[] =>
     Array.from(card(page).querySelectorAll('[data-remote-entry]')) as HTMLElement[]
   const entryName = (e: HTMLElement): string => (e.children[0].children[0] as HTMLElement).textContent ?? ''
-  const entrySubtitle = (e: HTMLElement): string => (e.children[1] as HTMLElement).textContent ?? ''
+  const entrySubtitle = (e: HTMLElement): string => (e.children[0].children[1] as HTMLElement).textContent ?? ''
   const formInput = (page: { root: HTMLElement }, sel: string): HTMLInputElement =>
     card(page).querySelector(sel) as HTMLInputElement
   const formVisible = (page: { root: HTMLElement }): boolean =>
@@ -2042,7 +2065,7 @@ describe('remote targets: settings → header round trip (web store)', () => {
     const assign = stubLocation(HOME)
     const page = await openPage(makeFetchHandler({ payload: PAYLOAD }))
     ;(page.root.querySelector('[data-remote-add]') as HTMLElement).click()
-    const cardEl = page.root.querySelector('[data-remote-card]') as HTMLElement
+    const cardEl = page.root.querySelector('[data-menu-panel="remote"]') as HTMLElement
     input(cardEl.querySelector('[data-remote-name]') as HTMLInputElement, 'studio')
     input(cardEl.querySelector('[data-remote-host]') as HTMLInputElement, '192.168.2.7')
     input(cardEl.querySelector('[data-remote-port]') as HTMLInputElement, '9001')
@@ -2090,13 +2113,14 @@ describe('remote desktop section', () => {
     { name: 'servere5', addr: 'http://127.0.0.1:5901', pass: 'pw' },
   ]
 
+  // The desktop panel hosts the list, the add action and the form.
   const card = (page: { root: HTMLElement }): HTMLElement =>
-    page.root.querySelector('[data-rd-card]') as HTMLElement
+    page.root.querySelector('[data-menu-panel="desktop"]') as HTMLElement
   const entries = (page: { root: HTMLElement }): HTMLElement[] =>
     Array.from(card(page).querySelectorAll('[data-rd-entry]')) as HTMLElement[]
-  // entry DOM: [0] = name row (name div + chevron), [1] = addr subtitle.
+  // entry DOM: [0] = two-line title block (name div over addr), [1] = ›.
   const entryName = (e: HTMLElement): string => (e.children[0].children[0] as HTMLElement).textContent ?? ''
-  const entryAddr = (e: HTMLElement): string => (e.children[1] as HTMLElement).textContent ?? ''
+  const entryAddr = (e: HTMLElement): string => (e.children[0].children[1] as HTMLElement).textContent ?? ''
   const formInput = (page: { root: HTMLElement }, sel: string): HTMLInputElement =>
     card(page).querySelector(sel) as HTMLInputElement
   const formVisible = (page: { root: HTMLElement }): boolean =>
@@ -2110,7 +2134,7 @@ describe('remote desktop section', () => {
       (c) => c[0] === '/api/settings/remotedesktop' && (c[1] as RequestInit | undefined)?.method === 'PUT',
     )
 
-  it('renders one entry per device with exact name/addr, between providers and DEFAULT MODEL', async () => {
+  it('renders one entry per device with exact name/addr inside the desktop panel, above GENERAL', async () => {
     const page = await openPage(makeFetchHandler({ payload: PAYLOAD, devices: DEVICES }))
     await vi.waitFor(() => {
       expect(entries(page)).toHaveLength(2)
@@ -2119,18 +2143,27 @@ describe('remote desktop section', () => {
     expect(entryAddr(entries(page)[0])).toBe('ws://127.0.0.1:8006')
     expect(entryName(entries(page)[1])).toBe('servere5')
     expect(entryAddr(entries(page)[1])).toBe('http://127.0.0.1:5901')
-    // DOM order: the section card comes after the whole endpoint config —
-    // below the (bridge-gated) remote-endpoints card when it renders; in
-    // this desktop env (no bridge) it is the home screen's last child.
     const home = page.root.querySelector('[data-screen="home"]') as HTMLElement
-    const pos = (el: HTMLElement) => Array.from(home.children).indexOf(el)
-    expect(pos(page.root.querySelector('[data-default-card]') as HTMLElement)).toBeLessThan(pos(card(page)))
-    // The GENERAL card closes the page — remote desktop sits above it, and
-    // the version row merged into it (same card as the language rows).
-    const general = (page.root.querySelector('[data-general-row]') as HTMLElement).closest('.mx-3') as HTMLElement
-    expect(pos(card(page))).toBeLessThan(pos(general))
-    expect(home.lastElementChild).toBe(general)
-    expect((page.root.querySelector('[data-system-row]') as HTMLElement).parentElement).toBe(general)
+    const menuCard = page.root.querySelector('[data-menu-card]') as HTMLElement
+    // The desktop panel lives INSIDE the menu card, between its row and the
+    // plugins row's divider; the GENERAL rows follow the menu units in the
+    // same card and close the home screen.
+    const desktopPanel = card(page)
+    expect(desktopPanel.getAttribute('data-menu-panel')).toBe('desktop')
+    expect(desktopPanel.parentElement).toBe(menuCard)
+    const kids = [...menuCard.children]
+    expect(kids[kids.indexOf(desktopPanel) - 1]).toBe(page.root.querySelector('[data-menu-row="desktop"]'))
+    expect(kids[kids.indexOf(desktopPanel) + 1].className).toBe('border-t border-hairline')
+    expect(desktopPanel.compareDocumentPosition(page.root.querySelector('[data-general-row]') as HTMLElement)).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    )
+    expect(home.lastElementChild).toBe(menuCard)
+    expect((page.root.querySelector('[data-system-row]') as HTMLElement).parentElement).toBe(menuCard)
+    // Menu order: 桌面 follows 远程端点.
+    const menuRows = [...menuCard.querySelectorAll('[data-menu-row]')]
+    expect(menuRows.indexOf(page.root.querySelector('[data-menu-row="desktop"]') as HTMLElement)).toBe(
+      menuRows.indexOf(page.root.querySelector('[data-menu-row="remote"]') as HTMLElement) + 1,
+    )
   })
 
   it('card click opens the prefilled form; back returns to the list', async () => {
@@ -2283,7 +2316,7 @@ describe('remote desktop section', () => {
     })
     await flushMicrotasks()
     expect(page.root.querySelectorAll('[data-rd-entry]')).toHaveLength(0)
-    expect(page.root.querySelector('[data-rd-card]')).not.toBeNull()
+    expect(page.root.querySelector('[data-rd-list]')).not.toBeNull()
     expect(page.root.querySelector('[data-rd-add]')).not.toBeNull()
   })
 })
@@ -2456,7 +2489,7 @@ describe('SYSTEM card (admin restart)', () => {
     expect(page.root.querySelector('[data-toast]')?.textContent).toContain('Copied')
     delete (document as unknown as Record<string, unknown>).execCommand
   })
-  it('places version as the last row of the GENERAL card, log rows above it (android)', async () => {
+  it('places version as the last row of the menu card, log rows above it (android)', async () => {
     const mock = makeFetchHandler({
       payload: PAYLOAD,
       admin: { busy: false, items: [], upgradable: true, build: '1.2.3 · abc1234' },
@@ -2467,13 +2500,13 @@ describe('SYSTEM card (admin restart)', () => {
       expect((page.root.querySelector('[data-system-build]') as HTMLElement).textContent).toBe('1.2.3 · abc1234')
     })
     const home = page.root.querySelector('[data-screen="home"]') as HTMLElement
-    const general = (page.root.querySelector('[data-general-row]') as HTMLElement).closest('.mx-3') as HTMLElement
-    // The version row lives INSIDE the general card — one card, not a
+    const menuCard = page.root.querySelector('[data-menu-card]') as HTMLElement
+    // The version row lives INSIDE the single home card — one card, not a
     // standalone system card after it.
-    expect((page.root.querySelector('[data-system-row]') as HTMLElement).parentElement).toBe(general)
-    // GENERAL is the page's last section and the version row is its last row.
-    expect(home.lastElementChild).toBe(general)
-    const rows = [...general.children]
+    expect((page.root.querySelector('[data-system-row]') as HTMLElement).parentElement).toBe(menuCard)
+    // The card is the page's only section and the version row is its last row.
+    expect(home.lastElementChild).toBe(menuCard)
+    const rows = [...menuCard.children]
     const sysIdx = rows.indexOf(page.root.querySelector('[data-system-row]') as HTMLElement)
     expect(sysIdx).toBe(rows.length - 1)
     // Android ordering: log head, then its panel, then a divider, then the
@@ -2489,7 +2522,7 @@ describe('SYSTEM card (admin restart)', () => {
     expect(between[0].className).toContain('border-hairline')
     const value = page.root.querySelector('[data-system-build]') as HTMLElement
     expect(value.className).not.toContain('text-right')
-    expect((general.querySelector('[data-restart-btn]') as HTMLElement).className).toContain('ml-auto')
+    expect((menuCard.querySelector('[data-restart-btn]') as HTMLElement).className).toContain('ml-auto')
   })
 
   it('renders the restart action as a borderless red row, not a chunky CTA button', async () => {
@@ -3519,9 +3552,9 @@ describe('default model cards', () => {
     )
     expect(headers.map((h) => h.textContent)).toEqual(['audiocpp', t('ttsVoice')])
     expect((headers[1] as HTMLElement).className).toBe(
-      'text-[11px] text-t3 font-medium px-3.5 pt-2.5 pb-1 border-t border-hairline',
+      'text-[11px] text-t3 font-medium pt-2.5 pb-1 border-t border-hairline',
     )
-    expect((headers[0] as HTMLElement).className).toBe('text-[11px] text-t3 font-medium px-3.5 pt-2.5 pb-1')
+    expect((headers[0] as HTMLElement).className).toBe('text-[11px] text-t3 font-medium pt-2.5 pb-1')
   })
 
   it('selecting a voice PUTs the triple with the voice, re-renders, and no-ops on the same voice', async () => {
@@ -3557,7 +3590,7 @@ describe('default model cards', () => {
     )
     await vi.waitFor(() => expect(page.root.querySelector('[data-tts-voice="Serena"]')).toBeTruthy())
     const row = page.root.querySelector('[data-tts-voice="Serena"]') as HTMLElement
-    expect(row.className).toBe('flex items-center gap-2.5 px-3.5 py-2 cursor-default opacity-55')
+    expect(row.className).toBe('flex items-center gap-2.5 py-2 cursor-default opacity-55')
     row.click()
     await flushMicrotasks()
     expect(mock.mock.calls.filter(([u, i]) => u === '/api/settings/tts' && i?.method === 'PUT')).toHaveLength(0)
@@ -4201,7 +4234,7 @@ describe('remote endpoints', () => {
     return stub
   }
   const card = (page: { root: HTMLElement }): HTMLElement =>
-    page.root.querySelector('[data-remote-card]') as HTMLElement
+    page.root.querySelector('[data-menu-panel="remote"]') as HTMLElement
   const entries = (page: { root: HTMLElement }): HTMLElement[] =>
     Array.from(card(page).querySelectorAll('[data-remote-entry]')) as HTMLElement[]
   const formInput = (page: { root: HTMLElement }, sel: string): HTMLInputElement =>
@@ -4209,17 +4242,67 @@ describe('remote endpoints', () => {
   const formVisible = (page: { root: HTMLElement }): boolean =>
     !(card(page).querySelector('[data-remote-form]') as HTMLElement).classList.contains('hidden')
 
-  it('entry cards carry the full class string, chevron glyph, and host:port subtitle', async () => {
+  it('entry rows carry the full class string, two-line title block, and chevron glyph', async () => {
     stubNative(ENDPOINTS)
     const page = await openPage(makeFetchHandler({ payload: PAYLOAD }))
     const e0 = entries(page)[0]
-    expect(e0.className).toBe('mb-2.5 px-3.5 py-3 bg-card border border-hairline rounded-2xl cursor-pointer')
-    expect(e0.children[0].className).toBe('flex items-center gap-2')
-    expect((e0.children[0].children[0] as HTMLElement).className).toBe('text-sm font-semibold flex-1')
-    expect((e0.children[0].children[1] as HTMLElement).className).toBe('text-t3 text-[13px]')
-    expect((e0.children[0].children[1] as HTMLElement).textContent).toBe('›')
-    expect((e0.children[1] as HTMLElement).className).toBe('text-[11px] text-t3 font-mono mt-0.5 truncate')
-    expect((e0.children[1] as HTMLElement).textContent).toBe('192.168.1.5:8765')
+    expect(e0.parentElement!.className).toBe('border-b border-hairline last:border-b-0')
+    expect(e0.className).toBe('flex items-center gap-2 py-2.5 cursor-pointer select-none')
+    expect(e0.children[0].className).toBe('min-w-0 flex-1')
+    expect((e0.children[0].children[0] as HTMLElement).className).toBe('text-[13px] font-medium')
+    expect((e0.children[0].children[0] as HTMLElement).textContent).toBe('desk')
+    expect((e0.children[0].children[1] as HTMLElement).className).toBe('text-[11px] text-t3 font-mono mt-px truncate')
+    expect((e0.children[0].children[1] as HTMLElement).textContent).toBe('192.168.1.5:8765')
+    expect((e0.children[1] as HTMLElement).className).toBe('text-t3 text-[13px] leading-none transition-transform')
+    expect((e0.children[1] as HTMLElement).textContent).toBe('›')
+  })
+
+  it('the form ends with a cancel/save row carrying the provider edit classes', async () => {
+    stubNative(ENDPOINTS)
+    const page = await openPage(makeFetchHandler({ payload: PAYLOAD }))
+    const row = (card(page).querySelector('[data-remote-form]') as HTMLElement).lastElementChild as HTMLElement
+    expect(row.className).toBe('flex gap-2 px-3 mt-1 mb-2.5')
+    expect(row.children.length).toBe(2)
+    const cancel = row.children[0] as HTMLButtonElement
+    const save = row.children[1] as HTMLButtonElement
+    expect(cancel.className).toBe(
+      'flex-1 py-2.5 rounded-xl text-[13px] font-semibold bg-transparent text-t2 border border-hairline',
+    )
+    expect(cancel.textContent).toBe('Cancel')
+    expect(cancel.getAttribute('data-i18n')).toBe('cancelBtn')
+    expect(cancel.getAttribute('data-remote-cancel')).toBe('')
+    expect(cancel.type).toBe('button')
+    expect(save.className).toBe('flex-[2] py-2.5 rounded-xl text-[13px] font-semibold bg-blue/15 text-blue border border-blue/35')
+    expect(save.textContent).toBe('Save')
+    expect(save.getAttribute('data-i18n')).toBe('saveBtn')
+    expect(save.getAttribute('data-remote-save')).toBe('')
+    expect(save.type).toBe('button')
+    // Delete keeps its place directly above the row.
+    expect((row.previousElementSibling as HTMLElement).hasAttribute('data-remote-delete')).toBe(true)
+  })
+
+  it('cancel closes the form back to the list and persists nothing, for edit and add alike', async () => {
+    const set = vi.fn(() => true)
+    stubNative(ENDPOINTS, set)
+    const page = await openPage(makeFetchHandler({ payload: PAYLOAD }))
+    const list = card(page).querySelector('[data-remote-list]') as HTMLElement
+    const add = card(page).querySelector('[data-remote-add]') as HTMLElement
+    entries(page)[0].click()
+    input(formInput(page, '[data-remote-name]'), 'draft')
+    ;(card(page).querySelector('[data-remote-cancel]') as HTMLElement).click()
+    expect(formVisible(page)).toBe(false)
+    expect(list.classList.contains('hidden')).toBe(false)
+    expect(add.classList.contains('hidden')).toBe(false)
+    expect((entries(page)[0].children[0].children[0] as HTMLElement).textContent).toBe('desk')
+    add.click()
+    input(formInput(page, '[data-remote-name]'), 'draft2')
+    ;(card(page).querySelector('[data-remote-cancel]') as HTMLElement).click()
+    expect(formVisible(page)).toBe(false)
+    expect(list.classList.contains('hidden')).toBe(false)
+    expect(entries(page)).toHaveLength(2)
+    await flushMicrotasks()
+    expect(set).not.toHaveBeenCalled()
+    expect(toastText(page)).toBe('')
   })
 
   it('opening the FIRST entry prefills index 0 exactly; + opens empty fields', async () => {
@@ -4340,10 +4423,10 @@ describe('remote endpoints', () => {
     const list = entries(page)
     expect(list).toHaveLength(3)
     expect((list[0].children[0].children[0] as HTMLElement).textContent).toBe('')
-    expect((list[0].children[1] as HTMLElement).textContent).toBe('h1:1')
+    expect((list[0].children[0].children[1] as HTMLElement).textContent).toBe('h1:1')
     expect((list[1].children[0].children[0] as HTMLElement).textContent).toBe('n2')
-    expect((list[1].children[1] as HTMLElement).textContent).toBe(':')
-    expect((list[2].children[1] as HTMLElement).textContent).toBe('h3:0')
+    expect((list[1].children[0].children[1] as HTMLElement).textContent).toBe(':')
+    expect((list[2].children[0].children[1] as HTMLElement).textContent).toBe('h3:0')
   })
 })
 
@@ -4356,22 +4439,76 @@ describe('remote desktop', () => {
     { name: 'mac', addr: '192.168.1.9:5900', pass: 'pw1' },
     { name: 'win', addr: '192.168.1.10:5900' },
   ]
+  // The desktop panel hosts the list, the add action and the form.
   const card = (page: { root: HTMLElement }): HTMLElement =>
-    page.root.querySelector('[data-rd-card]') as HTMLElement
+    page.root.querySelector('[data-menu-panel="desktop"]') as HTMLElement
   const entries = (page: { root: HTMLElement }): HTMLElement[] =>
     Array.from(card(page).querySelectorAll('[data-rd-entry]')) as HTMLElement[]
   const formInput = (page: { root: HTMLElement }, sel: string): HTMLInputElement =>
     card(page).querySelector(sel) as HTMLInputElement
   const openForm = (page: { root: HTMLElement }, idx: number) => entries(page)[idx].click()
 
-  it('device cards carry the exact classes, chevron, and addr text', async () => {
+  it('device rows carry the exact classes, two-line title block, and addr text', async () => {
     const page = await openPage(makeFetchHandler({ payload: PAYLOAD, devices: DEVICES }))
     const e0 = entries(page)[0]
-    expect(e0.className).toBe('mb-2.5 px-3.5 py-3 bg-card border border-hairline rounded-2xl cursor-pointer')
-    expect((e0.children[0].children[0] as HTMLElement).className).toBe('text-sm font-semibold flex-1')
-    expect((e0.children[0].children[1] as HTMLElement).textContent).toBe('›')
-    expect((e0.children[1] as HTMLElement).className).toBe('text-[11px] text-t3 font-mono mt-0.5 truncate')
-    expect((e0.children[1] as HTMLElement).textContent).toBe('192.168.1.9:5900')
+    expect(e0.parentElement!.className).toBe('border-b border-hairline last:border-b-0')
+    expect(e0.className).toBe('flex items-center gap-2 py-2.5 cursor-pointer select-none')
+    expect(e0.children[0].className).toBe('min-w-0 flex-1')
+    expect((e0.children[0].children[0] as HTMLElement).className).toBe('text-[13px] font-medium')
+    expect((e0.children[0].children[0] as HTMLElement).textContent).toBe('mac')
+    expect((e0.children[0].children[1] as HTMLElement).className).toBe('text-[11px] text-t3 font-mono mt-px truncate')
+    expect((e0.children[0].children[1] as HTMLElement).textContent).toBe('192.168.1.9:5900')
+    expect((e0.children[1] as HTMLElement).className).toBe('text-t3 text-[13px] leading-none transition-transform')
+    expect((e0.children[1] as HTMLElement).textContent).toBe('›')
+  })
+
+  it('the form ends with a cancel/save row carrying the provider edit classes', async () => {
+    const page = await openPage(makeFetchHandler({ payload: PAYLOAD, devices: DEVICES }))
+    const row = (card(page).querySelector('[data-rd-form]') as HTMLElement).lastElementChild as HTMLElement
+    expect(row.className).toBe('flex gap-2 px-3 mt-1 mb-2.5')
+    expect(row.children.length).toBe(2)
+    const cancel = row.children[0] as HTMLButtonElement
+    const save = row.children[1] as HTMLButtonElement
+    expect(cancel.className).toBe(
+      'flex-1 py-2.5 rounded-xl text-[13px] font-semibold bg-transparent text-t2 border border-hairline',
+    )
+    expect(cancel.textContent).toBe('Cancel')
+    expect(cancel.getAttribute('data-i18n')).toBe('cancelBtn')
+    expect(cancel.getAttribute('data-rd-cancel')).toBe('')
+    expect(cancel.type).toBe('button')
+    expect(save.className).toBe('flex-[2] py-2.5 rounded-xl text-[13px] font-semibold bg-blue/15 text-blue border border-blue/35')
+    expect(save.textContent).toBe('Save')
+    expect(save.getAttribute('data-i18n')).toBe('saveBtn')
+    expect(save.getAttribute('data-rd-save')).toBe('')
+    expect(save.type).toBe('button')
+    // Delete keeps its place directly above the row.
+    expect((row.previousElementSibling as HTMLElement).hasAttribute('data-rd-delete')).toBe(true)
+  })
+
+  it('cancel closes the form back to the list with zero PUTs, for edit and add alike', async () => {
+    const mock = makeFetchHandler({ payload: PAYLOAD, devices: DEVICES })
+    const page = await openPage(mock)
+    const devicePuts = () =>
+      mock.mock.calls.filter(([u, i]) => u === '/api/settings/remotedesktop' && i?.method === 'PUT').length
+    const form = card(page).querySelector('[data-rd-form]') as HTMLElement
+    const list = card(page).querySelector('[data-rd-list]') as HTMLElement
+    const add = card(page).querySelector('[data-rd-add]') as HTMLElement
+    openForm(page, 0)
+    input(formInput(page, '[data-rd-name]'), 'draft')
+    ;(card(page).querySelector('[data-rd-cancel]') as HTMLElement).click()
+    expect(form.classList.contains('hidden')).toBe(true)
+    expect(list.classList.contains('hidden')).toBe(false)
+    expect(add.classList.contains('hidden')).toBe(false)
+    expect((entries(page)[0].children[0].children[0] as HTMLElement).textContent).toBe('mac')
+    add.click()
+    input(formInput(page, '[data-rd-name]'), 'draft2')
+    ;(card(page).querySelector('[data-rd-cancel]') as HTMLElement).click()
+    expect(form.classList.contains('hidden')).toBe(true)
+    expect(list.classList.contains('hidden')).toBe(false)
+    expect(entries(page)).toHaveLength(2)
+    await flushMicrotasks()
+    expect(devicePuts()).toBe(0)
+    expect(toastText(page)).toBe('')
   })
 
   it('opening device 0 prefills it and resets the probe line; missing pass renders empty', async () => {
@@ -4728,7 +4865,8 @@ describe('home rendering', () => {
     expect(home.classList.contains('hidden')).toBe(true)
     expect(edit.classList.contains('hidden')).toBe(false)
     ;(page.root.querySelector('[data-back]') as HTMLElement).click()
-    expect(home.classList.contains('hidden')).toBe(false)
+    expect(isHidden(screenOf(page, 'providers'))).toBe(false)
+    expect(home.classList.contains('hidden')).toBe(true)
     expect(edit.classList.contains('hidden')).toBe(true)
   })
 
@@ -4740,6 +4878,7 @@ describe('home rendering', () => {
     expect(title.getAttribute('data-i18n')).toBe('addProviderTitle')
     // Editing an existing provider shows the EDIT title instead.
     ;(page.root.querySelector('[data-back]') as HTMLElement).click()
+    expect(isHidden(screenOf(page, 'providers'))).toBe(false)
     ;(page.root.querySelector('[data-provider-card]') as HTMLElement).click()
     expect(title.textContent).toBe(t('editProviderTitle'))
     expect(title.getAttribute('data-i18n')).toBe('editProviderTitle')
@@ -5595,10 +5734,9 @@ describe('save, delete, open, close', () => {
     input(field(page, 'name'), 'audiocpp2')
     ;(page.root.querySelector('[data-save]') as HTMLElement).click()
     await vi.waitFor(() => expect(toastText(page)).toBe(t('savedBackedUp')))
-    // Home re-rendered with the new name and the edit screen is gone.
-    expect(
-      (page.root.querySelector('[data-screen="home"]') as HTMLElement).classList.contains('hidden'),
-    ).toBe(false)
+    // The providers list re-rendered with the new name and the edit screen is gone.
+    expect(isHidden(screenOf(page, 'providers'))).toBe(false)
+    expect(isHidden(screenOf(page, 'home'))).toBe(true)
     await vi.waitFor(() => {
       const cards = Array.from(page.root.querySelectorAll('[data-provider-card]'))
       // A re-render REPLACES the list — no duplicates of the old name.
@@ -5615,15 +5753,14 @@ describe('save, delete, open, close', () => {
     })
   })
 
-  it('cancel returns home without saving', async () => {
+  it('cancel returns to the providers list without saving', async () => {
     const mock = makeFetchHandler({ payload: PAYLOAD })
     const page = await openPage(mock)
     await openEdit(page, 1)
     input(field(page, 'name'), 'renamed-no-save')
     ;(page.root.querySelector('[data-cancel]') as HTMLElement).click()
-    expect(
-      (page.root.querySelector('[data-screen="home"]') as HTMLElement).classList.contains('hidden'),
-    ).toBe(false)
+    expect(isHidden(screenOf(page, 'providers'))).toBe(false)
+    expect(isHidden(screenOf(page, 'home'))).toBe(true)
     expect(mock.mock.calls.filter(([u, i]) => u === '/api/settings/providers' && i?.method === 'PUT')).toHaveLength(0)
   })
 
@@ -5849,7 +5986,7 @@ describe('mutate round two', () => {
     const card = page.root.querySelector('[data-default-card]') as HTMLElement
     card.firstElementChild!.dispatchEvent(new MouseEvent('click', { bubbles: true }))
     const xiaomi = page.root.querySelector('[data-default-model="xiaomi/mimo-v2.5"]') as HTMLElement
-    expect(xiaomi.className).toBe('flex items-center gap-2.5 px-3.5 py-2 cursor-pointer')
+    expect(xiaomi.className).toBe('flex items-center gap-2.5 py-2 cursor-pointer')
     xiaomi.click()
     await vi.waitFor(() => expect(putBody).toEqual({ provider: 'xiaomi', model: 'mimo-v2.5' }))
     // The panel re-rendered: selection styling moved to the picked row.
@@ -5906,7 +6043,7 @@ describe('mutate round two', () => {
     )
     await vi.waitFor(() => expect(page.root.querySelector('[data-tts-voice="Serena"]')).toBeTruthy())
     const serena = page.root.querySelector('[data-tts-voice="Serena"]') as HTMLElement
-    expect(serena.className).toBe('flex items-center gap-2.5 px-3.5 py-2 cursor-pointer')
+    expect(serena.className).toBe('flex items-center gap-2.5 py-2 cursor-pointer')
     const def = page.root.querySelector('[data-tts-voice=""]') as HTMLElement
     // No voice configured: the default preset row is the selected one.
     expect((def.firstElementChild as HTMLElement).className).toBe(
@@ -6012,7 +6149,7 @@ describe('mutate round two', () => {
     const entry = page.root.querySelector('[data-remote-entry]') as HTMLElement
     expect(entry.getAttribute('data-remote-entry')).toBe('')
     ;(page.root.querySelector('[data-remote-add]') as HTMLElement).click()
-    const cardEl = page.root.querySelector('[data-remote-card]') as HTMLElement
+    const cardEl = page.root.querySelector('[data-menu-panel="remote"]') as HTMLElement
     input(cardEl.querySelector('[data-remote-name]') as HTMLInputElement, 'p0')
     input(cardEl.querySelector('[data-remote-host]') as HTMLInputElement, 'p0.box')
     input(cardEl.querySelector('[data-remote-port]') as HTMLInputElement, '0')
@@ -6028,7 +6165,7 @@ describe('mutate round two', () => {
       setRemoteTargets: vi.fn(),
     })
     const page = await openPage(makeFetchHandler({ payload: PAYLOAD }))
-    const cardEl = page.root.querySelector('[data-remote-card]') as HTMLElement
+    const cardEl = page.root.querySelector('[data-menu-panel="remote"]') as HTMLElement
     ;(cardEl.querySelector('[data-remote-entry]') as HTMLElement | null)?.click()
     ;(cardEl.querySelector('[data-remote-add]') as HTMLElement).click()
     expect(page.root.scrollTop).toBe(0)
@@ -6037,23 +6174,23 @@ describe('mutate round two', () => {
     expect(page.root.scrollTop).toBe(42)
   })
 
-  it('device entry cards expose the attribute and inner row classes', async () => {
+  it('device entry rows expose the attribute and inner row classes', async () => {
     const DEVICES: RemoteDevice[] = [{ name: 'mac', addr: '1.2.3.4:5900', pass: '' }]
     const page = await openPage(makeFetchHandler({ payload: PAYLOAD, devices: DEVICES }))
     const e0 = page.root.querySelector('[data-rd-entry]') as HTMLElement
     expect(e0.getAttribute('data-rd-entry')).toBe('')
-    expect((e0.children[0] as HTMLElement).className).toBe('flex items-center gap-2')
-    expect((e0.children[0].children[1] as HTMLElement).className).toBe('text-t3 text-[13px]')
+    expect((e0.children[0] as HTMLElement).className).toBe('min-w-0 flex-1')
+    expect((e0.children[0].children[1] as HTMLElement).className).toBe('text-[11px] text-t3 font-mono mt-px truncate')
   })
 
   it('a non-Error probe rejection renders the network-error word', async () => {
     const page = await openPage(
       makeFetchHandler({ payload: PAYLOAD, devices: [{ name: 'd', addr: 'a', pass: '' }], deviceTestRejectWith: 'boom' }),
     )
-    ;(page.root.querySelector('[data-rd-card]') as HTMLElement).querySelectorAll('[data-rd-entry]')[0]!
+    ;(page.root.querySelector('[data-menu-panel="desktop"]') as HTMLElement).querySelectorAll('[data-rd-entry]')[0]!
       .dispatchEvent(new MouseEvent('click', { bubbles: true }))
-    ;((page.root.querySelector('[data-rd-card]') as HTMLElement).querySelector('[data-rd-test]') as HTMLElement).click()
-    const result = (page.root.querySelector('[data-rd-card]') as HTMLElement).querySelector('[data-rd-test-result]') as HTMLElement
+    ;((page.root.querySelector('[data-menu-panel="desktop"]') as HTMLElement).querySelector('[data-rd-test]') as HTMLElement).click()
+    const result = (page.root.querySelector('[data-menu-panel="desktop"]') as HTMLElement).querySelector('[data-rd-test-result]') as HTMLElement
     await vi.waitFor(() => {
       expect(result.textContent).toBe('✗ network error')
       expect(result.className).toBe('text-[11px] text-red')
@@ -6507,7 +6644,7 @@ describe('mutate round four', () => {
       setRemoteTargets: set,
     })
     const page = await openPage(makeFetchHandler({ payload: PAYLOAD }))
-    const cardEl = page.root.querySelector('[data-remote-card]') as HTMLElement
+    const cardEl = page.root.querySelector('[data-menu-panel="remote"]') as HTMLElement
     ;(cardEl.querySelector('[data-remote-add]') as HTMLElement).click()
     input(cardEl.querySelector('[data-remote-name]') as HTMLInputElement, 'edge')
     input(cardEl.querySelector('[data-remote-host]') as HTMLInputElement, 'edge.box')
@@ -6548,7 +6685,7 @@ describe('mutate round five', () => {
     const page = await openPage(
       makeFetchHandler({ payload: PAYLOAD, devices: [{ name: 'd', addr: 'a:1', pass: '' }] }),
     )
-    const cardEl = page.root.querySelector('[data-rd-card]') as HTMLElement
+    const cardEl = page.root.querySelector('[data-menu-panel="desktop"]') as HTMLElement
     ;(cardEl.querySelector('[data-rd-entry]') as HTMLElement).click()
     expect(spy).toHaveBeenCalledWith({ behavior: 'smooth', block: 'nearest' })
     spy.mockClear()
@@ -6614,7 +6751,7 @@ describe('settings onSelfClose + mobile byte pin', () => {
 })
 
 // ---------------------------------------------------------------------------
-// Config files row — the General card's fifth row replaces the config card.
+// Config files row — the GENERAL rows' fifth row replaces the config card.
 // ---------------------------------------------------------------------------
 describe('config files row', () => {
   beforeEach(() => {

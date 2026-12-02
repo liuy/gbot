@@ -387,9 +387,11 @@ export interface SettingsPageHandles {
   isOpen: () => boolean
 }
 
-// Settings is a screen drill: home → edit (provider form) and home → web
-// (tool config) → webAdd (engine picker). Back walks one level up.
-type ScreenId = 'home' | 'edit' | 'web' | 'webAdd'
+// Settings is a screen drill: home (menu + inline panels) → providers → edit
+// (provider form) and home → web (tool config) → webAdd (engine picker). Back
+// walks one level up (SCREEN_PARENT).
+type ScreenId = 'home' | 'providers' | 'edit' | 'web' | 'webAdd'
+type MenuId = 'providers' | 'defaults' | 'remote' | 'desktop' | 'plugins' | 'tools'
 
 // Canonical display/storage order for input modalities — toggle history
 // must not decide whether the row reads "text image" or "image text".
@@ -445,6 +447,15 @@ export function createSettingsPage(
     models: {} as Record<string, SettingsModelMeta>,
     kv: [] as KVRow[],
   }
+  // Session state for the remote/desktop/plugins lists, declared here rather
+  // than in their sections because the menu row counts read them at creation
+  // time — before those sections are built. A remote port stays a string
+  // while typed; the save payload parses it.
+  let remotes: { name: string; host: string; port: string }[] = []
+  let devicesState: RemoteDevice[] = []
+  let pluginsState: SettingsPlugin[] = []
+  // Home resumes at this scroll when a pushed screen is left.
+  let homeScroll = 0
 
   // Anchors static copy for retranslate(): a language switch rewrites
   // textContent in place instead of rebuilding the page. Static keys only —
@@ -499,8 +510,12 @@ export function createSettingsPage(
   hdr.append(backBtn, titleEl)
 
   // ------------------------------------------------------------------ home
-  const homeScreen = createElement('div', '')
+  const homeScreen = createElement('div', 'pt-3')
   homeScreen.setAttribute('data-screen', 'home')
+  // The providers list lost its section label to the 44px header; the 12px
+  // inset matches the home menu's.
+  const providersScreen = createElement('div', 'pt-3')
+  providersScreen.setAttribute('data-screen', 'providers')
 
   const sectionLabel = (k: StaticKey, extra?: Node) => {
     const wrap = createElement('div', 'text-[11px] text-t3 font-medium px-4 pt-4 pb-1.5')
@@ -513,14 +528,31 @@ export function createSettingsPage(
 
   const provList = createElement('div', 'px-3')
   const addProviderBtn = createNode('div', {
-    className: 'flex items-center gap-1.5 px-3.5 py-2.5 text-[13px] text-blue cursor-pointer select-none mb-1',
+    className: 'flex items-center gap-1.5 px-3.5 py-2.5 text-[13px] text-blue cursor-pointer select-none mx-3 mb-1',
     attrs: { 'data-add-provider': '' },
   })
   addProviderBtn.append(renderIcon('plus', { size: 16 }), createNode('span', L('addProviderBtn')))
 
-  // Default-model cards, one factory for both kinds: LLM lists non-audio
+  const divider = () => createElement('div', 'border-t border-hairline')
+  // One row shell for every inset card on the page (GENERAL rows, menu rows)
+  // and, with a panel-item pad, the default-model rows inside the 默认模型
+  // panel — so they stay one idiom. Panel items drop the horizontal pad: the
+  // panel's own px-3.5 is what insets their hairlines from the card edge.
+  const rowShell = (k: StaticKey, valueEl?: HTMLElement, pad = 'px-3.5 py-3') => {
+    const row = createElement('div', `flex items-center gap-2 ${pad} cursor-pointer select-none`)
+    const n = createNode('span', { className: 'text-[13px] font-medium flex-1', ...L(k) })
+    const chev = createNode('span', { className: 'text-t3 text-[15px] leading-none transition-transform', text: '›' })
+    row.append(n)
+    if (valueEl) row.append(valueEl)
+    row.append(chev)
+    return { row, chev }
+  }
+
+  // Default-model rows, one factory for both kinds: LLM lists non-audio
   // providers (chat), STT lists audio providers only — audio never mixes
-  // into the chat picker.
+  // into the chat picker. Each row expands its picker in place like the
+  // 配置 row; the unit (row + picker) keeps the data-*-card anchor the
+  // picker flows are addressed by.
   // Audio model task metadata: audio.cpp's /v1/models tags each entry with
   // task:"asr"|"tts". Fetched lazily on the first audio panel open, cached
   // per provider for the page session. Per-model ruling (10-28): a known
@@ -556,21 +588,17 @@ export function createSettingsPage(
     }
     return inflight
   }
-  const createDefaultCard = (kind: 'llm' | 'stt' | 'tts') => {
-    const card = createNode('div', {
-      className: 'mx-3 mb-2.5 bg-ink2 border border-hairline rounded-xl overflow-hidden cursor-pointer select-none',
-      attrs:
-        kind === 'llm' ? { 'data-default-card': '' } : kind === 'stt' ? { 'data-stt-card': '' } : { 'data-tts-card': '' },
-    })
-    const head = createElement('div', 'flex items-center gap-2 px-3.5 py-3')
-    const kindBadge = createNode('span', {
-      className: 'text-[10px] font-semibold rounded-full px-2 py-0.5 text-[#7fd4ff] bg-blue/10 shrink-0',
-      text: kind.toUpperCase(),
-    })
-    const title = createElement('div', 'font-mono text-[13px] font-medium flex-1')
-    const chev = createNode('span', { className: 'text-t3 text-[15px] leading-none transition-transform', text: '›' })
-    head.append(kindBadge, title, chev)
-    const panel = createElement('div', 'hidden border-t border-hairline max-h-[260px] overflow-y-auto')
+  const DEFAULT_ROW_KEY = { llm: 'llmRow', stt: 'sttRow', tts: 'ttsRow' } as const
+  const createDefaultRow = (kind: 'llm' | 'stt' | 'tts') => {
+    // The hairline rides the wrap's border-b (dropped on the last row): a
+    // panel shows no separator between its parent row and its first item.
+    const unit = createElement('div', 'border-b border-hairline last:border-b-0')
+    unit.setAttribute(
+      kind === 'llm' ? 'data-default-card' : kind === 'stt' ? 'data-stt-card' : 'data-tts-card', '',
+    )
+    const valueEl = createElement('span', 'text-[12px] text-t2 font-mono')
+    const { row: rowEl, chev } = rowShell(DEFAULT_ROW_KEY[kind], valueEl, 'py-2.5')
+    const panel = createElement('div', 'hidden max-h-[260px] overflow-y-auto')
     // Render epoch: async appends (voices catalog) must only land on the
     // panel generation they were started for — rerenderIfOpen mid-flight
     // would otherwise double-append (old cb + new cb both hit replaceChildren's
@@ -601,7 +629,7 @@ export function createSettingsPage(
           if (wantAudio && task !== undefined && task !== wantTask) continue
           const cur = current()
           const isSel = p.name === cur.provider && name === cur.model
-          const row = createElement('div', 'flex items-center gap-2.5 px-3.5 py-2 cursor-pointer')
+          const row = createElement('div', 'flex items-center gap-2.5 py-2 cursor-pointer')
           row.setAttribute(
             kind === 'llm' ? 'data-default-model' : kind === 'stt' ? 'data-stt-model' : 'data-tts-model',
             `${p.name}/${name}`,
@@ -628,8 +656,8 @@ export function createSettingsPage(
                 await saveTTSDefault(p.name, name, payload.tts?.voice ?? '')
                 payload.tts = { provider: p.name, model: name }
               }
-              title.textContent = `${p.name} / ${name}`
-              card.classList.remove('opacity-55')
+              valueEl.textContent = `${p.name} / ${name}`
+              unit.classList.remove('opacity-55')
               renderPanel()
               toast(t('savedRestart'))
             } catch (err) {
@@ -639,7 +667,7 @@ export function createSettingsPage(
           rows.push(row)
         }
         if (rows.length === 0) continue
-        const group = createElement('div', 'text-[11px] text-t3 font-medium px-3.5 pt-2.5 pb-1')
+        const group = createElement('div', 'text-[11px] text-t3 font-medium pt-2.5 pb-1')
         group.textContent = p.name
         panel.appendChild(group)
         panel.append(...rows)
@@ -651,13 +679,13 @@ export function createSettingsPage(
       // <select> popup (user ruling: align with the other selectors).
       if (kind === 'tts') {
         const cur = current() as { provider: string; model: string; voice?: string }
-        const group = createElement('div', 'text-[11px] text-t3 font-medium px-3.5 pt-2.5 pb-1 border-t border-hairline')
+        const group = createElement('div', 'text-[11px] text-t3 font-medium pt-2.5 pb-1 border-t border-hairline')
         group.textContent = t('ttsVoice')
         panel.appendChild(group)
         const voiceRow = (value: string, label: string) => {
           const row = createElement(
             'div',
-            'flex items-center gap-2.5 px-3.5 py-2 ' + (cur.provider ? 'cursor-pointer' : 'cursor-default opacity-55'),
+            'flex items-center gap-2.5 py-2 ' + (cur.provider ? 'cursor-pointer' : 'cursor-default opacity-55'),
           )
           row.setAttribute('data-tts-voice', value)
           const isSel = (cur.voice ?? '') === value
@@ -692,8 +720,8 @@ export function createSettingsPage(
           })
       }
     }
-    card.append(head, panel)
-    head.addEventListener('click', () => {
+    unit.append(rowEl, panel)
+    rowEl.addEventListener('click', () => {
       renderPanel()
       if (kind === 'stt' || kind === 'tts') refreshAudioTasks()
       const open = panel.classList.toggle('hidden')
@@ -704,11 +732,11 @@ export function createSettingsPage(
     const rerenderIfOpen = () => {
       if (!panel.classList.contains('hidden')) renderPanel()
     }
-    return { card, title, rerenderIfOpen }
+    return { unit, valueEl, rerenderIfOpen }
   }
-  const llmDefaultCard = createDefaultCard('llm')
-  const sttDefaultCard = createDefaultCard('stt')
-  const ttsDefaultCard = createDefaultCard('tts')
+  const llmDefaultRow = createDefaultRow('llm')
+  const sttDefaultRow = createDefaultRow('stt')
+  const ttsDefaultRow = createDefaultRow('tts')
 
   // Kick the /v1/models task fetch for every audio provider; once they all
   // settle, refresh whichever audio panels are open with the new knowledge.
@@ -720,8 +748,8 @@ export function createSettingsPage(
     }
     if (inflight.length === 0) return
     void Promise.all(inflight).then(() => {
-      sttDefaultCard.rerenderIfOpen()
-      ttsDefaultCard.rerenderIfOpen()
+      sttDefaultRow.rerenderIfOpen()
+      ttsDefaultRow.rerenderIfOpen()
     })
   }
 
@@ -731,19 +759,85 @@ export function createSettingsPage(
       (selected ? 'text-blue border-blue/40 bg-blue/10' : 'bg-ink3 text-t2 border-transparent')
   }
 
-  // GENERAL rows live in one card with divided rows — same shape as the
-  // models list. Theme and Highlights expand in place (select applies
-  // immediately; nothing to save).
-  const generalCard = createElement('div', 'mx-3 bg-ink2 border border-hairline rounded-xl overflow-hidden')
-  const divider = () => createElement('div', 'border-t border-hairline')
-  const generalRow = (k: StaticKey, valueEl: HTMLElement) => {
-    const row = createElement('div', 'flex items-center gap-2 px-3.5 py-3 cursor-pointer select-none')
+  // GENERAL rows close the menu card as its lower half, with divided rows —
+  // same shape as the models list. Theme and Highlights expand in place
+  // (select applies immediately; nothing to save).
+  const generalRow = (k: StaticKey, valueEl?: HTMLElement) => {
+    const { row, chev } = rowShell(k, valueEl)
     row.setAttribute('data-general-row', '')
-    const n = createNode('span', { className: 'text-[13px] font-medium flex-1', ...L(k) })
-    const chev = createNode('span', { className: 'text-t3 text-[15px] leading-none transition-transform', text: '›' })
-    row.append(n, valueEl, chev)
     return { row, chev }
   }
+  const SCREEN_PARENT: Record<ScreenId, ScreenId | null> = {
+    home: null, providers: 'home', edit: 'providers', web: 'home', webAdd: 'web',
+  }
+  const SCREEN_TITLE_KEY: Record<Exclude<ScreenId, 'edit' | 'web'>, StaticKey> = {
+    home: 'settingsTitle', providers: 'providersSection', webAdd: 'webAddEngine',
+  }
+  // Menu rows share the GENERAL row shell under their own anchor so the GENERAL
+  // rows' index pins (avatar 0 / language 1 / …) keep their meaning.
+  // Values are counts and live only where a count exists; 默认模型 and 工具
+  // are config entries, not collections — they carry no value element.
+  const menuRow = (id: MenuId, k: StaticKey, valueEl?: HTMLElement) => {
+    const { row, chev } = rowShell(k, valueEl)
+    row.setAttribute('data-menu-row', id)
+    return { row, chev }
+  }
+  const menuValue = (id: MenuId) =>
+    createNode('span', { className: 'text-[12px] text-t2', text: '0', attrs: { 'data-menu-value': id } })
+  const providersValue = menuValue('providers')
+  const remoteValue = menuValue('remote')
+  const desktopValue = menuValue('desktop')
+  const pluginsValue = menuValue('plugins')
+  const providersRow = menuRow('providers', 'providersSection', providersValue)
+  const defaultsRow = menuRow('defaults', 'defaultModelSection')
+  const remoteRow = menuRow('remote', 'remoteSection', remoteValue)
+  const desktopRow = menuRow('desktop', 'remoteDesktopSection', desktopValue)
+  const pluginsRow = menuRow('plugins', 'pluginsSection', pluginsValue)
+  const toolsRow = menuRow('tools', 'toolsSection')
+  // The five non-provider rows are accordions (配置-row mechanism): each panel
+  // is its row's next sibling INSIDE the menu card, so it opens directly
+  // under the row. The panel carries the 配置 panel's own px-3.5 pb-3 — its
+  // items are hairlined by their wraps (border-b, dropped on the last), so
+  // those lines inset from the card edge while the panel itself shows no
+  // border and no separator against its parent row. `hidden` keeps the DOM
+  // so a list/form swap survives a collapse.
+  const menuPanel = (id: Exclude<MenuId, 'providers'>) => {
+    const panel = createElement('div', 'hidden px-3.5 pb-3')
+    panel.setAttribute('data-menu-panel', id)
+    return panel
+  }
+  const defaultsPanel = menuPanel('defaults')
+  const remotePanel = menuPanel('remote')
+  const desktopPanel = menuPanel('desktop')
+  const pluginsPanel = menuPanel('plugins')
+  const toolsPanel = menuPanel('tools')
+  const menuCard = createElement('div', 'mx-3 bg-ink2 border border-hairline rounded-xl overflow-hidden')
+  menuCard.setAttribute('data-menu-card', '')
+  menuCard.append(
+    providersRow.row, divider(), defaultsRow.row, defaultsPanel, divider(), remoteRow.row, remotePanel,
+    divider(), desktopRow.row, desktopPanel, divider(), pluginsRow.row, pluginsPanel, divider(),
+    toolsRow.row, toolsPanel,
+  )
+  const renderMenuValues = () => {
+    providersValue.textContent = String(payload.providers.length)
+    remoteValue.textContent = String(remotes.length)
+    desktopValue.textContent = String(devicesState.length)
+    pluginsValue.textContent = String(pluginsState.length)
+  }
+  renderMenuValues()
+  providersRow.row.addEventListener('click', () => showScreen('providers'))
+  const accordion = (row: { row: HTMLElement; chev: HTMLElement }, panel: HTMLElement) => {
+    row.row.addEventListener('click', () => {
+      const open = panel.classList.toggle('hidden')
+      row.chev.classList.toggle('rotate-90', !open)
+      if (!open) panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+    })
+  }
+  accordion(defaultsRow, defaultsPanel)
+  accordion(remoteRow, remotePanel)
+  accordion(desktopRow, desktopPanel)
+  accordion(pluginsRow, pluginsPanel)
+  accordion(toolsRow, toolsPanel)
 
   // ── Avatar row: the General card's FIRST row (accepted prototype truth).
   // The row value is two 22px thumbnails; the panel is two 64px round
@@ -881,8 +975,8 @@ export function createSettingsPage(
           segBtnStyle(el, l === loc)
         }
         languageValue.textContent = names[languagePref()]
-        // The Web card summary is composite copy (no anchor) — refresh it by
-        // hand in the new locale.
+        // The 工具 panel's Web entry sub line is composite copy (no anchor),
+        // so retranslate() skips it — refresh it by hand in the new locale.
         renderWebSummary()
       } catch (err) {
         toast(t('saveFailed')(err instanceof Error ? err.message : 'error'))
@@ -1228,7 +1322,10 @@ export function createSettingsPage(
       })
   })
 
-  generalCard.append(
+  // Lower half of the one home card: the GENERAL units follow the last menu
+  // unit, separated by a divider like every other unit in the card.
+  menuCard.append(
+    divider(),
     avatarRow.row,
     avatarPanel,
     divider(),
@@ -1386,56 +1483,64 @@ export function createSettingsPage(
     }
   })
 
+  // Bottom cancel/save row shared by the remote-endpoint and desktop detail
+  // forms below and the web/provider screens further down. A const binding
+  // cannot be called before its line runs, so it sits above the first user.
+  const btnRow = (a: HTMLElement, b: HTMLElement) => {
+    const row = createElement('div', 'flex gap-2 px-3')
+    row.append(a, b)
+    return row
+  }
+
   // ------------------------------------------------------------ remote endpoints
-  // Card list + detail form for the header's target-switch popup. WHERE the
+  // Row list + detail form for the header's target-switch popup. WHERE the
   // list lives is the store's concern — Android prefs through the bridge,
   // this origin's localStorage in a browser / wails window — so the daemon
-  // API is never involved and the card renders everywhere. Same drill-in
-  // idiom as the provider cards: the master list shows one card per
-  // endpoint; a card (or +) opens a detail form whose save persists the
-  // WHOLE list through the store.
+  // API is never involved and the rows render everywhere. Same drill-in
+  // idiom as the provider cards: the master list shows one row per
+  // endpoint; a row (or the add action) opens a detail form whose save
+  // persists the WHOLE list through the store.
   const targetStore = createTargetStore()
 
-  const remoteCard = createElement('div', '')
-  remoteCard.setAttribute('data-remote-card', '')
-  const remoteSectionLabel = sectionLabel('remoteSection')
-
-  // Page-side session state. Ports stay strings while being typed and only
-  // become numbers in the save payload. remoteEditIndex is the remotes[]
-  // index behind the open detail form, or -1 for the add flow.
-  let remotes: { name: string; host: string; port: string }[] = []
+  // remoteEditIndex is the remotes[] index behind the open detail form,
+  // or -1 for the add flow.
   let remoteEditIndex = -1
 
-  // Master list — one clickable card per endpoint, same shape as the
-  // provider cards (name + ›, then the address in mono). The name renders
-  // VERBATIM: a blank or host-echoing stored name is never rewritten here —
-  // the host:port subtitle always disambiguates.
-  const remoteList = createElement('div', 'px-3')
+  // Master list — one clickable row per endpoint inside the 远程端点 panel
+  // (name over the mono address, then ›). The name renders VERBATIM: a
+  // blank or host-echoing stored name is never rewritten here — the
+  // host:port subtitle always disambiguates.
+  const remoteList = createElement('div', '')
   remoteList.setAttribute('data-remote-list', '')
   const renderRemoteList = () => {
     remoteList.replaceChildren()
     remotes.forEach((r, i) => {
-      const card = createNode('div', {
-        className: 'mb-2.5 px-3.5 py-3 bg-card border border-hairline rounded-2xl cursor-pointer',
+      const wrap = createElement('div', 'border-b border-hairline last:border-b-0')
+      const entry = createNode('div', {
+        className: 'flex items-center gap-2 py-2.5 cursor-pointer select-none',
         attrs: { 'data-remote-entry': '' },
       })
-      const r1 = createElement('div', 'flex items-center gap-2')
-      r1.append(createNode('div', { className: 'text-sm font-semibold flex-1', text: r.name }))
-      r1.appendChild(createNode('span', { className: 'text-t3 text-[13px]', text: '›' }))
-      card.append(
-        r1,
+      const titles = createElement('div', 'min-w-0 flex-1')
+      titles.append(
+        createNode('div', { className: 'text-[13px] font-medium', text: r.name }),
         createNode('div', {
-          className: 'text-[11px] text-t3 font-mono mt-0.5 truncate',
+          className: 'text-[11px] text-t3 font-mono mt-px truncate',
           text: `${r.host}:${r.port}`,
         }),
       )
-      card.addEventListener('click', () => openRemoteForm(i))
-      remoteList.appendChild(card)
+      entry.append(titles, createNode('span', { className: 'text-t3 text-[13px] leading-none transition-transform', text: '›' }))
+      entry.addEventListener('click', () => openRemoteForm(i))
+      wrap.appendChild(entry)
+      remoteList.appendChild(wrap)
     })
+    renderMenuValues()
   }
 
+  // Master-style add row: plus icon + blue label, left-aligned flush with the
+  // entries — the centered 重载-style action row is a GENERAL-card idiom, not
+  // a panel one.
   const remoteAddBtn = createNode('div', {
-    className: 'flex items-center gap-1.5 px-3.5 py-2.5 text-[13px] text-blue cursor-pointer select-none mb-1',
+    className: 'flex items-center gap-1.5 py-2.5 text-[13px] text-blue cursor-pointer select-none',
     attrs: { 'data-remote-add': '' },
   })
   remoteAddBtn.append(renderIcon('plus', { size: 16 }), createNode('span', L('remoteAdd')))
@@ -1474,9 +1579,12 @@ export function createSettingsPage(
     ...L('remoteDelete', { 'data-remote-delete': '' }),
   })
 
+  const remoteCancelBtn = createNode('button', {
+    className: 'flex-1 py-2.5 rounded-xl text-[13px] font-semibold bg-transparent text-t2 border border-hairline',
+    ...L('cancelBtn', { type: 'button', 'data-remote-cancel': '' }),
+  }) as HTMLButtonElement
   const remoteSaveBtn = createNode('button', {
-    className:
-      'block w-[calc(100%-28px)] mx-3.5 mt-1 mb-2.5 py-2.5 rounded-xl text-[13px] font-semibold bg-blue/15 text-blue border border-blue/35 cursor-pointer',
+    className: 'flex-[2] py-2.5 rounded-xl text-[13px] font-semibold bg-blue/15 text-blue border border-blue/35',
     ...L('saveBtn', { type: 'button', 'data-remote-save': '' }),
   }) as HTMLButtonElement
 
@@ -1498,6 +1606,7 @@ export function createSettingsPage(
     remoteForm.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
   }
   remoteBackBtn.addEventListener('click', () => showRemoteForm(false))
+  remoteCancelBtn.addEventListener('click', () => showRemoteForm(false))
   remoteAddBtn.addEventListener('click', () => openRemoteForm(-1))
 
   // One save persists the WHOLE list (both backends are whole-list). A save
@@ -1567,15 +1676,17 @@ export function createSettingsPage(
     persistRemotes(remotes.filter((_, i) => i !== remoteEditIndex))
   })
 
+  const remoteBtnRow = btnRow(remoteCancelBtn, remoteSaveBtn)
+  remoteBtnRow.classList.add('mt-1', 'mb-2.5')
   remoteForm.append(
     remoteFormHead,
     remoteNameField.wrap,
     remoteHostField.wrap,
     remotePortField.wrap,
     remoteDeleteBtn,
-    remoteSaveBtn,
+    remoteBtnRow,
   )
-  remoteCard.append(remoteList, remoteAddBtn, remoteForm)
+  remotePanel.append(remoteList, remoteAddBtn, remoteForm)
 
   // Prefill from the store's raw list (sync, JSON array string, '[]' on both
   // backends when nothing is saved). A malformed payload — unparseable, or
@@ -1599,38 +1710,37 @@ export function createSettingsPage(
 
   // --------------------------------------------------------- remote desktop
   // Settings-managed VNC device list persisted through the daemon's
-  // /api/settings/remotedesktop surface. Same card-list + drill-in idiom as
+  // /api/settings/remotedesktop surface. Same row-list + drill-in idiom as
   // the remote endpoints above, but the daemon is the source of truth, so
   // the section renders everywhere (not Android-bridge-gated).
-  const rdCard = createElement('div', '')
-  rdCard.setAttribute('data-rd-card', '')
-
-  let devicesState: RemoteDevice[] = []
   let deviceEditIndex = -1
 
-  const rdList = createElement('div', 'px-3')
+  const rdList = createElement('div', '')
   rdList.setAttribute('data-rd-list', '')
   const renderDeviceList = () => {
     rdList.replaceChildren()
     devicesState.forEach((d, i) => {
-      const card = createNode('div', {
-        className: 'mb-2.5 px-3.5 py-3 bg-card border border-hairline rounded-2xl cursor-pointer',
+      const wrap = createElement('div', 'border-b border-hairline last:border-b-0')
+      const entry = createNode('div', {
+        className: 'flex items-center gap-2 py-2.5 cursor-pointer select-none',
         attrs: { 'data-rd-entry': '' },
       })
-      const r1 = createElement('div', 'flex items-center gap-2')
-      r1.append(createNode('div', { className: 'text-sm font-semibold flex-1', text: d.name }))
-      r1.appendChild(createNode('span', { className: 'text-t3 text-[13px]', text: '›' }))
-      card.append(
-        r1,
-        createNode('div', { className: 'text-[11px] text-t3 font-mono mt-0.5 truncate', text: d.addr }),
+      const titles = createElement('div', 'min-w-0 flex-1')
+      titles.append(
+        createNode('div', { className: 'text-[13px] font-medium', text: d.name }),
+        createNode('div', { className: 'text-[11px] text-t3 font-mono mt-px truncate', text: d.addr }),
       )
-      card.addEventListener('click', () => openDeviceForm(i))
-      rdList.appendChild(card)
+      entry.append(titles, createNode('span', { className: 'text-t3 text-[13px] leading-none transition-transform', text: '›' }))
+      entry.addEventListener('click', () => openDeviceForm(i))
+      wrap.appendChild(entry)
+      rdList.appendChild(wrap)
     })
+    renderMenuValues()
   }
 
+  // Master-style add row — the remote endpoints panel's, left-aligned.
   const rdAddBtn = createNode('div', {
-    className: 'flex items-center gap-1.5 px-3.5 py-2.5 text-[13px] text-blue cursor-pointer select-none mb-1',
+    className: 'flex items-center gap-1.5 py-2.5 text-[13px] text-blue cursor-pointer select-none',
     attrs: { 'data-rd-add': '' },
   })
   rdAddBtn.append(renderIcon('plus', { size: 16 }), createNode('span', L('rdAdd')))
@@ -1693,9 +1803,12 @@ export function createSettingsPage(
     ...L('remoteDelete', { 'data-rd-delete': '' }),
   })
 
+  const rdCancelBtn = createNode('button', {
+    className: 'flex-1 py-2.5 rounded-xl text-[13px] font-semibold bg-transparent text-t2 border border-hairline',
+    ...L('cancelBtn', { type: 'button', 'data-rd-cancel': '' }),
+  }) as HTMLButtonElement
   const rdSaveBtn = createNode('button', {
-    className:
-      'block w-[calc(100%-28px)] mx-3.5 mt-1 mb-2.5 py-2.5 rounded-xl text-[13px] font-semibold bg-blue/15 text-blue border border-blue/35 cursor-pointer',
+    className: 'flex-[2] py-2.5 rounded-xl text-[13px] font-semibold bg-blue/15 text-blue border border-blue/35',
     ...L('saveBtn', { type: 'button', 'data-rd-save': '' }),
   }) as HTMLButtonElement
 
@@ -1718,6 +1831,7 @@ export function createSettingsPage(
     showDeviceForm(true)
   }
   rdBackBtn.addEventListener('click', () => showDeviceForm(false))
+  rdCancelBtn.addEventListener('click', () => showDeviceForm(false))
   rdAddBtn.addEventListener('click', () => openDeviceForm(-1))
 
   // One save persists the WHOLE list — the PUT replaces desktops.
@@ -1761,15 +1875,17 @@ export function createSettingsPage(
     void persistDevices(devicesState.filter((_, i) => i !== deviceEditIndex))
   })
 
+  const rdBtnRow = btnRow(rdCancelBtn, rdSaveBtn)
+  rdBtnRow.classList.add('mt-1', 'mb-2.5')
   rdForm.append(
     rdFormHead,
     rdNameField.wrap,
     rdAddrWrap,
     rdPassField.wrap,
     rdDeleteBtn,
-    rdSaveBtn,
+    rdBtnRow,
   )
-  rdCard.append(rdList, rdAddBtn, rdForm)
+  desktopPanel.append(rdList, rdAddBtn, rdForm)
 
   rdTestBtn.addEventListener('click', () => {
     rdTestResult.replaceChildren()
@@ -1973,34 +2089,18 @@ export function createSettingsPage(
       appLogPanel.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
     }
   })
-  homeScreen.append(
-    sectionLabel('providersSection'),
-    provList,
-    addProviderBtn,
-    sectionLabel('defaultModelSection'),
-    llmDefaultCard.card,
-    sttDefaultCard.card,
-    ttsDefaultCard.card,
-  )
-  homeScreen.append(remoteSectionLabel, remoteCard)
-  homeScreen.append(sectionLabel('remoteDesktopSection'), rdCard)
-  // GENERAL closes the page as the catch-all section (iOS Settings shape):
+  homeScreen.append(menuCard)
+  providersScreen.append(provList, addProviderBtn)
+  defaultsPanel.append(llmDefaultRow.unit, sttDefaultRow.unit, ttsDefaultRow.unit)
+  // GENERAL closes the home menu as the catch-all section (iOS Settings shape):
   // language/theme/hljs, then the log viewer, then version+restart as the
   // very last row. The viewer mounts everywhere — desktop simply has no
   // app tab (no Android shell bridge) and defaults to the daemon log.
-  generalCard.append(divider(), systemRow)
+  menuCard.append(divider(), systemRow)
   const logDivider = divider()
-  generalCard.insertBefore(logDivider, systemRow)
-  generalCard.insertBefore(appLogHead, logDivider)
-  generalCard.insertBefore(appLogPanel, logDivider)
-
-  // Lives above both the edit screen and the web screens in this file, so it
-  // is hoisted here — each screen appends its own cancel/save pair.
-  const btnRow = (a: HTMLElement, b: HTMLElement) => {
-    const row = createElement('div', 'flex gap-2 px-3')
-    row.append(a, b)
-    return row
-  }
+  menuCard.insertBefore(logDivider, systemRow)
+  menuCard.insertBefore(appLogHead, logDivider)
+  menuCard.insertBefore(appLogPanel, logDivider)
 
   // ------------------------------------------------------------------ tools
   // Web tool config. Engine ids are the provider ID()s stored lowercase in
@@ -2022,33 +2122,41 @@ export function createSettingsPage(
   let webRemoved = new Set<string>()
   let webAddSel: string | null = null
 
-  const webCard = createNode('div', {
-    className: 'mx-0 mb-2.5 px-3.5 py-3 bg-card border border-hairline rounded-2xl cursor-pointer',
-    attrs: { 'data-web-card': '' },
-  })
-  const webCardR1 = createElement('div', 'flex items-center gap-2')
-  webCardR1.append(
-    createNode('div', { className: 'text-sm font-semibold flex-1', text: 'Web' }),
-    createNode('span', { className: 'text-t3 text-[13px]', text: '›' }),
-  )
-  const webCardSub = createNode('div', {
-    className: 'text-[11px] text-t3 font-mono mt-0.5 truncate',
-    attrs: { 'data-web-card-sub': '' },
-  })
-  webCard.append(webCardR1, webCardSub)
-  webCard.addEventListener('click', () => openWeb())
-
-  // The summary interpolates counts and a host string — data-i18n-arg only
-  // carries numbers, so the composite line is recomputed on every home render
-  // AND by the language-switch handler instead of being anchored.
-  const renderWebSummary = () => {
+  // The 工具 panel's single entry drills into the Web tool config screen —
+  // the only pushed screen reachable from a panel, and the panel row itself
+  // never leaves home. The summary interpolates counts and a host string —
+  // data-i18n-arg only carries numbers, so the composite line is recomputed
+  // on every home render AND by the language-switch handler instead of being
+  // anchored.
+  const webSubOf = () => {
     const w = payload.web ?? { proxy: '', engines: {} }
     const parts: string[] = []
     const n = Object.keys(w.engines).length
     if (n > 0) parts.push(t('webEnginesCount')(n))
     if (w.proxy) parts.push(t('webProxyPart')(w.proxy.replace(/^(https?|socks5):\/\//, '')))
-    webCardSub.textContent = parts.length > 0 ? parts.join(' · ') : t('webCardEmpty')
+    return parts.length > 0 ? parts.join(' · ') : t('webCardEmpty')
   }
+  const webSub = createNode('div', {
+    className: 'text-[11px] text-t3 mt-px truncate',
+    attrs: { 'data-web-sub': '' },
+  })
+  const renderWebSummary = () => {
+    webSub.textContent = webSubOf()
+  }
+  const webWrap = createElement('div', 'border-b border-hairline last:border-b-0')
+  const webRow = createNode('div', {
+    className: 'flex items-center gap-2 py-2.5 cursor-pointer select-none',
+    attrs: { 'data-web-row': '' },
+  })
+  const webTitles = createElement('div', 'min-w-0 flex-1')
+  webTitles.append(createNode('div', { className: 'text-[13px] font-medium', text: 'Web' }), webSub)
+  webRow.append(
+    webTitles,
+    createNode('span', { className: 'text-t3 text-[13px] leading-none transition-transform', text: '›' }),
+  )
+  webRow.addEventListener('click', () => openWeb())
+  webWrap.append(webRow)
+  toolsPanel.append(webWrap)
 
   const webScreen = createElement('div', '')
   webScreen.setAttribute('data-screen', 'web')
@@ -2302,10 +2410,6 @@ export function createSettingsPage(
   const SVC_FALLBACK = { key: 'pluginSvcUnavailable' as StaticKey, glyph: '○', cls: 'text-t3' }
   const ITEM_NAME = 'font-mono text-[12px] font-semibold text-t1 opacity-80 break-all'
   const ITEM_DESC = 'text-t3 text-[11.5px] leading-[1.55]'
-  const pluginsLabel = sectionLabel('pluginsSection')
-  const pluginsCard = createElement('div', 'mx-3 bg-ink2 border border-hairline rounded-xl overflow-hidden')
-  pluginsCard.setAttribute('data-plugins-card', '')
-  let pluginsState: SettingsPlugin[] = []
   let pluginsSeq = 0
   const openPlugins = new Set<string>()
   const openSections = new Set<string>()
@@ -2328,11 +2432,11 @@ export function createSettingsPage(
       return itemEl(s.id, createNode('span', {}, state, tail))
     })
   }
+  // Rows land directly in the 插件 panel (no nested card chrome), hairlined
+  // by their wraps like every other panel's items; an empty list leaves the
+  // panel empty.
   const renderPlugins = () => {
-    pluginsCard.replaceChildren()
-    const empty = pluginsState.length === 0
-    pluginsLabel.classList.toggle('hidden', empty)
-    pluginsCard.classList.toggle('hidden', empty)
+    pluginsPanel.replaceChildren()
     for (const p of pluginsState) {
       const prow = createElement('div', 'border-b border-hairline last:border-b-0')
       prow.setAttribute('data-plugin', p.name)
@@ -2349,10 +2453,10 @@ export function createSettingsPage(
       titles.append(nameLine, desc)
       const sw = createNode('button', { className: 'plugin-switch' + (p.enabled ? ' on' : ''), attrs: { type: 'button', role: 'switch', 'aria-checked': String(p.enabled), 'aria-label': p.displayName, 'data-plugin-switch': '' } }) as HTMLButtonElement
       const chev = createNode('span', { className: 'text-t3 text-[15px] leading-none transition-transform', text: '›' })
-      const row = createElement('div', 'grid grid-cols-[1fr_auto_auto] items-center gap-3 px-3.5 py-[11px] cursor-pointer select-none')
+      const row = createElement('div', 'grid grid-cols-[1fr_auto_auto] items-center gap-3 py-[11px] cursor-pointer select-none')
       row.setAttribute('data-plugin-row', '')
       row.append(titles, sw, chev)
-      const panel = createElement('div', 'hidden px-3.5 pb-2.5')
+      const panel = createElement('div', 'hidden pb-2.5')
       panel.setAttribute('data-plugin-panel', '')
       for (const sec of PLUGIN_SEC) {
         if (sectionCount(p, sec.id) === 0) continue
@@ -2421,13 +2525,10 @@ export function createSettingsPage(
           .finally(() => { sw.disabled = false })
       })
       prow.append(row, panel)
-      pluginsCard.append(prow)
+      pluginsPanel.append(prow)
     }
+    renderMenuValues()
   }
-  // Hide both nodes before the first fetch resolves: they are appended to the
-  // home screen below with no children, and an empty card would flash until
-  // loadPlugins() answers. renderPlugins() owns the hidden toggle from here on.
-  renderPlugins()
   const loadPlugins = () => {
     const seq = ++pluginsSeq
     return fetchPlugins()
@@ -2440,9 +2541,6 @@ export function createSettingsPage(
       })
   }
 
-  homeScreen.append(sectionLabel('toolsSection'), webCard)
-  homeScreen.append(pluginsLabel, pluginsCard)
-  homeScreen.append(sectionLabel('generalSection'), generalCard)
   addProviderBtn.addEventListener('click', () => loadForm(null, true, payload.providers.length))
 
   // ------------------------------------------------------------------ edit
@@ -2580,18 +2678,21 @@ export function createSettingsPage(
     btnRow(cancelBtn, saveBtn),
   )
 
-  frame.append(hdr, homeScreen, editScreen, webScreen, webAddScreen)
+  frame.append(hdr, homeScreen, providersScreen, webScreen, webAddScreen, editScreen)
   root.append(frame, toastEl)
 
   // --------------------------------------------------------------- screens
   const screenEls: Record<ScreenId, HTMLElement> = {
     home: homeScreen,
-    edit: editScreen,
+    providers: providersScreen,
     web: webScreen,
     webAdd: webAddScreen,
+    edit: editScreen,
   }
   let curScreen: ScreenId = 'home'
   const showScreen = (which: ScreenId) => {
+    // Home resumes where it was left; every pushed screen opens at its top.
+    if (curScreen === 'home' && which !== 'home') homeScroll = root.scrollTop
     curScreen = which
     for (const id of Object.keys(screenEls) as ScreenId[]) {
       screenEls[id].classList.toggle('hidden', id !== which)
@@ -2607,13 +2708,13 @@ export function createSettingsPage(
       titleEl.textContent = 'Web'
       titleEl.removeAttribute('data-i18n')
     } else {
-      const k: StaticKey = which === 'webAdd' ? 'webAddEngine' : 'settingsTitle'
+      const k = SCREEN_TITLE_KEY[which]
       titleEl.textContent = t(k)
       titleEl.setAttribute('data-i18n', k)
     }
-    // scrollTop (not scrollTo): jsdom lacks the scrolling API, and the
-    // property write is a no-op there while still scrolling in the browser.
-    root.scrollTop = 0
+    // scrollTop (not scrollTo): jsdom does not implement scrollTo, while the
+    // property scrolls in the browser and round-trips in the jsdom tests.
+    root.scrollTop = which === 'home' ? homeScroll : 0
   }
 
   const renderHome = () => {
@@ -2621,23 +2722,24 @@ export function createSettingsPage(
     for (const p of payload.providers) {
       provList.appendChild(createProviderCard(p))
     }
-    llmDefaultCard.title.textContent = `${payload.default.provider} / ${payload.default.model}`
+    llmDefaultRow.valueEl.textContent = `${payload.default.provider} / ${payload.default.model}`
     renderWebSummary()
-    // Unconfigured STT/TTS greys the card instead of showing an empty picker.
+    // Unconfigured STT/TTS greys the row instead of showing an empty picker.
     if (payload.stt) {
-      sttDefaultCard.title.textContent = `${payload.stt.provider} / ${payload.stt.model}`
-      sttDefaultCard.card.classList.remove('opacity-55')
+      sttDefaultRow.valueEl.textContent = `${payload.stt.provider} / ${payload.stt.model}`
+      sttDefaultRow.unit.classList.remove('opacity-55')
     } else {
-      sttDefaultCard.title.textContent = t('sttNotConfigured')
-      sttDefaultCard.card.classList.add('opacity-55')
+      sttDefaultRow.valueEl.textContent = t('sttNotConfigured')
+      sttDefaultRow.unit.classList.add('opacity-55')
     }
     if (payload.tts) {
-      ttsDefaultCard.title.textContent = `${payload.tts.provider} / ${payload.tts.model}`
-      ttsDefaultCard.card.classList.remove('opacity-55')
+      ttsDefaultRow.valueEl.textContent = `${payload.tts.provider} / ${payload.tts.model}`
+      ttsDefaultRow.unit.classList.remove('opacity-55')
     } else {
-      ttsDefaultCard.title.textContent = t('ttsNotConfigured')
-      ttsDefaultCard.card.classList.add('opacity-55')
+      ttsDefaultRow.valueEl.textContent = t('ttsNotConfigured')
+      ttsDefaultRow.unit.classList.add('opacity-55')
     }
+    renderMenuValues()
   }
 
   const createProviderCard = (p: SettingsProvider): HTMLElement => {
@@ -3166,7 +3268,7 @@ export function createSettingsPage(
       audioTasks.clear()
       audioTaskFetches.clear()
       renderHome()
-      showScreen('home')
+      showScreen('providers')
       toast(successMsg)
     } catch (e) {
       // Stay on the edit screen — the user's form state is untouched.
@@ -3208,13 +3310,12 @@ export function createSettingsPage(
     void persist(next, t('deletedRestorable'))
   }
 
-  cancelBtn.addEventListener('click', () => showScreen('home'))
+  cancelBtn.addEventListener('click', () => showScreen('providers'))
   backBtn.addEventListener('click', () => {
-    // Drill-down: each sub-screen returns to its parent (webAdd → web,
-    // web/edit → home); home leaves Settings entirely, back to the chat.
-    if (curScreen === 'home') close()
-    else if (curScreen === 'webAdd') showScreen('web')
-    else showScreen('home')
+    // One level per tap; only home has no parent and leaves Settings entirely.
+    const parent = SCREEN_PARENT[curScreen]
+    if (parent === null) close()
+    else showScreen(parent)
   })
 
   // ------------------------------------------------------------------ open
@@ -3222,6 +3323,7 @@ export function createSettingsPage(
   const open = () => {
     opened = true
     root.style.display = ''
+    homeScroll = 0
     if (systemPollTimer) clearInterval(systemPollTimer)
     void refreshSystem()
     systemPollTimer = setInterval(() => { void refreshSystem() }, 5000)

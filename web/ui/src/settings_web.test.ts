@@ -104,9 +104,9 @@ const screenOf = (page: { root: HTMLElement }, id: string) =>
   page.root.querySelector(`[data-screen="${id}"]`) as HTMLElement
 const isHidden = (el: HTMLElement) => el.classList.contains('hidden')
 const webSubOf = (page: { root: HTMLElement }) =>
-  (page.root.querySelector('[data-web-card-sub]') as HTMLElement).textContent ?? ''
+  (page.root.querySelector('[data-web-sub]') as HTMLElement).textContent ?? ''
 const openWebScreen = (page: { root: HTMLElement }) => {
-  ;(page.root.querySelector('[data-web-card]') as HTMLElement).click()
+  ;(page.root.querySelector('[data-web-row]') as HTMLElement).click()
   return screenOf(page, 'web')
 }
 const engineRow = (page: { root: HTMLElement }, id: string) =>
@@ -134,12 +134,15 @@ afterEach(() => {
   document.body.innerHTML = ''
 })
 
-describe('web card', () => {
-  it('shows one Web card summarizing engines and proxy', async () => {
+describe('web entry', () => {
+  it('the 工具 panel holds one Web entry summarizing engines and proxy', async () => {
     const page = await openPage(makeFetchHandler({}))
 
-    const cards = page.root.querySelectorAll('[data-web-card]')
-    expect(cards.length).toBe(1)
+    // The entry is a panel item inside the menu card's tools panel — no
+    // standalone card and no 工具 section label on home anymore.
+    const toolsPanel = page.root.querySelector('[data-menu-panel="tools"]') as HTMLElement
+    expect(toolsPanel.querySelectorAll('[data-web-row]').length).toBe(1)
+    expect(page.root.querySelector('[data-web-card]')).toBeNull()
     expect(webSubOf(page)).toBe('3 engines · proxy localhost:10809')
   })
 
@@ -164,10 +167,17 @@ describe('web card', () => {
     const page4 = await openPage(makeFetchHandler({ payload: absentWeb }), absentWeb)
     expect(webSubOf(page4)).toBe('Not configured')
   })
+
+  it('only a LEADING scheme is stripped from the proxy host', async () => {
+    const midScheme = structuredClone(WEB_PAYLOAD)
+    midScheme.web = { proxy: 'via socks5://h:1', engines: {} }
+    const page = await openPage(makeFetchHandler({ payload: midScheme }), midScheme)
+    expect(webSubOf(page)).toBe('proxy via socks5://h:1')
+  })
 })
 
 describe('web screen', () => {
-  it('card click opens the web screen with proxy and sorted engine rows', async () => {
+  it('Web row click opens the web screen with proxy and sorted engine rows', async () => {
     const page = await openPage(makeFetchHandler({}))
 
     openWebScreen(page)

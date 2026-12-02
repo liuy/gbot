@@ -152,8 +152,7 @@ const sectionNames = (page: Page, name: string) =>
 const headCount = (page: Page, key: string) => headOf(page, key).children[1].textContent
 const expand = (page: Page, name: string) => q(prow(page, name), '[data-plugin-row]').click()
 const openSection = (page: Page, key: string) => headOf(page, key).click()
-const pluginsCard = (page: Page) => q(page.root, '[data-plugins-card]')
-const pluginsLabel = (page: Page) => q(page.root, '[data-i18n="pluginsSection"]').parentElement as HTMLElement
+const pluginsPanel = (page: Page) => q(page.root, '[data-menu-panel="plugins"]')
 
 // Drains the fetch → json → render promise chain (chat.test.ts's idiom) so
 // the post-fetch DOM is what gets asserted, even when it is visually identical
@@ -197,7 +196,7 @@ describe('plugins section', () => {
     const apps = prow(page, 'apps')
     expect(apps.className).toBe('border-b border-hairline last:border-b-0')
     const row = q(apps, '[data-plugin-row]')
-    expect(row.className).toBe('grid grid-cols-[1fr_auto_auto] items-center gap-3 px-3.5 py-[11px] cursor-pointer select-none')
+    expect(row.className).toBe('grid grid-cols-[1fr_auto_auto] items-center gap-3 py-[11px] cursor-pointer select-none')
     const nameLine = q(q(apps, '.min-w-0'), 'div')
     expect(nameLine.textContent).toBe('Appsv0.2.0')
     const ver = q(nameLine, '[data-plugin-version]')
@@ -206,19 +205,23 @@ describe('plugins section', () => {
     const desc = q(apps, '[data-plugin-desc]')
     expect(desc.textContent).toBe(APPS_DESC)
     expect(desc.className).toBe('text-t3 text-[11.5px] leading-[1.5] mt-0.5 truncate')
-    const label = q(page.root, '[data-i18n="pluginsSection"]')
+    // Scoped to the menu row: it is the only node carrying the anchor now
+    // that the section label is gone.
+    const label = q(q(page.root, '[data-menu-row="plugins"]'), '[data-i18n="pluginsSection"]')
     expect(label.textContent).toBe('PLUGINS')
-    expect(pluginsCard(page).className).toBe('mx-3 bg-ink2 border border-hairline rounded-xl overflow-hidden')
-    // Home order: … 桌面 → 工具 (label + card) → 插件 (label + card) → 通用
-    // (label + card), so GENERAL stays the last home child.
+    // Home order: one menu card — the tools panel's Web entry replaces the old
+    // 工具 label + card, and the GENERAL rows close the same card with no
+    // section label of their own; the plugin rows sit directly in the plugins
+    // panel, which lives inside the menu card under its row.
     const home = q(page.root, '[data-screen="home"]')
-    const tail = [...home.children].slice(-6)
-    expect(tail[0].textContent).toBe('TOOLS')
-    expect(tail[2]).toBe(pluginsLabel(page))
-    expect(tail[3]).toBe(pluginsCard(page))
-    expect(tail[4].textContent).toBe('GENERAL')
-    expect(home.lastElementChild).toBe(tail[5])
-    expect(tail[5].querySelector('[data-general-row]')).not.toBeNull()
+    expect(home.children.length).toBe(1)
+    const menuCard = q(page.root, '[data-menu-card]')
+    expect(q(page.root, '[data-general-row]').closest('.mx-3')).toBe(menuCard)
+    expect(home.lastElementChild).toBe(menuCard)
+    expect(page.root.querySelector('[data-web-card]')).toBeNull()
+    expect([...pluginsPanel(page).children]).toEqual([...page.root.querySelectorAll('[data-plugin]')])
+    expect(pluginsPanel(page).parentElement).toBe(menuCard)
+    expect(q(page.root, '[data-menu-value="plugins"]').textContent).toBe('3')
   })
 
   it('the switch mirrors enabled: .on + aria-checked, and the prow carries data-plugin-enabled only when enabled', async () => {
@@ -362,13 +365,18 @@ describe('plugins section', () => {
   it('row click expands: panel shown, chev rotated, description un-truncated; click again collapses', async () => {
     const page = await openPage(makeFetchHandler())
 
+    // The detail panel rides the row wrap: hidden + its own bottom pad (the
+    // wrap's hairline is the separator; no top border of its own).
+    expect(panelOf(page, 'apps').className).toBe('hidden pb-2.5')
     expand(page, 'apps')
-    expect(panelOf(page, 'apps').classList.contains('hidden')).toBe(false)
+    expect(panelOf(page, 'apps').className).toBe('pb-2.5')
     expect(rowChev(page, 'apps').classList.contains('rotate-90')).toBe(true)
     expect(q(prow(page, 'apps'), '[data-plugin-desc]').classList.contains('truncate')).toBe(false)
 
     expand(page, 'apps')
-    expect(panelOf(page, 'apps').classList.contains('hidden')).toBe(true)
+    // classList.toggle re-appends the token, so the order differs from the
+    // initial string; the state is what matters.
+    expect(panelOf(page, 'apps').className).toBe('pb-2.5 hidden')
     expect(rowChev(page, 'apps').classList.contains('rotate-90')).toBe(false)
     expect(q(prow(page, 'apps'), '[data-plugin-desc]').classList.contains('truncate')).toBe(true)
   })
@@ -513,35 +521,36 @@ describe('plugins section', () => {
     expect(q(prow(page, 'apps'), '[data-plugin-desc]').classList.contains('truncate')).toBe(false)
   })
 
-  it('empty list hides the section label and the card', async () => {
-    // Pre-fetch: the initial renderPlugins() runs synchronously inside
-    // createSettingsPage(), so the card never flashes before the GET answers.
+  it('an empty list leaves the panel empty; the menu row counts 0', async () => {
+    // Pre-fetch: the panel starts collapsed with no children, so nothing can
+    // flash before the GET answers.
     vi.stubGlobal('fetch', vi.fn(() => new Promise(() => { /* never resolves */ })))
     const prefetched = createSettingsPage()
     document.body.appendChild(prefetched.root)
-    expect(pluginsCard(prefetched).classList.contains('hidden')).toBe(true)
-    expect(pluginsLabel(prefetched).classList.contains('hidden')).toBe(true)
+    expect(pluginsPanel(prefetched).classList.contains('hidden')).toBe(true)
+    expect(pluginsPanel(prefetched).children.length).toBe(0)
     expect(prefetched.root.querySelectorAll('[data-plugin]').length).toBe(0)
+    expect(q(prefetched.root, '[data-menu-value="plugins"]').textContent).toBe('0')
     document.body.innerHTML = ''
 
     const page = await openPage(makeFetchHandler({ plugins: [] }), 0)
-    expect(pluginsCard(page).classList.contains('hidden')).toBe(true)
-    expect(pluginsLabel(page).classList.contains('hidden')).toBe(true)
+    expect(pluginsPanel(page).children.length).toBe(0)
     expect(page.root.querySelectorAll('[data-plugin]').length).toBe(0)
+    expect(q(page.root, '[data-menu-value="plugins"]').textContent).toBe('0')
   })
 
-  it('a malformed envelope (no plugins array) hides the section instead of crashing', async () => {
+  it('a malformed envelope (no plugins array) leaves the panel empty instead of crashing', async () => {
     const page = await openPage(makeFetchHandler({ pluginsMalformed: true }), 0)
-    expect(pluginsCard(page).classList.contains('hidden')).toBe(true)
-    expect(pluginsLabel(page).classList.contains('hidden')).toBe(true)
+    expect(pluginsPanel(page).children.length).toBe(0)
+    expect(q(page.root, '[data-menu-value="plugins"]').textContent).toBe('0')
     expect(logMock.buffer.length).toBe(1)
     expect(logMock.buffer[0]).toBe('settings: plugin list failed malformed plugin list')
   })
 
-  it('a failed GET hides the section and logs to the debug buffer', async () => {
+  it('a failed GET leaves the panel empty and logs to the debug buffer', async () => {
     const page = await openPage(makeFetchHandler({ pluginsGetError: true }), 0)
-    expect(pluginsCard(page).classList.contains('hidden')).toBe(true)
-    expect(pluginsLabel(page).classList.contains('hidden')).toBe(true)
+    expect(pluginsPanel(page).children.length).toBe(0)
+    expect(q(page.root, '[data-menu-value="plugins"]').textContent).toBe('0')
     expect(logMock.buffer.length).toBe(1)
     expect(logMock.buffer[0]).toBe('settings: plugin list failed plugin list failed: 500')
   })
@@ -589,7 +598,7 @@ describe('plugins section', () => {
     expand(page, 'browser')
     openSection(page, 'apps:services')
 
-    expect(q(page.root, '[data-i18n="pluginsSection"]').textContent).toBe('插件')
+    expect(q(q(page.root, '[data-menu-row="plugins"]'), '[data-i18n="pluginsSection"]').textContent).toBe('插件')
     expect(['browser:skills', 'browser:agents', 'browser:hooks', 'browser:repl'].map((k) => q(headOf(page, k), 'span').textContent)).toEqual(['技能', '代理', '钩子', 'REPL'])
     const skillsLabel = q(headOf(page, 'apps:skills'), 'span')
     const svcLabel = q(page.root, '[data-i18n="pluginSvcRunning"]')
@@ -599,7 +608,7 @@ describe('plugins section', () => {
 
     q(page.root, '[data-lang-opt="en"]').click()
     expect(skillsLabel.textContent).toBe('Skills')
-    expect(q(page.root, '[data-i18n="pluginsSection"]').textContent).toBe('PLUGINS')
+    expect(q(q(page.root, '[data-menu-row="plugins"]'), '[data-i18n="pluginsSection"]').textContent).toBe('PLUGINS')
     expect(q(itemsOf(page, 'apps:services').children[0] as HTMLElement, '.inline').textContent).toBe('● Running')
     expect(svcLabel.textContent).toBe('Running')
   })
