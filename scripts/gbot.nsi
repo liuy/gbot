@@ -17,21 +17,21 @@ RequestExecutionLevel admin
 Section "Install"
     ; Main binary -> $INSTDIR\gbot.exe
     SetOutPath "$INSTDIR"
-    File "staging\gbot.exe"
+    File "..\build\staging\gbot.exe"
 
     ; PortableGit tree: each subdirectory must get its own SetOutPath
     ; so File /r copies contents into the right install subdirectory.
     SetOutPath "$INSTDIR\bin"
-    File /r "staging\bin\*.*"
+    File /r "..\build\staging\bin\*.*"
 
     SetOutPath "$INSTDIR\usr"
-    File /r "staging\usr\*.*"
+    File /r "..\build\staging\usr\*.*"
 
     SetOutPath "$INSTDIR\mingw64"
-    File /r "staging\mingw64\*.*"
+    File /r "..\build\staging\mingw64\*.*"
 
     SetOutPath "$INSTDIR\etc"
-    File /r "staging\etc\*.*"
+    File /r "..\build\staging\etc\*.*"
 
     ; PortableGit's cmd/ directory (git.cmd, etc.) contains Windows CMD
     ; wrappers; gbot invokes bash.exe directly via bin/, so cmd/ is omitted.
@@ -45,13 +45,13 @@ Section "Install"
     CreateDirectory "$PROFILE\.gbot\plugins"
     RMDir /r "$PROFILE\.gbot\plugins\apps"
     SetOutPath "$PROFILE\.gbot\plugins\apps"
-    File /r "staging\plugins\apps\*.*"
+    File /r "..\build\staging\plugins\apps\*.*"
     RMDir /r "$PROFILE\.gbot\plugins\terminal"
     SetOutPath "$PROFILE\.gbot\plugins\terminal"
-    File /r "staging\plugins\terminal\*.*"
+    File /r "..\build\staging\plugins\terminal\*.*"
     RMDir /r "$PROFILE\.gbot\plugins\browser"
     SetOutPath "$PROFILE\.gbot\plugins\browser"
-    File /r "staging\plugins\browser\*.*"
+    File /r "..\build\staging\plugins\browser\*.*"
 
     ; Start Menu shortcut — runs gbot.exe -d (Wails GUI mode)
     CreateDirectory "$SMPROGRAMS\GBot"

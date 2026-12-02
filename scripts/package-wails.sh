@@ -3,7 +3,7 @@
 #   dist/gbot.exe  (NSIS installer, not the raw binary)
 # Bundle layout: gbot.exe (Wails binary) at root, PortableGit unpacked
 # as-is, rg.exe in bin/. NSIS handles install/uninstall/registry natively.
-# NSIS compiles the installer from build/gbot.nsi.
+# NSIS compiles the installer from scripts/gbot.nsi.
 # Cache: ~/.gbot/cache/package/ (versioned filenames, never auto-cleaned).
 set -euo pipefail
 
@@ -102,7 +102,7 @@ done
 
 # 7. Build NSIS installer
 echo "Building NSIS installer..."
-makensis -V2 "${ROOT}/build/gbot.nsi"
+makensis -V2 "${ROOT}/scripts/gbot.nsi"
 
 echo ""
 echo "Built: ${DIST}/gbot.exe"
