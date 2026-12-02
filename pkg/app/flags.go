@@ -4,14 +4,23 @@ import (
 	"os"
 	"runtime"
 	"strings"
+
+	"golang.org/x/term"
 )
 
 func ParseFlags(args []string) Options {
+	return parseFlags(runtime.GOOS, os.Stdin, args)
+}
+
+// parseFlags takes the platform and stdin so the no-console default is
+// testable off-Windows.
+func parseFlags(goos string, stdin *os.File, args []string) Options {
 	var opts Options
 	opts.WSPort = "8765"
 	// Android has no terminal; force the headless path so the WUI HTTP+WS server
-	// mounts and the Java WebView has something to load.
-	if runtime.GOOS == "android" {
+	// mounts and the Java WebView has something to load. A Windows build
+	// launched from Explorer has none either (see noConsoleDaemon).
+	if goos == "android" || noConsoleDaemon(goos, stdin) {
 		opts.DaemonMode = true
 		opts.NoTUI = true
 	}
@@ -42,6 +51,14 @@ func ParseFlags(args []string) Options {
 		opts.Verbose = true
 	}
 	return opts
+}
+
+// noConsoleDaemon reports whether a TUI has no console to run in: a
+// windowsgui build launched from Explorer. The TUI would die opening CONIN$
+// with no window and no message, so this is the -d path instead. cmd and
+// wt.exe provide a console and keep the TUI default.
+func noConsoleDaemon(goos string, stdin *os.File) bool {
+	return goos == "windows" && !term.IsTerminal(int(stdin.Fd()))
 }
 
 // isPortNumber guards the -p consumer: only digits are a port, so a flag

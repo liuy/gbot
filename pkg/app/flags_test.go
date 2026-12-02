@@ -1,6 +1,7 @@
 package app
 
 import (
+	"os"
 	"runtime"
 	"testing"
 )
@@ -157,5 +158,77 @@ func TestParseFlags_PortAndVerbose(t *testing.T) {
 	}
 	if got.WSPort != "8765" {
 		t.Errorf("default WSPort = %q, want 8765", got.WSPort)
+	}
+}
+
+// A windowsgui build launched from Explorer has no console: the TUI would
+// die on CONIN$ with no window and no message, so no console means the -d
+// path (headless daemon rooted at ~/.gbot/daemon). A console (cmd, wt.exe)
+// keeps the TUI default, and other platforms are untouched.
+func TestNoConsoleWindows(t *testing.T) {
+	pipeR, pipeW, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = pipeR.Close(); _ = pipeW.Close() })
+	tests := []struct {
+		name  string
+		goos  string
+		stdin *os.File
+		want  bool
+	}{
+		{name: "windows without console", goos: "windows", stdin: pipeR, want: true},
+		{name: "linux without console", goos: "linux", stdin: pipeR, want: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := noConsoleDaemon(tt.goos, tt.stdin); got != tt.want {
+				t.Errorf("noConsoleDaemon(%q) = %v, want %v", tt.goos, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestParseFlags_NoConsoleWindowsBehavesLikeDashD(t *testing.T) {
+	pipeR, pipeW, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = pipeR.Close(); _ = pipeW.Close() })
+	got := parseFlags("windows", pipeR, nil)
+	if !got.NoTUI || !got.DaemonMode {
+		t.Errorf("NoTUI=%v DaemonMode=%v, want both true", got.NoTUI, got.DaemonMode)
+	}
+	if got.WSPort != "8765" {
+		t.Errorf("WSPort = %q, want default 8765", got.WSPort)
+	}
+}
+
+// -p on a console-less Windows launch keeps the explicit port and, like the
+// Android precedent, still lands in the isolated daemon home — so it shares
+// that home's PID lock with a running -d instead of silently running twice.
+func TestParseFlags_NoConsoleWindowsWithPortKeepsPort(t *testing.T) {
+	pipeR, pipeW, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = pipeR.Close(); _ = pipeW.Close() })
+	got := parseFlags("windows", pipeR, []string{"-p", "9999"})
+	if !got.NoTUI || !got.DaemonMode || got.WSPort != "9999" {
+		t.Errorf("NoTUI=%v DaemonMode=%v WSPort=%q, want true true 9999", got.NoTUI, got.DaemonMode, got.WSPort)
+	}
+}
+
+// Android has no terminal at all: headless regardless of what stdin looks
+// like, so the Java WebView has a WUI to load.
+func TestParseFlags_AndroidForcesHeadless(t *testing.T) {
+	pipeR, pipeW, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = pipeR.Close(); _ = pipeW.Close() })
+	got := parseFlags("android", pipeR, nil)
+	if !got.NoTUI || !got.DaemonMode {
+		t.Errorf("NoTUI=%v DaemonMode=%v, want both true", got.NoTUI, got.DaemonMode)
 	}
 }
