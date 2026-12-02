@@ -161,10 +161,10 @@ func TestParseFlags_PortAndVerbose(t *testing.T) {
 	}
 }
 
-// A windowsgui build launched from Explorer has no console: the TUI would
-// die on CONIN$ with no window and no message, so no console means the -d
-// path (headless daemon rooted at ~/.gbot/daemon). A console (cmd, wt.exe)
-// keeps the TUI default, and other platforms are untouched.
+// A windowsgui build never gets a console, even from cmd or wt.exe: the TUI
+// would die on CONIN$ with no window and no message, so no console means
+// the -d path (headless daemon rooted at ~/.gbot/daemon). Other platforms
+// are untouched.
 func TestNoConsoleWindows(t *testing.T) {
 	pipeR, pipeW, err := os.Pipe()
 	if err != nil {

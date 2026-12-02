@@ -10,7 +10,6 @@ RequestExecutionLevel admin
 !define MUI_ICON "..\cmd\gbot\icon.ico"
 !define MUI_UNICON "..\cmd\gbot\icon.ico"
 !include "MUI2.nsh"
-!include "LogicLib.nsh"
 !insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "English"
@@ -58,29 +57,11 @@ Section "Install"
     CreateDirectory "$SMPROGRAMS\GBot"
     CreateShortCut "$SMPROGRAMS\GBot\GBot.lnk" "$INSTDIR\gbot.exe" "-d" "$INSTDIR\gbot.exe" 0
 
-    ; Right-click context menu — detect wt.exe (Win10 2004+ / Win11)
-    ; Fallback to direct launch if Windows Terminal absent.
-    nsExec::ExecToStack "where wt.exe"
-    Pop $0  ; exit code
-    Pop $1  ; output (discard)
-
-    ${If} $0 == 0
-        StrCpy $0 'wt.exe -d "%V" "$INSTDIR\gbot.exe"'
-        StrCpy $1 'wt.exe -d "%1" "$INSTDIR\gbot.exe"'
-    ${Else}
-        StrCpy $0 '"$INSTDIR\gbot.exe"'
-        StrCpy $1 '"$INSTDIR\gbot.exe"'
-    ${EndIf}
-
-    ; Folder background right-click (empty space in explorer)
-    WriteRegStr HKCU "Software\Classes\Directory\Background\shell\GBot" "" "Open GBot Here"
-    WriteRegStr HKCU "Software\Classes\Directory\Background\shell\GBot" "Icon" "$INSTDIR\gbot.exe,0"
-    WriteRegStr HKCU "Software\Classes\Directory\Background\shell\GBot\command" "" '$0'
-
-    ; Folder right-click (clicking on a folder icon)
-    WriteRegStr HKCU "Software\Classes\Directory\shell\GBot" "" "Open GBot Here"
-    WriteRegStr HKCU "Software\Classes\Directory\shell\GBot" "Icon" "$INSTDIR\gbot.exe,0"
-    WriteRegStr HKCU "Software\Classes\Directory\shell\GBot\command" "" '$1'
+    ; "Open GBot Here" context-menu entries from earlier installers: the
+    ; windowsgui build never gets a console, so the TUI they meant to open
+    ; cannot run. Nothing writes them anymore; clean up what remains.
+    DeleteRegKey HKCU "Software\Classes\Directory\Background\shell\GBot"
+    DeleteRegKey HKCU "Software\Classes\Directory\shell\GBot"
 
     ; Write PATH and GBOT_BASH_PATH to user environment (HKCU\Environment)
     EnVar::SetHKCU
@@ -96,10 +77,6 @@ Section "Install"
 SectionEnd
 
 Section "Uninstall"
-    ; Remove context menu entries
-    DeleteRegKey HKCU "Software\Classes\Directory\Background\shell\GBot"
-    DeleteRegKey HKCU "Software\Classes\Directory\shell\GBot"
-
     ; Remove PATH entries
     EnVar::SetHKCU
     EnVar::DeleteValue "PATH" "$INSTDIR\bin"

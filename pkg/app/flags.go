@@ -18,8 +18,8 @@ func parseFlags(goos string, stdin *os.File, args []string) Options {
 	var opts Options
 	opts.WSPort = "8765"
 	// Android has no terminal; force the headless path so the WUI HTTP+WS server
-	// mounts and the Java WebView has something to load. A Windows build
-	// launched from Explorer has none either (see noConsoleDaemon).
+	// mounts and the Java WebView has something to load. A windowsgui Windows
+	// build has none either, however it is launched (see noConsoleDaemon).
 	if goos == "android" || noConsoleDaemon(goos, stdin) {
 		opts.DaemonMode = true
 		opts.NoTUI = true
@@ -53,10 +53,11 @@ func parseFlags(goos string, stdin *os.File, args []string) Options {
 	return opts
 }
 
-// noConsoleDaemon reports whether a TUI has no console to run in: a
-// windowsgui build launched from Explorer. The TUI would die opening CONIN$
-// with no window and no message, so this is the -d path instead. cmd and
-// wt.exe provide a console and keep the TUI default.
+// noConsoleDaemon reports whether a TUI has no console to run in: the
+// windowsgui installer build never gets one, even from cmd or wt.exe (a GUI
+// process does not attach to its parent's console), and the TUI would die
+// opening CONIN$ with no window and no message — so this is the -d path
+// instead. A console-subsystem build run from cmd keeps the TUI default.
 func noConsoleDaemon(goos string, stdin *os.File) bool {
 	return goos == "windows" && !term.IsTerminal(int(stdin.Fd()))
 }
