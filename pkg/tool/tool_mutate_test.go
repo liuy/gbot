@@ -2,25 +2,6 @@ package tool
 
 import "testing"
 
-// Any of the four search/read flags makes a call collapsible.
-func TestSearchReadKind_IsCollapsible(t *testing.T) {
-	t.Parallel()
-	flags := []bool{true, false}
-	for _, s := range flags {
-		for _, r := range flags {
-			for _, l := range flags {
-				for _, p := range flags {
-					k := SearchReadKind{IsSearch: s, IsRead: r, IsList: l, IsLsp: p}
-					want := s || r || l || p
-					if got := k.IsCollapsible(); got != want {
-						t.Errorf("IsCollapsible(%v,%v,%v,%v) = %v, want %v", s, r, l, p, got, want)
-					}
-				}
-			}
-		}
-	}
-}
-
 func TestMaxUncappedOutput(t *testing.T) {
 	t.Parallel()
 	if MaxUncappedOutput != 64*1024*1024 {

@@ -227,6 +227,36 @@ func TestConvertEventToMsg_ToolUseStart_NilToolUse(t *testing.T) {
 		t.Errorf("expected nil for nil ToolUse in ToolUseStart, got %T", msg)
 	}
 }
+func TestConvertEventToMsg_ToolUseStart_CarriesIdentity(t *testing.T) {
+	h := NewTUIHandler()
+	agent := &types.AgentMeta{ParentToolUseID: "p1", AgentType: "Explore"}
+	msg := h.convertEventToMsg(types.QueryEvent{
+		Type: types.EventToolStart,
+		ToolUse: &types.ToolUseEvent{
+			ID:      "tu_1",
+			Name:    "Grep",
+			Summary: "pattern",
+			Input:   json.RawMessage(`{"pattern":"x"}`),
+		},
+		Agent: agent,
+	})
+	tsm, ok := msg.(toolStartMsg)
+	if !ok {
+		t.Fatalf("expected toolStartMsg, got %T", msg)
+	}
+	if tsm.ID != "tu_1" || tsm.Name != "Grep" {
+		t.Errorf("identity = %q/%q, want tu_1/Grep", tsm.ID, tsm.Name)
+	}
+	if tsm.Summary != "pattern" {
+		t.Errorf("Summary = %q, want %q", tsm.Summary, "pattern")
+	}
+	if tsm.Input == "" {
+		t.Error("Input = empty, want the pretty-printed JSON")
+	}
+	if tsm.Agent == nil || tsm.Agent.ParentToolUseID != "p1" {
+		t.Errorf("Agent = %+v, want the event's AgentMeta", tsm.Agent)
+	}
+}
 
 // ---------------------------------------------------------------------------
 // convertEventToMsg — EventToolParamDelta with PartialInput
@@ -242,6 +272,7 @@ func TestConvertEventToMsg_ToolUseDelta_WithPartialInput(t *testing.T) {
 			Summary: "a.go",
 		},
 		Tokens: 7,
+		Agent:  &types.AgentMeta{ParentToolUseID: "p1"},
 	})
 	tdm, ok := msg.(toolParamDeltaMsg)
 	if !ok {
@@ -255,6 +286,12 @@ func TestConvertEventToMsg_ToolUseDelta_WithPartialInput(t *testing.T) {
 	}
 	if tdm.Tokens != 7 {
 		t.Errorf("Tokens = %d, want 7 (engine estimate passes through)", tdm.Tokens)
+	}
+	if tdm.Delta != `{"file":"a.go"}` {
+		t.Errorf("Delta = %q, want the partial JSON", tdm.Delta)
+	}
+	if tdm.Agent == nil {
+		t.Error("Agent = nil, want the event's AgentMeta")
 	}
 }
 
@@ -1402,51 +1439,5 @@ func TestConvertEventToMsg_Attachment_MessageModeWithAgent(t *testing.T) {
 	}
 	if am.Agent == nil || am.Agent.ParentToolUseID != "call_agent_3" {
 		t.Errorf("Agent routing lost for sub-agent message delivery: %+v", am.Agent)
-	}
-}
-
-func TestConvertEventToMsg_CarriesIsTask(t *testing.T) {
-	h := NewTUIHandler()
-
-	msg := h.convertEventToMsg(types.QueryEvent{
-		Type: types.EventToolStart,
-		ToolUse: &types.ToolUseEvent{
-			ID: "tu_1", Name: "Task", IsTask: true,
-		},
-	})
-	ts, ok := msg.(toolStartMsg)
-	if !ok {
-		t.Fatalf("expected toolStartMsg, got %T", msg)
-	}
-	if !ts.IsTask {
-		t.Error("toolStartMsg should carry IsTask=true")
-	}
-
-	msg = h.convertEventToMsg(types.QueryEvent{
-		Type: types.EventToolParamDelta,
-		PartialInput: &types.PartialInputEvent{
-			ID: "tu_1", Name: "Task", Delta: `{"`, IsTask: true,
-		},
-	})
-	pd, ok := msg.(toolParamDeltaMsg)
-	if !ok {
-		t.Fatalf("expected toolParamDeltaMsg, got %T", msg)
-	}
-	if !pd.IsTask {
-		t.Error("toolParamDeltaMsg should carry IsTask=true")
-	}
-
-	msg = h.convertEventToMsg(types.QueryEvent{
-		Type: types.EventToolEnd,
-		ToolResult: &types.ToolResultEvent{
-			ToolUseID: "tu_1", IsTask: true,
-		},
-	})
-	te, ok := msg.(toolEndMsg)
-	if !ok {
-		t.Fatalf("expected toolEndMsg, got %T", msg)
-	}
-	if !te.IsTask {
-		t.Error("toolEndMsg should carry IsTask=true")
 	}
 }

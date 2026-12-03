@@ -820,52 +820,6 @@ func TestOnCommandsChanged_ReFetch(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// ClassifyMcpToolForCollapse
-// ---------------------------------------------------------------------------
-
-func TestClassifyMcpToolForCollapse(t *testing.T) {
-	tests := []struct {
-		serverName string
-		toolName   string
-		isSearch   bool
-		isRead     bool
-	}{
-		{"server", "search", true, false},
-		{"server", "Grep", true, false},
-		{"server", "search_files", true, false},
-		{"server", "grep", true, false},
-		{"server", "find", true, false},
-		{"server", "glob", true, false},
-		{"server", "web_search", true, false},
-		{"server", "read", false, true},
-		{"server", "read_file", false, true},
-		{"server", "ReadFile", false, true}, // camelCase → read_file
-		{"server", "get", false, true},
-		{"server", "fetch", false, true},
-		{"server", "view", false, true},
-		{"server", "cat", false, true},
-		{"server", "head", false, true},
-		{"server", "open", false, true},
-		{"server", "random_tool", false, false},
-		{"server", "execute", false, false},
-		{"server", "write", false, false},
-		{"server", "delete", false, false},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.toolName, func(t *testing.T) {
-			result := ClassifyMcpToolForCollapse(tt.serverName, tt.toolName)
-			if result.IsSearch != tt.isSearch {
-				t.Errorf("IsSearch = %v, want %v", result.IsSearch, tt.isSearch)
-			}
-			if result.IsRead != tt.isRead {
-				t.Errorf("IsRead = %v, want %v", result.IsRead, tt.isRead)
-			}
-		})
-	}
-}
-
-// ---------------------------------------------------------------------------
 // DiscoveredTool methods
 // ---------------------------------------------------------------------------
 
@@ -892,23 +846,6 @@ func TestDiscoveredTool_IsOpenWorld(t *testing.T) {
 	tool := &DiscoveredTool{Annotations: ToolAnnotations{OpenWorldHint: true}}
 	if !tool.IsOpenWorld() {
 		t.Error("expected IsOpenWorld = true")
-	}
-}
-
-func TestDiscoveredTool_IsSearchOrRead(t *testing.T) {
-	searchTool := &DiscoveredTool{ServerName: "server", OriginalName: "search"}
-	if !searchTool.IsSearchOrRead() {
-		t.Error("search tool should be classified as search-or-read")
-	}
-
-	readTool := &DiscoveredTool{ServerName: "server", OriginalName: "read_file"}
-	if !readTool.IsSearchOrRead() {
-		t.Error("read tool should be classified as search-or-read")
-	}
-
-	otherTool := &DiscoveredTool{ServerName: "server", OriginalName: "execute"}
-	if otherTool.IsSearchOrRead() {
-		t.Error("execute tool should not be classified as search-or-read")
 	}
 }
 
@@ -1013,36 +950,6 @@ func TestIsLocalServer(t *testing.T) {
 		if result != tt.local {
 			t.Errorf("IsLocalServer(%T) = %v, want %v", tt.config, result, tt.local)
 		}
-	}
-}
-
-// ---------------------------------------------------------------------------
-// toSnakeCase
-// ---------------------------------------------------------------------------
-
-func TestToSnakeCase(t *testing.T) {
-	tests := []struct {
-		input string
-		want  string
-	}{
-		{"camelCase", "camel_case"},
-		{"PascalCase", "pascal_case"},
-		{"already_snake", "already_snake"},
-		{"kebab-case", "kebab_case"},
-		{"ABC", "a_b_c"},
-		{"lower", "lower"},
-		{"", ""},
-		{"readFile", "read_file"},
-		{"SearchFiles", "search_files"},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.input, func(t *testing.T) {
-			got := toSnakeCase(tt.input)
-			if got != tt.want {
-				t.Errorf("toSnakeCase(%q) = %q, want %q", tt.input, got, tt.want)
-			}
-		})
 	}
 }
 

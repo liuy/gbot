@@ -20,11 +20,10 @@ describe('ToolGroup streaming rendering', () => {
 		const group = container.querySelector('[data-tool-group]') as HTMLElement
 		expect(group).toBeTruthy()
 
-		// Summary: "2 Searches" (matches ToolGroup.tsx nounFor() + plural)
+		// Summary: "1 Grep, 1 Glob" — counted by tool name, no noun mapping.
 		const summary = group.querySelector('[data-group-summary]')
 		expect(summary).toBeTruthy()
-		expect(summary!.textContent).toContain('2')
-		expect(summary!.textContent).toContain('Search')
+		expect(summary!.textContent).toBe('1 Grep, 1 Glob')
 	})
 
 	it('group summary updates when third tool added', () => {
@@ -34,10 +33,9 @@ describe('ToolGroup streaming rendering', () => {
 		appendToolBlock(container, 'Read', null, true)
 
 		const summary = container.querySelector('[data-group-summary]')
-		expect(summary!.textContent).toContain('2')
-		expect(summary!.textContent).toContain('Search')
-		expect(summary!.textContent).toContain('1')
-		expect(summary!.textContent).toContain('Read')
+		expect(summary!.textContent).toContain('1 Grep')
+		expect(summary!.textContent).toContain('1 Glob')
+		expect(summary!.textContent).toContain('1 Read')
 	})
 
 	it('thinking does NOT break a group of collapsible tools', () => {
@@ -55,10 +53,9 @@ describe('ToolGroup streaming rendering', () => {
 		const groups = container.querySelectorAll('[data-tool-group]')
 		expect(groups.length).toBe(1)
 		expect(groups[0].querySelectorAll('[data-tool-root]').length).toBe(3)
-		// Summary: "3 Webs"
+		// Summary: "3 Web" — counted by name, never pluralized.
 		const summary = groups[0].querySelector('[data-group-summary]')
-		expect(summary!.textContent).toContain('3')
-		expect(summary!.textContent).toContain('Web')
+		expect(summary!.textContent).toContain('3 Web')
 		expect(groups[0].querySelectorAll('[data-thinking]').length).toBe(1)
 		expect(container.querySelectorAll(':scope > [data-thinking]').length).toBe(0)
 	})
@@ -106,7 +103,6 @@ describe('ToolGroup streaming rendering (Task)', () => {
 		expect(groups[0].querySelectorAll('[data-tool-root]').length).toBe(3)
 		const summary = groups[0].querySelector('[data-group-summary]')
 		expect(summary).toBeTruthy()
-		expect(summary!.textContent).toContain('2 Tasks')
-		expect(summary!.textContent).toContain('1 Search')
+		expect(summary!.textContent).toBe('2 Task, 1 Grep')
 	})
 })

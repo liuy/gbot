@@ -338,12 +338,6 @@ type streamBlock struct {
 	Text          string        `json:"text,omitempty"`          // kind == "text" | "thinking"
 	Name          string        `json:"name,omitempty"`          // kind == "tool"
 	Summary       string        `json:"summary,omitempty"`       // kind == "tool"
-	IsSearch      bool          `json:"isSearch,omitempty"`      // kind == "tool"
-	IsRead        bool          `json:"isRead,omitempty"`        // kind == "tool"
-	IsList        bool          `json:"isList,omitempty"`        // kind == "tool"
-	IsLsp         bool          `json:"isLsp,omitempty"`         // kind == "tool"
-	IsTask        bool          `json:"isTask,omitempty"`        // kind == "tool"
-	IsWeb         bool          `json:"isWeb,omitempty"`         // kind == "tool"
 	Brief         string        `json:"brief,omitempty"`         // kind == "tool": Agent orchestrator prompt for the brief box
 	State         string        `json:"state,omitempty"`         // kind == "tool": "running" | "done" | "error"
 	DisplayOutput string        `json:"displayOutput,omitempty"` // kind == "tool"
@@ -1213,12 +1207,6 @@ func updateStreamState(ss *streamState, event hub.Event) {
 			// live names itself.
 			Name:      liveAgentToolName(event.ToolUse.Name, event.ToolUse.Input),
 			Summary:   event.ToolUse.Summary,
-			IsSearch:  event.ToolUse.IsSearch,
-			IsRead:    event.ToolUse.IsRead,
-			IsList:    event.ToolUse.IsList,
-			IsLsp:     event.ToolUse.IsLsp,
-			IsTask:    event.ToolUse.IsTask,
-			IsWeb:     event.ToolUse.Name == "Web",
 			State:     "running",
 			StartedAt: time.Now().UnixMilli(),
 			Children:  []streamBlock{},
@@ -1271,21 +1259,6 @@ func updateStreamState(ss *streamState, event hub.Event) {
 		}
 		if event.PartialInput.Summary != "" {
 			b.Summary = event.PartialInput.Summary
-		}
-		if event.PartialInput.IsSearch {
-			b.IsSearch = true
-		}
-		if event.PartialInput.IsRead {
-			b.IsRead = true
-		}
-		if event.PartialInput.IsList {
-			b.IsList = true
-		}
-		if event.PartialInput.IsLsp {
-			b.IsLsp = true
-		}
-		if event.PartialInput.IsTask {
-			b.IsTask = true
 		}
 
 	case types.EventAttachment:
@@ -1356,21 +1329,6 @@ func updateStreamState(ss *streamState, event hub.Event) {
 			b.State = "done"
 		}
 		b.DisplayOutput = event.ToolResult.DisplayOutput
-		if event.ToolResult.IsSearch {
-			b.IsSearch = true
-		}
-		if event.ToolResult.IsRead {
-			b.IsRead = true
-		}
-		if event.ToolResult.IsList {
-			b.IsList = true
-		}
-		if event.ToolResult.IsLsp {
-			b.IsLsp = true
-		}
-		if event.ToolResult.IsTask {
-			b.IsTask = true
-		}
 		b.TimingNs = int64(event.ToolResult.Duration)
 		// Agent tool: children were populated by sub-agent streaming events
 		// during execution. Clear them on completion so snapshot/takeover
@@ -1990,17 +1948,6 @@ func (c *WUIConnector) buildHistoryChatMsg(m types.Message, tools map[string]too
 				Name:    historyAgentToolName(cb.Name, cb.Input),
 				Summary: computeToolSummary(cb.Name, cb.Input, tools),
 				Brief:   agentBriefFromInput(cb.Name, cb.Input),
-			}
-			// Compute search/read/list classification from tool definition.
-			if t, ok := tools[cb.Name]; ok {
-				if ts, ok := t.(tool.ToolWithSearchOrRead); ok {
-					srk := ts.IsSearchOrRead(cb.Input)
-					entry.IsSearch = srk.IsSearch
-					entry.IsRead = srk.IsRead
-					entry.IsList = srk.IsList
-					entry.IsLsp = srk.IsLsp
-					entry.IsTask = srk.IsTask
-				}
 			}
 			if result, ok := toolResults[cb.ID]; ok {
 				entry.IsError = result.IsError
@@ -2857,11 +2804,6 @@ type historyToolEntry struct {
 	IsError    bool   `json:"isError,omitempty"`
 	IsRunning  bool   `json:"isRunning,omitempty"`
 	DurationNs int64  `json:"durationNs,omitempty"`
-	IsSearch   bool   `json:"is_search,omitempty"`
-	IsRead     bool   `json:"is_read,omitempty"`
-	IsList     bool   `json:"is_list,omitempty"`
-	IsLsp      bool   `json:"is_lsp,omitempty"`
-	IsTask     bool   `json:"is_task,omitempty"`
 }
 
 type historyUsage struct {

@@ -657,28 +657,18 @@ type RetryAttemptEvent struct {
 
 // PartialInputEvent carries incremental input for a pending tool call.
 type PartialInputEvent struct {
-	ID       string `json:"id"`                // tool use ID
-	Name     string `json:"name"`              // tool name (e.g. "Read", "Bash")
-	Delta    string `json:"delta"`             // partial JSON string
-	Summary  string `json:"summary,omitempty"` // pre-computed summary from engine
-	IsSearch bool   `json:"is_search,omitempty"`
-	IsRead   bool   `json:"is_read,omitempty"`
-	IsList   bool   `json:"is_list,omitempty"`
-	IsLsp    bool   `json:"is_lsp,omitempty"`
-	IsTask   bool   `json:"is_task,omitempty"`
+	ID      string `json:"id"`                // tool use ID
+	Name    string `json:"name"`              // tool name (e.g. "Read", "Bash")
+	Delta   string `json:"delta"`             // partial JSON string
+	Summary string `json:"summary,omitempty"` // pre-computed summary from engine
 }
 
 // ToolUseEvent represents a tool invocation event.
 type ToolUseEvent struct {
-	ID       string          `json:"id"`
-	Name     string          `json:"name"`
-	Input    json.RawMessage `json:"input"`
-	Summary  string          `json:"summary,omitempty"`   // pre-computed summary from engine
-	IsSearch bool            `json:"is_search,omitempty"` // tool is a search operation (Grep, Glob, find)
-	IsRead   bool            `json:"is_read,omitempty"`   // tool is a read operation (Read, cat)
-	IsList   bool            `json:"is_list,omitempty"`   // tool is a list operation (ls, tree)
-	IsLsp    bool            `json:"is_lsp,omitempty"`    // tool is an LSP operation
-	IsTask   bool            `json:"is_task,omitempty"`   // tool is a Task (todo list) operation
+	ID      string          `json:"id"`
+	Name    string          `json:"name"`
+	Input   json.RawMessage `json:"input"`
+	Summary string          `json:"summary,omitempty"` // pre-computed summary from engine
 }
 
 // ToolResultEvent represents a tool execution result event.
@@ -688,11 +678,6 @@ type ToolResultEvent struct {
 	DisplayOutput string          `json:"display_output,omitempty"` // human-readable result for TUI
 	IsError       bool            `json:"is_error,omitempty"`
 	IsBackground  bool            `json:"is_background,omitempty"` // true = fork agent launched async
-	IsSearch      bool            `json:"is_search,omitempty"`     // search/read/list classification for TUI
-	IsRead        bool            `json:"is_read,omitempty"`
-	IsList        bool            `json:"is_list,omitempty"`
-	IsLsp         bool            `json:"is_lsp,omitempty"`
-	IsTask        bool            `json:"is_task,omitempty"`
 	Duration      time.Duration   `json:"duration,omitempty"`
 }
 

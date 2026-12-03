@@ -55,13 +55,6 @@ func (t *DiscoveredTool) IsOpenWorld() bool {
 	return t.Annotations.OpenWorldHint
 }
 
-// IsSearchOrRead returns true if the tool should be collapsed in the UI.
-// Source: client.ts:1810-1812 — classifyMcpToolForCollapse
-func (t *DiscoveredTool) IsSearchOrRead() bool {
-	result := ClassifyMcpToolForCollapse(t.ServerName, t.OriginalName)
-	return result.IsSearch || result.IsRead
-}
-
 // ---------------------------------------------------------------------------
 // Concurrency limits — Source: client.ts:552-565
 // ---------------------------------------------------------------------------
@@ -433,74 +426,6 @@ func OnResourcesChanged(ctx context.Context, conn *ConnectedServer, cache *lru.C
 func OnCommandsChanged(ctx context.Context, conn *ConnectedServer, cache *lru.Cache[string, []MCPCommand]) ([]MCPCommand, error) {
 	cache.Remove(conn.Name)
 	return FetchCommandsForServer(ctx, conn, cache)
-}
-
-// ---------------------------------------------------------------------------
-// ClassifyMcpToolForCollapse — tool classification
-// Source: src/tools/MCPTool/classifyForCollapse.ts:595-604
-// ---------------------------------------------------------------------------
-
-// CollapseClassification holds the result of tool collapse classification.
-type CollapseClassification struct {
-	IsSearch bool
-	IsRead   bool
-}
-
-// searchToolNames and readToolNames contain known tool name patterns.
-// Source: classifyForCollapse.ts — SEARCH_TOOLS (~139 entries) and READ_TOOLS (~444 entries)
-// Simplified to most common patterns for the Go port.
-var searchToolNames = map[string]bool{
-	"search": true, "search_files": true, "search_code": true,
-	"grep": true, "grep_file": true, "search_file_content": true,
-	"find": true, "find_files": true, "find_in_files": true,
-	"glob": true, "list_directory": true, "list_files": true,
-	"query": true, "query_index": true, "search_symbols": true,
-	"web_search": true, "web_fetch": true,
-}
-
-var readToolNames = map[string]bool{
-	"read": true, "read_file": true, "read_files": true,
-	"get": true, "get_file": true, "get_content": true,
-	"fetch": true, "fetch_file": true, "fetch_content": true,
-	"view": true, "view_file": true, "cat": true,
-	"head": true, "tail": true, "show": true,
-	"read_resource": true, "get_resource": true,
-	"inspect": true, "dump": true, "peek": true,
-	"type": true, "display": true, "print": true,
-	"open": true, "open_file": true, "load": true,
-	"retrieve": true, "examine": true, "browse": true,
-}
-
-// ClassifyMcpToolForCollapse determines if a tool should be collapsed in the UI.
-// Source: classifyForCollapse.ts:595-604
-//
-// Normalizes tool name (lowercase, snake_case) then checks against allowlists.
-func ClassifyMcpToolForCollapse(serverName, toolName string) CollapseClassification {
-	normalized := toSnakeCase(toolName)
-	// toSnakeCase already lowercases; ensure full lowercase for matching
-	normalized = strings.ToLower(normalized)
-
-	return CollapseClassification{
-		IsSearch: searchToolNames[normalized],
-		IsRead:   readToolNames[normalized],
-	}
-}
-
-// toSnakeCase converts camelCase and kebab-case to snake_case.
-func toSnakeCase(s string) string {
-	s = strings.ReplaceAll(s, "-", "_")
-	var result strings.Builder
-	for i, r := range s {
-		if r >= 'A' && r <= 'Z' {
-			if i > 0 {
-				result.WriteRune('_')
-			}
-			result.WriteRune(r + 32) // to lowercase
-		} else {
-			result.WriteRune(r)
-		}
-	}
-	return result.String()
 }
 
 // ---------------------------------------------------------------------------

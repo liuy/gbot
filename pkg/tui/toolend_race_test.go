@@ -3,7 +3,6 @@ package tui
 import (
 	"testing"
 
-	"github.com/liuy/gbot/pkg/tool"
 	"github.com/liuy/gbot/pkg/types"
 )
 
@@ -22,7 +21,7 @@ func TestToolEnd_MatchesByID_NotByPosition(t *testing.T) {
 	app.status.SetStreaming(true)
 
 	agentToolID := "call_agent_parent"
-	app.repl.PendingToolStarted(agentToolID, "Agent", "Run sub-tasks", "", tool.SearchReadKind{})
+	app.repl.PendingToolStarted(agentToolID, "Agent", "Run sub-tasks", "")
 
 	agent := &types.AgentMeta{
 		ParentToolUseID: agentToolID,

@@ -7,7 +7,6 @@ import (
 	"github.com/charmbracelet/lipgloss"
 
 	"github.com/liuy/gbot/pkg/engine"
-	"github.com/liuy/gbot/pkg/tool"
 	"github.com/liuy/gbot/pkg/types"
 )
 
@@ -132,13 +131,11 @@ func (a *App) buildBackgroundDrainFn(vs *engine.EngineViewState) func(tea.Msg) {
 				// is no clock to stop — if that wiring ever lands, Pause
 				// must come with it or background engines' readings age
 				// through tool gaps.
-				repl.PendingToolStarted(m.ID, m.Name, m.Summary, m.Input,
-					tool.SearchReadKind{IsSearch: m.IsSearch, IsRead: m.IsRead, IsList: m.IsList, IsLsp: m.IsLsp, IsTask: m.IsTask})
+				repl.PendingToolStarted(m.ID, m.Name, m.Summary, m.Input)
 			}
 		case toolParamDeltaMsg:
 			if m.Agent == nil {
-				repl.PendingToolDelta(m.ID, m.Delta, m.Summary,
-					tool.SearchReadKind{IsSearch: m.IsSearch, IsRead: m.IsRead, IsList: m.IsList, IsLsp: m.IsLsp, IsTask: m.IsTask})
+				repl.PendingToolDelta(m.ID, m.Delta, m.Summary)
 			}
 		case toolOutputDeltaMsg:
 			if m.Agent == nil {
@@ -146,8 +143,7 @@ func (a *App) buildBackgroundDrainFn(vs *engine.EngineViewState) func(tea.Msg) {
 			}
 		case toolEndMsg:
 			if m.Agent == nil {
-				repl.PendingToolDone(m.ToolUseID, m.Output, m.IsError,
-					tool.SearchReadKind{IsSearch: m.IsSearch, IsRead: m.IsRead, IsList: m.IsList, IsLsp: m.IsLsp, IsTask: m.IsTask}, m.Duration)
+				repl.PendingToolDone(m.ToolUseID, m.Output, m.IsError, m.Duration)
 			}
 		case thinkingStartMsg:
 			if m.Agent == nil {

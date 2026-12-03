@@ -5,7 +5,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/liuy/gbot/pkg/tool"
 	"github.com/liuy/gbot/pkg/types"
 )
 
@@ -193,7 +192,7 @@ func TestAppendTextItem_CreatesEmptyTextBlock(t *testing.T) {
 func TestPendingToolStarted_AddsBlock(t *testing.T) {
 	t.Parallel()
 	s := freshState()
-	s.PendingToolStarted("t1", "Bash", "ls -la", `{"command":"ls -la"}`, tool.SearchReadKind{})
+	s.PendingToolStarted("t1", "Bash", "ls -la", `{"command":"ls -la"}`)
 	msgs := s.Messages()
 	blk := msgs[0].Blocks[0]
 	if blk.Type != BlockTool {
@@ -205,6 +204,12 @@ func TestPendingToolStarted_AddsBlock(t *testing.T) {
 	if blk.ToolCall.Name != "Bash" {
 		t.Errorf("expected name Bash, got %q", blk.ToolCall.Name)
 	}
+	if blk.ToolCall.Summary != "ls -la" {
+		t.Errorf("expected summary %q, got %q", "ls -la", blk.ToolCall.Summary)
+	}
+	if blk.ToolCall.Input != `{"command":"ls -la"}` {
+		t.Errorf("expected input %q, got %q", `{"command":"ls -la"}`, blk.ToolCall.Input)
+	}
 	if blk.ToolCall.Done {
 		t.Error("tool should not be done yet")
 	}
@@ -213,8 +218,8 @@ func TestPendingToolStarted_AddsBlock(t *testing.T) {
 func TestPendingToolDone_UpdatesBlock(t *testing.T) {
 	t.Parallel()
 	s := freshState()
-	s.PendingToolStarted("t1", "Bash", "ls", "{}", tool.SearchReadKind{})
-	s.PendingToolDone("t1", "file1.txt\nfile2.txt", false, tool.SearchReadKind{}, 100*time.Millisecond)
+	s.PendingToolStarted("t1", "Bash", "ls", "{}")
+	s.PendingToolDone("t1", "file1.txt\nfile2.txt", false, 100*time.Millisecond)
 
 	msgs := s.Messages()
 	blk := msgs[0].Blocks[0]
@@ -232,9 +237,9 @@ func TestPendingToolDone_UpdatesBlock(t *testing.T) {
 func TestPendingToolDone_MissingID_Noop(t *testing.T) {
 	t.Parallel()
 	s := freshState()
-	s.PendingToolStarted("t1", "Bash", "ls", "{}", tool.SearchReadKind{})
+	s.PendingToolStarted("t1", "Bash", "ls", "{}")
 	// Different ID — should not crash or change existing tool
-	s.PendingToolDone("nonexistent", "output", false, tool.SearchReadKind{}, 100*time.Millisecond)
+	s.PendingToolDone("nonexistent", "output", false, 100*time.Millisecond)
 	msgs := s.Messages()
 	blk := msgs[0].Blocks[0]
 	if blk.ToolCall.Done {
@@ -245,8 +250,8 @@ func TestPendingToolDone_MissingID_Noop(t *testing.T) {
 func TestPendingToolDone_UsesElapsedParam(t *testing.T) {
 	t.Parallel()
 	s := freshState()
-	s.PendingToolStarted("t1", "Bash", "ls", "{}", tool.SearchReadKind{})
-	s.PendingToolDone("t1", "ok", false, tool.SearchReadKind{}, 250*time.Millisecond)
+	s.PendingToolStarted("t1", "Bash", "ls", "{}")
+	s.PendingToolDone("t1", "ok", false, 250*time.Millisecond)
 
 	msgs := s.Messages()
 	blk := msgs[0].Blocks[0]
@@ -258,7 +263,7 @@ func TestPendingToolDone_UsesElapsedParam(t *testing.T) {
 func TestPendingToolDone_AccumulatesSubAgentToolCount(t *testing.T) {
 	t.Parallel()
 	s := freshState()
-	s.PendingToolStarted("agent1", "Agent", "explore", "{}", tool.SearchReadKind{})
+	s.PendingToolStarted("agent1", "Agent", "explore", "{}")
 	// Simulate sub-agent adding blocks directly to Blocks
 	tcv := s.pendingTool["agent1"]
 	tcv.Blocks = append(tcv.Blocks,
@@ -269,7 +274,7 @@ func TestPendingToolDone_AccumulatesSubAgentToolCount(t *testing.T) {
 	tcv.AgentType = "Explore"
 	s.updateToolBlock("agent1", tcv)
 	// ToolCount from Blocks should be accumulated
-	s.PendingToolDone("agent1", "done", false, tool.SearchReadKind{}, 100*time.Millisecond)
+	s.PendingToolDone("agent1", "done", false, 100*time.Millisecond)
 
 	msgs := s.Messages()
 	blk := msgs[0].Blocks[0]
@@ -288,8 +293,8 @@ func TestPendingToolDone_AccumulatesSubAgentToolCount(t *testing.T) {
 func TestPendingToolDelta_UpdatesSummary(t *testing.T) {
 	t.Parallel()
 	s := freshState()
-	s.PendingToolStarted("t1", "Read", "", "{}", tool.SearchReadKind{})
-	s.PendingToolDelta("t1", `{"file_path":"/tmp/test"}`, "/tmp/test", tool.SearchReadKind{})
+	s.PendingToolStarted("t1", "Read", "", "{}")
+	s.PendingToolDelta("t1", `{"file_path":"/tmp/test"}`, "/tmp/test")
 
 	msgs := s.Messages()
 	blk := msgs[0].Blocks[0]
@@ -302,24 +307,7 @@ func TestPendingToolDelta_MissingID_Noop(t *testing.T) {
 	t.Parallel()
 	s := freshState()
 	// No PendingToolStarted — delta should not panic
-	s.PendingToolDelta("nonexistent", `{"x":1}`, "summary", tool.SearchReadKind{})
-}
-
-func TestPendingToolDelta_UpdatesSearchReadFromDelta(t *testing.T) {
-	t.Parallel()
-	s := freshState()
-	// tool_start: Bash with empty input → isSearch=false (Anthropic sends input={} at content_block_start)
-	s.PendingToolStarted("t1", "Bash", "", "{}", tool.SearchReadKind{})
-
-	// input_json_delta arrives with partial input → engine recomputes isSearch=true
-	s.PendingToolDelta("t1", `{"command":"grep -r func main"}`, "grep -r func main",
-		tool.SearchReadKind{IsSearch: true})
-
-	msgs := s.Messages()
-	blk := msgs[0].Blocks[0]
-	if !blk.ToolCall.SearchRead.IsSearch {
-		t.Errorf("expected SearchRead.IsSearch=true after delta, got false")
-	}
+	s.PendingToolDelta("nonexistent", `{"x":1}`, "summary")
 }
 
 // ---------------------------------------------------------------------------
@@ -329,7 +317,7 @@ func TestPendingToolDelta_UpdatesSearchReadFromDelta(t *testing.T) {
 func TestPendingToolOutput_UpdatesOutputAndDone(t *testing.T) {
 	t.Parallel()
 	s := freshState()
-	s.PendingToolStarted("t1", "Bash", "ls", "{}", tool.SearchReadKind{})
+	s.PendingToolStarted("t1", "Bash", "ls", "{}")
 	s.PendingToolOutput("t1", "line1\nline2")
 
 	msgs := s.Messages()
@@ -346,7 +334,7 @@ func TestPendingToolOutput_UpdatesOutputAndDone(t *testing.T) {
 func TestPendingToolOutput_StreamingThenToolEnd(t *testing.T) {
 	t.Parallel()
 	s := freshState()
-	s.PendingToolStarted("t1", "Bash", "make check", "{}", tool.SearchReadKind{})
+	s.PendingToolStarted("t1", "Bash", "make check", "{}")
 
 	// Streaming output arrives — tool is still running
 	s.PendingToolOutput("t1", "make[1]: Entering directory\nok  pkg/config")
@@ -367,7 +355,7 @@ func TestPendingToolOutput_StreamingThenToolEnd(t *testing.T) {
 	}
 
 	// tool_end — now it's done
-	s.PendingToolDone("t1", "make[1]: Entering directory\nok  pkg/config\nok  pkg/engine", false, tool.SearchReadKind{}, 100*time.Millisecond)
+	s.PendingToolDone("t1", "make[1]: Entering directory\nok  pkg/config\nok  pkg/engine", false, 100*time.Millisecond)
 	blk = msgs[0].Blocks[0]
 	if !blk.ToolCall.Done {
 		t.Error("tool should be done after tool_end")
@@ -487,7 +475,7 @@ func TestPendingThinkingDone_NilLastMsg_Noop(t *testing.T) {
 func TestBlocks_ToolStart(t *testing.T) {
 	t.Parallel()
 	s := freshState()
-	s.PendingToolStarted("agent1", "Agent", "explore", "{}", tool.SearchReadKind{})
+	s.PendingToolStarted("agent1", "Agent", "explore", "{}")
 
 	tcv := s.pendingTool["agent1"]
 	tcv.Blocks = append(tcv.Blocks, ContentBlock{
@@ -520,7 +508,7 @@ func TestBlocks_ToolStart(t *testing.T) {
 func TestBlocks_ToolEnd(t *testing.T) {
 	t.Parallel()
 	s := freshState()
-	s.PendingToolStarted("agent1", "Agent", "explore", "{}", tool.SearchReadKind{})
+	s.PendingToolStarted("agent1", "Agent", "explore", "{}")
 
 	tcv := s.pendingTool["agent1"]
 	tcv.Blocks = append(tcv.Blocks, ContentBlock{
@@ -547,7 +535,7 @@ func TestBlocks_ToolEnd(t *testing.T) {
 func TestBlocks_ToolEnd_WithError(t *testing.T) {
 	t.Parallel()
 	s := freshState()
-	s.PendingToolStarted("agent1", "Agent", "explore", "{}", tool.SearchReadKind{})
+	s.PendingToolStarted("agent1", "Agent", "explore", "{}")
 
 	tcv := s.pendingTool["agent1"]
 	tcv.Blocks = append(tcv.Blocks, ContentBlock{
@@ -569,7 +557,7 @@ func TestBlocks_ToolEnd_WithError(t *testing.T) {
 func TestBlocks_ThinkingStartAndEnd(t *testing.T) {
 	t.Parallel()
 	s := freshState()
-	s.PendingToolStarted("agent1", "Agent", "explore", "{}", tool.SearchReadKind{})
+	s.PendingToolStarted("agent1", "Agent", "explore", "{}")
 
 	// thinking_start adds a Thinking block
 	tcv := s.pendingTool["agent1"]
@@ -602,7 +590,7 @@ func TestBlocks_ThinkingStartAndEnd(t *testing.T) {
 func TestBlocks_ToolParamDelta(t *testing.T) {
 	t.Parallel()
 	s := freshState()
-	s.PendingToolStarted("agent1", "Agent", "explore", "{}", tool.SearchReadKind{})
+	s.PendingToolStarted("agent1", "Agent", "explore", "{}")
 
 	tcv := s.pendingTool["agent1"]
 	tcv.Blocks = append(tcv.Blocks, ContentBlock{
@@ -640,7 +628,7 @@ func TestBlocks_UnknownParent_Noop(t *testing.T) {
 func TestBlocks_TrimsOver50Entries(t *testing.T) {
 	t.Parallel()
 	s := freshState()
-	s.PendingToolStarted("agent1", "Agent", "explore", "{}", tool.SearchReadKind{})
+	s.PendingToolStarted("agent1", "Agent", "explore", "{}")
 
 	tcv := s.pendingTool["agent1"]
 	// Add 55 tool blocks directly
@@ -670,7 +658,7 @@ func TestBlocks_TrimsOver50Entries(t *testing.T) {
 func TestAgentUsage_Accumulates(t *testing.T) {
 	t.Parallel()
 	s := freshState()
-	s.PendingToolStarted("agent1", "Agent", "explore", "{}", tool.SearchReadKind{})
+	s.PendingToolStarted("agent1", "Agent", "explore", "{}")
 
 	tcv := s.pendingTool["agent1"]
 	tcv.TokensIn += 100
@@ -700,7 +688,7 @@ func TestAgentUsage_Accumulates(t *testing.T) {
 func TestSetAgentContextWindow(t *testing.T) {
 	t.Parallel()
 	s := freshState()
-	s.PendingToolStarted("agent1", "Agent", "explore", "{}", tool.SearchReadKind{})
+	s.PendingToolStarted("agent1", "Agent", "explore", "{}")
 
 	s.SetAgentContextWindow("agent1", 200000)
 
@@ -735,10 +723,10 @@ func TestAgentUsage_UnknownParent_Noop(t *testing.T) {
 func TestUpdateToolBlock_NotFound_ReturnsFalse(t *testing.T) {
 	t.Parallel()
 	s := freshState()
-	s.PendingToolStarted("t1", "Bash", "ls", "{}", tool.SearchReadKind{})
+	s.PendingToolStarted("t1", "Bash", "ls", "{}")
 	// PendingToolDone with nonexistent ID → updateToolBlock returns false,
 	// but PendingToolDone itself just returns (no-op)
-	s.PendingToolDone("nonexistent", "output", false, tool.SearchReadKind{}, 100*time.Millisecond)
+	s.PendingToolDone("nonexistent", "output", false, 100*time.Millisecond)
 
 	// Verify t1 is unchanged
 	msgs := s.Messages()
@@ -757,11 +745,11 @@ func TestMultipleToolsInQuery(t *testing.T) {
 	s := freshState()
 	s.AppendChunk("let me check")
 
-	s.PendingToolStarted("t1", "Read", "main.go", "{}", tool.SearchReadKind{})
-	s.PendingToolStarted("t2", "Grep", "TODO", "{}", tool.SearchReadKind{})
+	s.PendingToolStarted("t1", "Read", "main.go", "{}")
+	s.PendingToolStarted("t2", "Grep", "TODO", "{}")
 
-	s.PendingToolDone("t1", "package main...", false, tool.SearchReadKind{}, 100*time.Millisecond)
-	s.PendingToolDone("t2", "3 matches found", false, tool.SearchReadKind{}, 100*time.Millisecond)
+	s.PendingToolDone("t1", "package main...", false, 100*time.Millisecond)
+	s.PendingToolDone("t2", "3 matches found", false, 100*time.Millisecond)
 
 	msgs := s.Messages()
 	if len(msgs[0].Blocks) != 3 {
@@ -799,7 +787,7 @@ func TestMultipleToolsInQuery(t *testing.T) {
 // This simulates a child agent that has spawned its own agent tool (grandchild).
 func setupNestedAgent() *ReplState {
 	s := freshState()
-	s.PendingToolStarted("agent1", "Agent", "explore", "{}", tool.SearchReadKind{})
+	s.PendingToolStarted("agent1", "Agent", "explore", "{}")
 
 	// Simulate child agent spawning a grandchild tool inside the parent's Blocks
 	parent := s.pendingTool["agent1"]
@@ -850,7 +838,7 @@ func TestFindToolView_FindsTopLevel(t *testing.T) {
 func TestFindToolView_DeeplyNested(t *testing.T) {
 	t.Parallel()
 	s := freshState()
-	s.PendingToolStarted("agent1", "Agent", "explore", "{}", tool.SearchReadKind{})
+	s.PendingToolStarted("agent1", "Agent", "explore", "{}")
 
 	// Level 2: child inside agent1
 	parent := s.pendingTool["agent1"]
@@ -957,7 +945,7 @@ func TestGrandchildTextDelta(t *testing.T) {
 func TestQueryEndMsg_SubAgent_MarksParentDone(t *testing.T) {
 	t.Parallel()
 	s := freshState()
-	s.PendingToolStarted("tool-bg-1", "Agent", "fork", "{}", tool.SearchReadKind{})
+	s.PendingToolStarted("tool-bg-1", "Agent", "fork", "{}")
 	s.pendingToolStart["tool-bg-1"] = time.Now().Add(-1 * time.Second) // REAL-TIME: pending tool start time
 
 	// Simulate sub-agent completion: manually set Done and Elapsed
@@ -983,7 +971,7 @@ func TestQueryEndMsg_SubAgent_MarksParentDone(t *testing.T) {
 func TestQueryEndMsg_SubAgent_AlreadyDone_NoOp(t *testing.T) {
 	t.Parallel()
 	s := freshState()
-	s.PendingToolStarted("tool-bg-2", "Agent", "fork", "{}", tool.SearchReadKind{})
+	s.PendingToolStarted("tool-bg-2", "Agent", "fork", "{}")
 
 	// Set parent as already done
 	tcv := s.findToolView("tool-bg-2")
@@ -1010,7 +998,7 @@ func TestReset_ClearsAllState(t *testing.T) {
 	s := NewReplState()
 	// Populate every field Reset touches.
 	s.StartQuery()
-	s.PendingToolStarted("tid", "Bash", "ls", "{}", tool.SearchReadKind{})
+	s.PendingToolStarted("tid", "Bash", "ls", "{}")
 	s.AppendChunk("partial")
 	s.AddUserMessage("hi")
 	s.PendingThinkingStarted()
@@ -1087,12 +1075,12 @@ func TestUpdateRunningToolElapsed_UpdatesRunningBlocks(t *testing.T) {
 	s := NewReplState()
 	s.StartQuery()
 	s.AppendTextItem()
-	s.PendingToolStarted("tool-1", "Bash", "make check", "", tool.SearchReadKind{})
-	s.PendingToolStarted("tool-2", "Read", "read.go", "", tool.SearchReadKind{})
+	s.PendingToolStarted("tool-1", "Bash", "make check", "")
+	s.PendingToolStarted("tool-2", "Read", "read.go", "")
 	// Backdate tool-2 start to simulate a 100ms tool.
 	s.pendingToolStart["tool-2"] = time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
 	// Mark tool-2 as done — PendingToolDone now uses perceived time.
-	s.PendingToolDone("tool-2", "done", false, tool.SearchReadKind{}, 100*time.Millisecond)
+	s.PendingToolDone("tool-2", "done", false, 100*time.Millisecond)
 
 	s.UpdateRunningToolElapsed()
 
@@ -1143,7 +1131,7 @@ func TestUpdateRunningToolElapsed_SyncsPendingToolMap(t *testing.T) {
 	s := NewReplState()
 	s.StartQuery()
 	s.AppendTextItem()
-	s.PendingToolStarted("agent-1", "Agent", "Explore codebase", "", tool.SearchReadKind{})
+	s.PendingToolStarted("agent-1", "Agent", "Explore codebase", "")
 
 	// Simulate time passage: rewind start so Elapsed computes large.
 	s.mu.Lock()
@@ -1185,7 +1173,7 @@ func TestUpdateRunningToolElapsed_UpdatesNestedAgentBlocks(t *testing.T) {
 	s.StartQuery()
 	s.AppendTextItem()
 	// Parent Agent tool.
-	s.PendingToolStarted("agent-1", "Agent", "explore codebase", "", tool.SearchReadKind{})
+	s.PendingToolStarted("agent-1", "Agent", "explore codebase", "")
 
 	// Simulate a sub-agent tool_start that appends a nested Block.
 	parent := s.findToolView("agent-1")

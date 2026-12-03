@@ -40,7 +40,7 @@ func (a *App) runBashShortcut(command string) tea.Cmd {
 	// Add user message and create the tool block.
 	a.repl.AddUserMessage("!" + command)
 	a.repl.StartQuery()
-	a.repl.PendingToolStarted(toolID, "Bash", command, command, tool.SearchReadKind{})
+	a.repl.PendingToolStarted(toolID, "Bash", command, command)
 	a.status.SetStreaming(true)
 	a.spinner.Start()
 	a.markViewportDirty()

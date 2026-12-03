@@ -587,7 +587,7 @@ describe('VoiceController', () => {
     conn.emit({ type: 'event', event: { type: 'tool_start', tool_use: { id: 't1', name: 'web', input: {} } } })
     conn.emit({
       type: 'event',
-      event: { type: 'tool_param_delta', partial_input: { id: 't1', name: 'web', delta: '{}', summary: '杭州 天气', is_search: true } },
+      event: { type: 'tool_param_delta', partial_input: { id: 't1', name: 'web', delta: '{}', summary: '杭州 天气' } },
     })
     // Output streams live into the running row (reviewer fix: the controller
     // previously dropped tool_output_delta — rows stayed blank mid-run).
@@ -602,7 +602,7 @@ describe('VoiceController', () => {
       event: { type: 'tool_end', tool_result: { tool_use_id: 't1', output: '', display_output: 'Sunny' } },
     })
     expect(blockStore.blocks()[1]).toMatchObject({
-      kind: 'tool', id: 't1', name: 'web', summary: '杭州 天气', isSearch: true,
+      kind: 'tool', id: 't1', name: 'web', summary: '杭州 天气',
       state: 'done', timingNs: 2_000_000_000, displayOutput: 'Sunny',
     })
     // A fresh query does not clear the store — clearing is the page's

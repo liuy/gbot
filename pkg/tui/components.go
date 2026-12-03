@@ -779,20 +779,35 @@ type ToolCallView struct {
 	IsError       bool
 	Done          bool
 	Elapsed       time.Duration
-	startedAt     time.Time           // creation timestamp for Elapsed computation (nested agent blocks)
-	AgentLogs     []AgentLogEntry     // sub-agent tool call progress (nil for non-Agent tools)
-	ToolCount     int                 // total sub-agent tool calls (for summary line when done)
-	TokensIn      int                 // sub-agent input tokens (for summary line when done)
-	TokensOut     int                 // sub-agent output tokens (for summary line when done)
-	ContextSize   int                 // sub-agent latest context size (InputTokens + CacheRead + CacheCreation + OutputTokens)
-	ContextWindow int                 // sub-agent context window size (set once at tool start)
-	Blocks        []ContentBlock      // nested blocks for agent's sub-events (text/tool/thinking)
-	AgentType     string              // agent type name (e.g., "Explore", "Planner")
-	SearchRead    tool.SearchReadKind // classification for collapse behavior
+	startedAt     time.Time       // creation timestamp for Elapsed computation (nested agent blocks)
+	AgentLogs     []AgentLogEntry // sub-agent tool call progress (nil for non-Agent tools)
+	ToolCount     int             // total sub-agent tool calls (for summary line when done)
+	TokensIn      int             // sub-agent input tokens (for summary line when done)
+	TokensOut     int             // sub-agent output tokens (for summary line when done)
+	ContextSize   int             // sub-agent latest context size (InputTokens + CacheRead + CacheCreation + OutputTokens)
+	ContextWindow int             // sub-agent context window size (set once at tool start)
+	Blocks        []ContentBlock  // nested blocks for agent's sub-events (text/tool/thinking)
+	AgentType     string          // agent type name (e.g., "Explore", "Planner")
+}
+
+// collapsibleToolNames is the TUI half of the collapse name list — the web
+// frontend keeps the same set in web/ui/src/utils.ts (COLLAPSIBLE_TOOL_NAMES);
+// the two MUST be edited together or the two UIs fold different tools. The
+// wire carries no collapse signal; Bash is deliberately in (consecutive
+// commands read as one batch).
+var collapsibleToolNames = map[string]bool{
+	"Read": true,
+	"Grep": true,
+	"Glob": true,
+	"Lsp":  true,
+	"Web":  true,
+	"Task": true,
+	"Repl": true,
+	"Bash": true,
 }
 
 func (tc ToolCallView) IsCollapsible() bool {
-	return tc.SearchRead.IsCollapsible()
+	return collapsibleToolNames[tc.Name]
 }
 
 // ThinkingView renders a thinking block within a message.
@@ -1153,9 +1168,15 @@ func (blk ContentBlock) renderToolCall(sb *strings.Builder, availWidth int, expa
 				sb.WriteString("\n" + lipgloss.JoinHorizontal(lipgloss.Top, indent, output))
 			}
 		} else if tc.Output != "" {
-			// Search/read tools: collapsed view shows summary + ctrl+o.
+			// Collapsible tools: collapsed view shows line summary + ctrl+o.
 			if tc.IsCollapsible() && !toolExpand {
-				summary := styleDim.Render(collapseSummary(tc.Output, tc.SearchRead) + " … ctrl+o to expand")
+				// noHint suppresses the hint the same way writeGroupSummary
+				// does — committed (non-live) rows offer no ctrl+o action.
+				hint := ""
+				if !noHint {
+					hint = " … ctrl+o to expand"
+				}
+				summary := styleDim.Render(collapseSummary(tc.Output) + hint)
 				sb.WriteString("\n" + lipgloss.JoinHorizontal(lipgloss.Top, indent, "| "+summary))
 			} else {
 				output := formatToolOutput(tc.Output, tc.IsError, toolExpand, availWidth-resultPrefixWidth, noHint, maxOutputLines, lipgloss.NewStyle())
@@ -1797,18 +1818,22 @@ type toolGroup struct {
 	indices         []int // indices into m.Blocks for the grouped tool blocks
 	thinkingIndices []int // absorbed thinking blocks — hidden when collapsed, rendered inline when expanded
 	firstBlockIdx   int   // actual first block index (might be a thinking block before indices[0]); -1 = not computed
-	searchCount     int
-	readCount       int // operation count (unique file paths deferred)
-	listCount       int
-	lspCount        int
-	taskCount       int
-	anyRunning      bool // true if any tool in group has Done==false
+	// counts holds per-name tallies in first-seen order; countIdx maps name →
+	// index into counts. Go maps are unordered, so the pair slice is what
+	// keeps the summary stable ("2 Bash, 1 Read", not re-sorted per render).
+	counts     []toolNameCount
+	countIdx   map[string]int
+	anyRunning bool // true if any tool in group has Done==false
 }
 
-// detectToolGroups scans blocks for consecutive collapsible search/read tools.
+type toolNameCount struct {
+	name string
+	n    int
+}
+
+// detectToolGroups scans blocks for consecutive tools in collapsibleToolNames.
 // Returns groups with >= 2 tools only; single-tool groups are skipped so they
 // render as Phase 1 per-tool collapse.
-// Matches TS collapseReadSearchGroups() (collapseReadSearch.ts:771-930).
 func detectToolGroups(blocks []ContentBlock) []toolGroup {
 	var groups []toolGroup
 	var current toolGroup
@@ -1851,20 +1876,14 @@ func detectToolGroups(blocks []ContentBlock) []toolGroup {
 			tc := blk.ToolCall
 			if tc.IsCollapsible() {
 				current.indices = append(current.indices, i)
-				if tc.SearchRead.IsSearch {
-					current.searchCount++
+				if current.countIdx == nil {
+					current.countIdx = map[string]int{}
 				}
-				if tc.SearchRead.IsRead {
-					current.readCount++
-				}
-				if tc.SearchRead.IsList {
-					current.listCount++
-				}
-				if tc.SearchRead.IsLsp {
-					current.lspCount++
-				}
-				if tc.SearchRead.IsTask {
-					current.taskCount++
+				if idx, ok := current.countIdx[tc.Name]; ok {
+					current.counts[idx].n++
+				} else {
+					current.countIdx[tc.Name] = len(current.counts)
+					current.counts = append(current.counts, toolNameCount{name: tc.Name, n: 1})
 				}
 				if !tc.Done {
 					current.anyRunning = true
@@ -1891,75 +1910,15 @@ func detectToolGroups(blocks []ContentBlock) []toolGroup {
 	return groups
 }
 
-// groupSummaryText generates a summary for a tool group.
-// Translates TS getSearchReadSummaryText() (collapseReadSearch.ts:930-1085).
+// groupSummaryText generates a summary for a tool group: counted by tool
+// name in first-seen order — "2 Bash, 1 Read", no verb, no pluralization.
+// Format matches the web frontend's summarize() byte for byte; isActive only
+// appends the running ellipsis.
 func groupSummaryText(g toolGroup, isActive bool) string {
-	var parts []string
-
-	add := func(verb, body string) {
-		if len(parts) == 0 {
-			parts = append(parts, strings.ToUpper(verb[:1])+verb[1:]+" "+body)
-		} else {
-			parts = append(parts, verb+" "+body)
-		}
+	parts := make([]string, 0, len(g.counts))
+	for _, c := range g.counts {
+		parts = append(parts, fmt.Sprintf("%d %s", c.n, c.name))
 	}
-
-	if g.searchCount > 0 {
-		p := "pattern"
-		if g.searchCount != 1 {
-			p = "patterns"
-		}
-		if isActive {
-			add("searching for", fmt.Sprintf("%d %s", g.searchCount, p))
-		} else {
-			add("searched for", fmt.Sprintf("%d %s", g.searchCount, p))
-		}
-	}
-	if g.readCount > 0 {
-		f := "file"
-		if g.readCount != 1 {
-			f = "files"
-		}
-		if isActive {
-			add("reading", fmt.Sprintf("%d %s", g.readCount, f))
-		} else {
-			add("read", fmt.Sprintf("%d %s", g.readCount, f))
-		}
-	}
-	if g.listCount > 0 {
-		d := "directory"
-		if g.listCount != 1 {
-			d = "directories"
-		}
-		if isActive {
-			add("listing", fmt.Sprintf("%d %s", g.listCount, d))
-		} else {
-			add("listed", fmt.Sprintf("%d %s", g.listCount, d))
-		}
-	}
-	if g.lspCount > 0 {
-		c := "call"
-		if g.lspCount != 1 {
-			c = "calls"
-		}
-		if isActive {
-			add("LSPing", fmt.Sprintf("%d %s", g.lspCount, c))
-		} else {
-			add("LSPed", fmt.Sprintf("%d %s", g.lspCount, c))
-		}
-	}
-	if g.taskCount > 0 {
-		n := "task"
-		if g.taskCount != 1 {
-			n = "tasks"
-		}
-		if isActive {
-			add("managing", fmt.Sprintf("%d %s", g.taskCount, n))
-		} else {
-			add("managed", fmt.Sprintf("%d %s", g.taskCount, n))
-		}
-	}
-
 	text := strings.Join(parts, ", ")
 	if isActive {
 		text += "…"
@@ -1967,34 +1926,16 @@ func groupSummaryText(g toolGroup, isActive bool) string {
 	return text
 }
 
-// collapseSummary generates a one-line summary from full tool output
-// based on the search/read/list classification.
-func collapseSummary(output string, srk tool.SearchReadKind) string {
+// collapseSummary generates a one-line summary from full tool output:
+// at most one line passes through verbatim, anything longer collapses to a
+// bare line count.
+func collapseSummary(output string) string {
 	lines := strings.Count(output, "\n")
 	if output != "" && !strings.HasSuffix(output, "\n") {
 		lines++
 	}
-
-	switch {
-	case srk.IsSearch:
-		if lines == 0 {
-			return "No matches"
-		}
-		return fmt.Sprintf("Found %d %s", lines, tool.PluralWord(lines, "matches"))
-	case srk.IsRead:
-		if lines == 0 {
-			return "Read 0 lines"
-		}
-		return fmt.Sprintf("Read %d %s", lines, tool.PluralWord(lines, "lines"))
-	case srk.IsList:
-		if lines == 0 {
-			return "Empty listing"
-		}
-		return fmt.Sprintf("Listed %d %s", lines, tool.PluralWord(lines, "entries"))
-	default:
-		if lines <= 1 {
-			return output
-		}
-		return fmt.Sprintf("%d lines", lines)
+	if lines <= 1 {
+		return output
 	}
+	return fmt.Sprintf("%d lines", lines)
 }

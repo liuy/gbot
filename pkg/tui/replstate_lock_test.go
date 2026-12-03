@@ -4,8 +4,6 @@ import (
 	"sync"
 	"testing"
 	"time"
-
-	"github.com/liuy/gbot/pkg/tool"
 )
 
 // TestReplState_NoDeadlock_NestedCalls verifies that concurrent reads +
@@ -31,10 +29,10 @@ func TestReplState_NoDeadlock_NestedCalls(t *testing.T) {
 		i := 0
 		for time.Now().Before(deadline) { // REAL-TIME: loop guard, not asserted
 			id := "tool-" + string(rune('a'+(i%26)))
-			s.PendingToolStarted(id, "Bash", "running", "{\"cmd\":\"ls\"}", tool.SearchReadKind{})
-			s.PendingToolDelta(id, "{\"a\":1}", "ls", tool.SearchReadKind{IsSearch: true})
+			s.PendingToolStarted(id, "Bash", "running", "{\"cmd\":\"ls\"}")
+			s.PendingToolDelta(id, "{\"a\":1}", "ls")
 			s.PendingToolOutput(id, "line1\n")
-			s.PendingToolDone(id, "done", false, tool.SearchReadKind{IsRead: true}, 100*time.Millisecond)
+			s.PendingToolDone(id, "done", false, 100*time.Millisecond)
 			s.AppendChunk("delta")
 			s.PendingThinkingStarted()
 			s.PendingThinkingDelta("thought")

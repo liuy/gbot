@@ -25,12 +25,6 @@ function toolBlock(id: string, name: string, over: Partial<ToolBlockT> = {}): Bl
     id,
     name,
     summary: '',
-    isSearch: false,
-    isRead: false,
-    isList: false,
-    isLsp: false,
-    isWeb: false,
-    isTask: false,
     state: 'running',
     timingNs: 0,
     displayOutput: '',
@@ -1164,8 +1158,8 @@ describe('feed sink — registry el bookkeeping', () => {
     sink.hydrate()
 
     ;(src[0] as { text: string }).text = 'late'
-    src.push(toolBlock('t-1', 'Bash'))
-    src.push(toolBlock('t-2', 'Bash'))
+    src.push(toolBlock('t-1', 'Edit'))
+    src.push(toolBlock('t-2', 'Edit'))
     sink.syncTail(null)
 
     const first = feedEl.children[0] as HTMLElement
@@ -1260,19 +1254,6 @@ describe('feed sink — nested sync and running patch', () => {
     b.displayOutput = ''
     sink.patchTool('t1')
     expect(textOf(body)).toContain('halfway')
-  })
-
-  it('a running patch never marks a non-collapsible tool collapsible', () => {
-    useHydrationTimers()
-    const src = [toolBlock('t1', 'Bash')]
-    const { sink, feedEl } = makeSink(src)
-    sink.hydrate()
-    const root = feedEl.querySelector('[data-tool-root]') as HTMLElement
-
-    ;(src[0] as ToolBlockT).summary = 'echo hi'
-    sink.patchTool('t1')
-
-    expect(root.dataset.collapsible).toBeUndefined()
   })
 
   it('a running patch with no children keeps the children box folded', () => {

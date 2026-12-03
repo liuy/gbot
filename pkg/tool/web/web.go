@@ -190,9 +190,6 @@ func New(client *http.Client, opts ...Option) tool.Tool {
 			}
 			return blocks
 		},
-		IsSearchOrRead_: func(json.RawMessage) tool.SearchReadKind {
-			return tool.SearchReadKind{IsSearch: true}
-		},
 	})
 }
 

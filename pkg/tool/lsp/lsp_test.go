@@ -1824,10 +1824,6 @@ func TestNew_ToolDefFields(t *testing.T) {
 	if schema == nil || !bytes.Contains(schema, []byte(`"action"`)) {
 		t.Errorf("InputSchema() = %s, want schema mentioning action", schema)
 	}
-	sr := tt.(tool.ToolWithSearchOrRead).IsSearchOrRead(mustInput(t, Input{Action: "definition"}))
-	if !sr.IsLsp {
-		t.Errorf("IsSearchOrRead().IsLsp = false, want true")
-	}
 	if !tt.IsConcurrencySafe(mustInput(t, Input{Action: "status"})) {
 		t.Error("IsConcurrencySafe = false, want true")
 	}

@@ -2199,7 +2199,6 @@ describe('chat integration', () => {
                 id: 't1', name: 'Bash', summary: 'grep -n "pattern"',
                 displayOutput: 'result', isError: false, isRunning: false,
                 durationNs: 1_000_000_000,
-                is_search: true,
               },
             },
           ],
@@ -2209,18 +2208,18 @@ describe('chat integration', () => {
       ],
       nextCursor: '', hasMore: false,
     })
-    // The Bash tool with is_search:true should be rendered as collapsible
+    // Bash is collapsible by name alone — no wire flag involved.
     const all = document.querySelectorAll('[data-tool-root]')
     expect(all.length).toBe(1)
     expect(all[0].getAttribute('data-collapsible')).toBe('1')
   })
 
-  it('tool_start with is_search groups consecutive Bash tools', () => {
+  it('tool_start groups consecutive Bash tools by name', () => {
     mount()
     dispatch({ type: 'connect_status', connected: true })
     dispatchEvents([
-      { type: 'tool_start', tool_use: { id: 't1', name: 'Bash', input: { command: 'git log' }, is_search: true } },
-      { type: 'tool_start', tool_use: { id: 't2', name: 'Bash', input: { command: 'git status' }, is_search: true } },
+      { type: 'tool_start', tool_use: { id: 't1', name: 'Bash', input: { command: 'git log' } } },
+      { type: 'tool_start', tool_use: { id: 't2', name: 'Bash', input: { command: 'git status' } } },
     ])
     // Both tools should be in a group
     const toolRoots = document.querySelectorAll('[data-tool-root]')
@@ -2233,7 +2232,7 @@ describe('chat integration', () => {
     expect(group!.querySelectorAll('[data-tool-root]').length).toBe(2)
   })
 
-  it('Task in history is classified as collapsible via is_task', () => {
+  it('Task in history is collapsible by name', () => {
     mount()
     dispatch({ type: 'connect_status', connected: true })
     dispatch({
@@ -2250,7 +2249,6 @@ describe('chat integration', () => {
                 id: 't1', name: 'Task', summary: 'create task',
                 displayOutput: 'Created: #1 Fix login', isError: false, isRunning: false,
                 durationNs: 1_000_000_000,
-                is_task: true,
               },
             },
           ],
@@ -2265,12 +2263,12 @@ describe('chat integration', () => {
     expect(all[0].getAttribute('data-collapsible')).toBe('1')
   })
 
-  it('tool_start with is_task groups consecutive Task tools', () => {
+  it('tool_start groups consecutive Task tools by name', () => {
     mount()
     dispatch({ type: 'connect_status', connected: true })
     dispatchEvents([
-      { type: 'tool_start', tool_use: { id: 't1', name: 'Task', input: { action: 'list' }, is_task: true } },
-      { type: 'tool_start', tool_use: { id: 't2', name: 'Task', input: { action: 'get', taskId: '1' }, is_task: true } },
+      { type: 'tool_start', tool_use: { id: 't1', name: 'Task', input: { action: 'list' } } },
+      { type: 'tool_start', tool_use: { id: 't2', name: 'Task', input: { action: 'get', taskId: '1' } } },
     ])
     const toolRoots = document.querySelectorAll('[data-tool-root]')
     expect(toolRoots.length).toBe(2)
@@ -2281,87 +2279,36 @@ describe('chat integration', () => {
     expect(group!.querySelectorAll('[data-tool-root]').length).toBe(2)
     const summary = group!.querySelector('[data-group-summary]')
     expect(summary).toBeTruthy()
-    expect(summary!.textContent).toContain('2 Tasks')
+    expect(summary!.textContent).toContain('2 Task')
   })
 
-  it('tool_start with is_search renders Bash as collapsible', () => {
+  it('tool_start renders Bash as collapsible by name', () => {
     mount()
     dispatch({ type: 'connect_status', connected: true })
     dispatchEvents([
-      { type: 'tool_start', tool_use: { id: 't1', name: 'Bash', input: {}, is_search: true } },
+      { type: 'tool_start', tool_use: { id: 't1', name: 'Bash', input: {} } },
     ])
     const toolRoots = document.querySelectorAll('[data-tool-root]')
     expect(toolRoots.length).toBe(1)
     expect(toolRoots[0].getAttribute('data-collapsible')).toBe('1')
   })
 
-  it('tool_param_delta updates isSearch and enables grouping', () => {
+  it('tool_param_delta keeps summary flowing and Bash grouped by name', () => {
     mount()
     dispatch({ type: 'connect_status', connected: true })
     dispatchEvents([
       { type: 'tool_start', tool_use: { id: 't1', name: 'Bash', input: {} } },
-      { type: 'tool_param_delta', partial_input: { id: 't1', name: 'Bash', delta: '', summary: 'git log', is_search: true } },
+      { type: 'tool_param_delta', partial_input: { id: 't1', name: 'Bash', delta: '', summary: 'git log' } },
       { type: 'tool_run', tool_use: { id: 't1', name: 'Bash' } },
       { type: 'tool_start', tool_use: { id: 't2', name: 'Bash', input: {} } },
-      { type: 'tool_param_delta', partial_input: { id: 't2', name: 'Bash', delta: '', summary: 'git status', is_search: true } },
+      { type: 'tool_param_delta', partial_input: { id: 't2', name: 'Bash', delta: '', summary: 'git status' } },
       { type: 'tool_run', tool_use: { id: 't2', name: 'Bash' } },
     ])
     const toolRoots = document.querySelectorAll('[data-tool-root]')
     expect(toolRoots.length).toBe(2)
-    // Both should be marked collapsible after tool_param_delta provides is_search
     const group = document.querySelector('[data-tool-group]')
     expect(group).toBeTruthy()
     expect(group!.querySelectorAll('[data-tool-root]').length).toBe(2)
-  })
-
-  it('tool_param_delta with is_list enables grouping for Bash ls (not just is_search)', () => {
-    mount()
-    dispatch({ type: 'connect_status', connected: true })
-    dispatchEvents([
-      { type: 'tool_start', tool_use: { id: 't1', name: 'Bash', input: {} } },
-      { type: 'tool_param_delta', partial_input: { id: 't1', name: 'Bash', delta: '', summary: 'ls /a', is_list: true } },
-      { type: 'tool_run', tool_use: { id: 't1', name: 'Bash' } },
-      { type: 'tool_start', tool_use: { id: 't2', name: 'Bash', input: {} } },
-      { type: 'tool_param_delta', partial_input: { id: 't2', name: 'Bash', delta: '', summary: 'ls /b', is_list: true } },
-      { type: 'tool_run', tool_use: { id: 't2', name: 'Bash' } },
-    ])
-    const toolRoots = document.querySelectorAll('[data-tool-root]')
-    expect(toolRoots.length).toBe(2)
-    // Both Bash(ls) should be marked collapsible after tool_param_delta provides is_list
-    // and grouped together (matches committed-render behavior in isCollapsible).
-    const group = document.querySelector('[data-tool-group]')
-    expect(group).toBeTruthy()
-    expect(group!.querySelectorAll('[data-tool-root]').length).toBe(2)
-  })
-
-  // Repl carries no wire flag, so grouping rests entirely on the name
-  // fallback in isCollapsibleBlock — pinned here for the committed render path.
-  it('history Read + Repl + Read render as one tool group', () => {
-    mount()
-    dispatch({ type: 'connect_status', connected: true })
-    dispatch({
-      type: 'history',
-      messages: [
-        {
-          id: 'a1', role: 'assistant', text: '',
-          thinking: [],
-          tools: [],
-          blocks: [
-            { kind: 'tool', tool: { id: 't1', name: 'Read', summary: 'a.ts', displayOutput: 'x', isError: false, isRunning: false, durationNs: 1_000_000_000 } },
-            { kind: 'tool', tool: { id: 't2', name: 'Repl', summary: 'console.log(1)', displayOutput: '1', isError: false, isRunning: false, durationNs: 2_000_000_000 } },
-            { kind: 'tool', tool: { id: 't3', name: 'Read', summary: 'b.ts', displayOutput: 'y', isError: false, isRunning: false, durationNs: 3_000_000_000 } },
-          ],
-          usage: { inputTokens: 0, outputTokens: 0, cacheRead: 0, cacheCreation: 0 },
-          error: '', status: 'done', startedAt: 0,
-        },
-      ],
-      nextCursor: '', hasMore: false,
-    })
-    const groups = document.querySelectorAll('[data-tool-group]')
-    expect(groups.length).toBe(1)
-    expect(groups[0].querySelectorAll('[data-tool-root]').length).toBe(3)
-    expect(groups[0].querySelector('[data-group-summary]')!.textContent).toBe('2 Reads, 1 Repl')
-    expect(groups[0].querySelector('[data-group-duration]')!.textContent).toBe(' 6s')
   })
 
   it('tool_start Read + Repl + Read groups live without any wire flag', () => {
@@ -2375,7 +2322,20 @@ describe('chat integration', () => {
     const groups = document.querySelectorAll('[data-tool-group]')
     expect(groups.length).toBe(1)
     expect(groups[0].querySelectorAll('[data-tool-root]').length).toBe(3)
-    expect(groups[0].querySelector('[data-group-summary]')!.textContent).toBe('2 Reads, 1 Repl')
+    expect(groups[0].querySelector('[data-group-summary]')!.textContent).toBe('2 Read, 1 Repl')
+  })
+
+  it('consecutive Bash tool_start without any wire flag groups', () => {
+    mount()
+    dispatch({ type: 'connect_status', connected: true })
+    dispatchEvents([
+      { type: 'tool_start', tool_use: { id: 't1', name: 'Bash', input: {} } },
+      { type: 'tool_start', tool_use: { id: 't2', name: 'Bash', input: {} } },
+    ])
+    const groups = document.querySelectorAll('[data-tool-group]')
+    expect(groups.length).toBe(1)
+    expect(groups[0].querySelectorAll('[data-tool-root]').length).toBe(2)
+    expect(groups[0].querySelector('[data-group-summary]')!.textContent).toContain('2 Bash')
   })
 
   it('reconnect after streaming does not duplicate', () => {
@@ -5933,7 +5893,6 @@ describe('chat mutation kills: mapHistoryToChatMessages', () => {
     expect(out[0].blocks[1]).toEqual({ kind: 'thinking', id: '', text: 'th', durationNs: 0, active: false, startedAt: 0 })
     expect(out[0].blocks[2]).toEqual({
       kind: 'tool', id: 't1', name: 'Bash', summary: '',
-      isSearch: false, isRead: false, isList: false, isLsp: false, isWeb: false, isTask: false,
       state: 'done', timingNs: 0, displayOutput: '', startedAt: 0, children: [],
     })
   })
@@ -6065,11 +6024,9 @@ describe('chat mutation kills: committed history rendering', () => {
       type: 'history',
       messages: [],
       stream: [{
-        kind: 'tool', id: 'agent-1', name: 'Agent', summary: '', isSearch: false, isRead: false,
-        isList: false, isLsp: false, isWeb: false, isTask: false, state: 'running', timingNs: 0,
+        kind: 'tool', id: 'agent-1', name: 'Agent', summary: '', state: 'running', timingNs: 0,
         displayOutput: '', startedAt: Date.now(), children: [{
-          kind: 'tool', id: 'inner-1', name: 'Edit', summary: '', isSearch: false, isRead: false,
-          isList: false, isLsp: false, isWeb: false, isTask: false, state: 'running', timingNs: 0,
+          kind: 'tool', id: 'inner-1', name: 'Edit', summary: '', state: 'running', timingNs: 0,
           displayOutput: '', startedAt: Date.now(), children: [],
         }],
       }],
@@ -6132,13 +6089,11 @@ describe('chat mutation kills: share source resolution', () => {
       stream: [
         { kind: 'text', id: '', text: 'narration' },
         {
-          kind: 'tool', id: 'agent-1', name: 'Agent', summary: '', isSearch: false, isRead: false,
-          isList: false, isLsp: false, isWeb: false, isTask: false, state: 'done', timingNs: 5,
+          kind: 'tool', id: 'agent-1', name: 'Agent', summary: '', state: 'done', timingNs: 5,
           displayOutput: 'AGENT-RESULT', startedAt: 0, children: [
             { kind: 'text', id: '', text: 'inner child text' },
             {
-              kind: 'tool', id: 'inner-1', name: 'Edit', summary: '', isSearch: false, isRead: false,
-              isList: false, isLsp: false, isWeb: false, isTask: false, state: 'done', timingNs: 1,
+              kind: 'tool', id: 'inner-1', name: 'Edit', summary: '', state: 'done', timingNs: 1,
               displayOutput: 'INNER-OUTPUT', startedAt: 0, children: [],
             },
           ],
@@ -6405,8 +6360,7 @@ describe('chat mutation kills: subtree auto-fetch geometry', () => {
       type: 'history',
       messages: [],
       stream: [{
-        kind: 'tool', id: 't1', name: 'Agent', summary: '', isSearch: false, isRead: false,
-        isList: false, isLsp: false, isWeb: false, isTask: false, state: 'running', timingNs: 0,
+        kind: 'tool', id: 't1', name: 'Agent', summary: '', state: 'running', timingNs: 0,
         displayOutput: '', startedAt: Date.now(), truncated, truncatedCursor: cursor, children: [],
       }],
       nextCursor: '', hasMore: false, busy: true,
@@ -7469,14 +7423,12 @@ describe('chat mutation kills: subtree page merge', () => {
       type: 'history',
       messages: [],
       stream: [{
-        kind: 'tool', id: 't1', name: 'Agent', summary: '', isSearch: false, isRead: false,
-        isList: false, isLsp: false, isWeb: false, isTask: false, state: 'running', timingNs: 0,
+        kind: 'tool', id: 't1', name: 'Agent', summary: '', state: 'running', timingNs: 0,
         displayOutput: '', startedAt: Date.now(), truncated: 5, truncatedCursor: 'anc',
         children: [
           { kind: 'text', id: '', text: 'seam' },
           {
-            kind: 'tool', id: 'c1', name: 'Read', summary: '', isSearch: false, isRead: false,
-            isList: false, isLsp: false, isWeb: false, isTask: false, state: 'done', timingNs: 1,
+            kind: 'tool', id: 'c1', name: 'Read', summary: '', state: 'done', timingNs: 1,
             displayOutput: 'C1 OUTPUT', startedAt: 0, children: [],
           },
         ],
@@ -7490,13 +7442,11 @@ describe('chat mutation kills: subtree page merge', () => {
       blockID: 't1',
       children: [
         {
-          kind: 'tool', id: 'c2', name: 'Read', summary: '', isSearch: false, isRead: false,
-          isList: false, isLsp: false, isWeb: false, isTask: false, state: 'done', timingNs: 1,
+          kind: 'tool', id: 'c2', name: 'Read', summary: '', state: 'done', timingNs: 1,
           displayOutput: 'C2 OUTPUT', startedAt: 0, children: [],
         },
         {
-          kind: 'tool', id: 'c1', name: 'Read', summary: '', isSearch: false, isRead: false,
-          isList: false, isLsp: false, isWeb: false, isTask: false, state: 'done', timingNs: 1,
+          kind: 'tool', id: 'c1', name: 'Read', summary: '', state: 'done', timingNs: 1,
           displayOutput: 'C1 OUTPUT DUP', startedAt: 0, children: [],
         },
         { kind: 'text', id: '', text: 'seam' },
@@ -7964,19 +7914,6 @@ describe('chat mutation kills: residual wiring', () => {
     dispatch({ type: 'connect_status', connected: true })
     dispatchEvents([{ type: 'tool_start', tool_use: { id: 't1', name: 'Bash' } }])
     expect(dbg).toHaveBeenCalledWith(expect.stringContaining('reason=tool_start_fallback'))
-  })
-
-  it('tool_run does not mark a non-collapsible tool', () => {
-    mount()
-    dispatch({ type: 'connect_status', connected: true })
-    setTextarea('q')
-    pressEnter()
-    dispatchEvents([
-      { type: 'query_start' },
-      { type: 'tool_start', tool_use: { id: 't1', name: 'Bash' } },
-      { type: 'tool_run', tool_use: { id: 't1' } },
-    ])
-    expect((document.querySelector('[data-tool-root]') as HTMLElement).hasAttribute('data-collapsible')).toBe(false)
   })
 
   it('abort rewound with text and echo content commits the turn', () => {
@@ -8858,11 +8795,9 @@ describe('chat mutation kills: final residuals', () => {
     mount()
     dispatch({ type: 'connect_status', connected: true })
     page0([{
-      kind: 'tool', id: 'agent-1', name: 'Agent', summary: '', isSearch: false, isRead: false,
-      isList: false, isLsp: false, isWeb: false, isTask: false, state: 'running', timingNs: 0,
+      kind: 'tool', id: 'agent-1', name: 'Agent', summary: '', state: 'running', timingNs: 0,
       displayOutput: '', startedAt: Date.now(), children: [{
-        kind: 'tool', id: 'inner-1', name: 'Edit', summary: '', isSearch: false, isRead: false,
-        isList: false, isLsp: false, isWeb: false, isTask: false, state: 'running', timingNs: 0,
+        kind: 'tool', id: 'inner-1', name: 'Edit', summary: '', state: 'running', timingNs: 0,
         displayOutput: '', startedAt: Date.now(), children: [],
       }],
     }], true)
@@ -9094,8 +9029,7 @@ describe('chat mutation kills: closing stragglers', () => {
       type: 'history',
       messages: [],
       stream: [{
-        kind: 'tool', id: 't-old', name: 'Edit', summary: '', isSearch: false, isRead: false,
-        isList: false, isLsp: false, isWeb: false, isTask: false, state: 'running', timingNs: 0,
+        kind: 'tool', id: 't-old', name: 'Edit', summary: '', state: 'running', timingNs: 0,
         displayOutput: '', startedAt: Date.now(), children: [],
       }],
       nextCursor: '', hasMore: false,
@@ -9216,13 +9150,11 @@ describe('chat mutation kills: residual round two', () => {
       stats: { usage: { input_tokens: 0, output_tokens: 0 } },
     })
   const streamTool = (id: string, children: unknown[], extra: Record<string, unknown> = {}) => ({
-    kind: 'tool', id, name: 'Agent', summary: '', isSearch: false, isRead: false,
-    isList: false, isLsp: false, isWeb: false, isTask: false, state: 'running', timingNs: 0,
+    kind: 'tool', id, name: 'Agent', summary: '', state: 'running', timingNs: 0,
     displayOutput: '', startedAt: 0, truncated: 5, truncatedCursor: 'anc', children, ...extra,
   })
   const childTool = (id: string, name: string, output: string) => ({
-    kind: 'tool', id, name, summary: '', isSearch: false, isRead: false,
-    isList: false, isLsp: false, isWeb: false, isTask: false, state: 'done', timingNs: 1,
+    kind: 'tool', id, name, summary: '', state: 'done', timingNs: 1,
     displayOutput: output, startedAt: 0, children: [],
   })
   const stageFileForSend = () => {
@@ -9676,12 +9608,6 @@ describe('agent brief fold bar + quote integration', () => {
       id: 'ag-snap',
       name: 'Agent',
       summary: '',
-      isSearch: false,
-      isRead: false,
-      isList: false,
-      isLsp: false,
-      isWeb: false,
-      isTask: false,
       state: 'running',
       timingNs: 0,
       displayOutput: '',

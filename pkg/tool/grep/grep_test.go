@@ -909,14 +909,6 @@ func TestRenderResult_UnknownMode(t *testing.T) {
 	}
 }
 
-func TestGrepTool_IsSearchOrRead(t *testing.T) {
-	tt := grep.New()
-	srk := tt.(tool.ToolWithSearchOrRead).IsSearchOrRead(nil)
-	if !srk.IsSearch || srk.IsRead || srk.IsList {
-		t.Errorf("GrepTool.IsSearchOrRead() = %+v, want {IsSearch:true}", srk)
-	}
-}
-
 func TestGrep_DecodeResult_ArrayForm(t *testing.T) {
 	t.Parallel()
 

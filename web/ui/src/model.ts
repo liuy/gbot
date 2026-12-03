@@ -11,12 +11,6 @@ export type Block =
 			id: string
 			name: string
 			summary: string
-			isSearch: boolean
-			isRead: boolean
-			isList: boolean
-			isLsp: boolean
-			isWeb: boolean
-			isTask: boolean
 			state: 'running' | 'done' | 'error'
 			timingNs: number
 			displayOutput: string

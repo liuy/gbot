@@ -158,23 +158,6 @@ func TestBashTool_MaxResultSizeIs30k(t *testing.T) {
 	}
 }
 
-// Dropping IsSearchOrRead_ from the ToolDef removes the ToolWithSearchOrRead
-// interface implementation entirely — the type assertion must still hold. The
-// assertion runs on the Tool interface value: the *Bash handle forwards the
-// optional surface via promotion, so it must survive the wrapper too.
-func TestBashTool_ImplementsSearchOrRead(t *testing.T) {
-	t.Parallel()
-	var tt tool.Tool = New(nil)
-	sr, ok := tt.(tool.ToolWithSearchOrRead)
-	if !ok {
-		t.Fatal("Bash tool must implement ToolWithSearchOrRead")
-	}
-	kind := sr.IsSearchOrRead(json.RawMessage(`{"command":"grep needle hay.go"}`))
-	if !kind.IsSearch {
-		t.Errorf("IsSearchOrRead(grep …) = %+v, want IsSearch=true", kind)
-	}
-}
-
 // ---------------------------------------------------------------------------
 // RenderResult / DecodeResult
 // ---------------------------------------------------------------------------

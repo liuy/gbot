@@ -327,11 +327,10 @@ func waitForCallCount(t *testing.T, mp *mockProvider, target int, timeout time.D
 // ---------------------------------------------------------------------------
 
 type mockTool struct {
-	name     string
-	callFn   func(ctx context.Context, input json.RawMessage, tctx *tool.ToolUseContext) (*tool.ToolResult, error)
-	descFn   func(json.RawMessage) (string, error)
-	enabled  bool
-	isSearch bool
+	name    string
+	callFn  func(ctx context.Context, input json.RawMessage, tctx *tool.ToolUseContext) (*tool.ToolResult, error)
+	descFn  func(json.RawMessage) (string, error)
+	enabled bool
 }
 
 func (t *mockTool) Name() string      { return t.name }
@@ -354,12 +353,9 @@ func (t *mockTool) Call(ctx context.Context, input json.RawMessage, tctx *tool.T
 func (t *mockTool) CheckPermissions(json.RawMessage, *tool.ToolUseContext) types.PermissionResult {
 	return types.PermissionAllowDecision{}
 }
-func (t *mockTool) IsReadOnly(json.RawMessage) bool        { return true }
-func (t *mockTool) IsDestructive(json.RawMessage) bool     { return false }
-func (t *mockTool) IsConcurrencySafe(json.RawMessage) bool { return true }
-func (t *mockTool) IsSearchOrRead(input json.RawMessage) tool.SearchReadKind {
-	return tool.SearchReadKind{IsSearch: t.isSearch}
-}
+func (t *mockTool) IsReadOnly(json.RawMessage) bool           { return true }
+func (t *mockTool) IsDestructive(json.RawMessage) bool        { return false }
+func (t *mockTool) IsConcurrencySafe(json.RawMessage) bool    { return true }
 func (t *mockTool) IsEnabled() bool                           { return t.enabled }
 func (t *mockTool) InterruptBehavior() tool.InterruptBehavior { return tool.InterruptCancel }
 func (t *mockTool) Prompt() string                            { return "" }
@@ -1440,147 +1436,6 @@ func TestQuery_ToolUseStartEvent(t *testing.T) {
 				t.Errorf("expected tool use name my_tool, got %s", evt.ToolUse.Name)
 			}
 		}
-	}
-}
-
-func TestQuery_ToolStartIncludesIsSearch(t *testing.T) {
-	t.Parallel()
-
-	// Use a tool that implements ToolWithSearchOrRead and returns IsSearch=true.
-	mp := &mockProvider{}
-	mp.addResponse(toolUseStreamEvents("test-model", "tu_1", "search_tool", `{}`), nil)
-	mp.addResponse(textStreamEvents("test-model", "Done."), nil)
-
-	ec := newEventCollector()
-	mt := &mockTool{name: "search_tool", enabled: true, isSearch: true}
-	eng := New(&Params{
-		Provider:   mp,
-		Dispatcher: ec,
-		ToolsProvider: func() map[string]tool.Tool {
-			return map[string]tool.Tool{mt.Name(): mt}
-		},
-		Model:  "test-model",
-		Logger: slog.Default(),
-	})
-	t.Cleanup(func() { eng.Close() })
-
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-
-	result := eng.QuerySync(ctx, "test", "")
-	if result.Error != nil {
-		t.Fatalf("unexpected error: %v", result.Error)
-	}
-	// The tool_start event should include IsSearch=true so the client
-	// can mark the tool as collapsible for grouping.
-	toolStartEvents := ec.FindEvents(types.EventToolStart)
-	if len(toolStartEvents) == 0 {
-		t.Fatal("expected EventToolStart event")
-	}
-	found := false
-	for _, evt := range toolStartEvents {
-		if evt.ToolUse != nil && evt.ToolUse.Name == "search_tool" {
-			if !evt.ToolUse.IsSearch {
-				t.Errorf("tool_start for search_tool should have IsSearch=true, got false")
-			}
-			found = true
-			break
-		}
-	}
-	if !found {
-		t.Error("search_tool tool_start event not found")
-	}
-}
-
-func TestQuery_TaskToolStartEndIncludesIsTask(t *testing.T) {
-	t.Parallel()
-
-	mp := &mockProvider{}
-	mp.addResponse(toolUseStreamEvents("test-model", "tu_1", "Task", `{"action":"create","subject":"Fix login","description":"x"}`), nil)
-	mp.addResponse(toolUseStreamEvents("test-model", "tu_2", "Grep", `{}`), nil)
-	mp.addResponse(textStreamEvents("test-model", "Done."), nil)
-
-	ec := newEventCollector()
-	mt := &mockTool{name: "Grep", enabled: true, isSearch: true}
-	eng := New(&Params{
-		Provider:   mp,
-		Dispatcher: ec,
-		ToolsProvider: func() map[string]tool.Tool {
-			return map[string]tool.Tool{
-				"Task": task.New(task.NewList(t.TempDir()), nil),
-				"Grep": mt,
-			}
-		},
-		Model:  "test-model",
-		Logger: slog.Default(),
-	})
-	t.Cleanup(func() { eng.Close() })
-
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-
-	result := eng.QuerySync(ctx, "test", "")
-	if result.Error != nil {
-		t.Fatalf("unexpected error: %v", result.Error)
-	}
-
-	var taskStart, grepStart *types.ToolUseEvent
-	for _, evt := range ec.FindEvents(types.EventToolStart) {
-		if evt.ToolUse == nil {
-			continue
-		}
-		switch evt.ToolUse.Name {
-		case "Task":
-			taskStart = evt.ToolUse
-		case "Grep":
-			grepStart = evt.ToolUse
-		}
-	}
-	if taskStart == nil {
-		t.Fatal("Task tool_start event not found")
-	}
-	if !taskStart.IsTask {
-		t.Error("tool_start for Task should have IsTask=true, got false")
-	}
-	if taskStart.IsSearch {
-		t.Error("tool_start for Task should have IsSearch=false, got true")
-	}
-	if grepStart == nil {
-		t.Fatal("Grep tool_start event not found")
-	}
-	if grepStart.IsTask {
-		t.Error("tool_start for Grep should have IsTask=false, got true")
-	}
-	if !grepStart.IsSearch {
-		t.Error("tool_start for Grep should have IsSearch=true, got false")
-	}
-
-	foundTaskEnd := false
-	for _, evt := range ec.FindEvents(types.EventToolEnd) {
-		if evt.ToolResult != nil && evt.ToolResult.ToolUseID == "tu_1" {
-			if !evt.ToolResult.IsTask {
-				t.Error("tool_end for Task (tu_1) should have IsTask=true, got false")
-			}
-			foundTaskEnd = true
-		}
-	}
-	if !foundTaskEnd {
-		t.Fatal("Task tool_end event not found")
-	}
-
-	// input_json_delta stamping: the streamed param deltas for the Task call
-	// carry IsTask (coalesced and flushed by the next turn's events).
-	foundTaskParam := false
-	for _, evt := range ec.FindEvents(types.EventToolParamDelta) {
-		if evt.PartialInput != nil && evt.PartialInput.ID == "tu_1" {
-			if !evt.PartialInput.IsTask {
-				t.Errorf("tool_param_delta for Task (tu_1) should have IsTask=true, got %+v", evt.PartialInput)
-			}
-			foundTaskParam = true
-		}
-	}
-	if !foundTaskParam {
-		t.Fatal("Task tool_param_delta event not found")
 	}
 }
 
@@ -5106,50 +4961,6 @@ func TestE2E_Interrupt_DuringToolExecution_MessagePairing(t *testing.T) {
 	}
 }
 
-// searchReadStub implements tool.Tool + ToolWithSearchOrRead for testing.
-type searchReadStub struct {
-	stubTool
-	srk tool.SearchReadKind
-}
-
-func (s *searchReadStub) IsSearchOrRead(json.RawMessage) tool.SearchReadKind {
-	return s.srk
-}
-
-func TestComputeSearchReadKind(t *testing.T) {
-	eng := New(&Params{
-		Logger: slog.Default(),
-		ToolsProvider: func() map[string]tool.Tool {
-			return map[string]tool.Tool{
-				"Grep": &searchReadStub{
-					name: "Grep",
-					srk:  tool.SearchReadKind{IsSearch: true},
-				},
-				"Bash": &stubTool{name: "Bash"},
-			}
-		},
-	})
-	t.Cleanup(func() { eng.Close() })
-
-	// Tool with ToolWithSearchOrRead
-	srk := eng.computeSearchReadKind("Grep", json.RawMessage(`{"pattern":"TODO"}`))
-	if !srk.IsSearch {
-		t.Errorf("Grep: expected IsSearch=true, got %+v", srk)
-	}
-
-	// Tool without ToolWithSearchOrRead
-	srk = eng.computeSearchReadKind("Bash", json.RawMessage(`{"command":"ls"}`))
-	if srk.IsCollapsible() {
-		t.Errorf("Bash: expected zero SearchReadKind, got %+v", srk)
-	}
-
-	// Non-existent tool
-	srk = eng.computeSearchReadKind("NonExistent", nil)
-	if srk.IsCollapsible() {
-		t.Errorf("NonExistent: expected zero SearchReadKind, got %+v", srk)
-	}
-}
-
 func TestSetContextTokens(t *testing.T) {
 	t.Parallel()
 	eng := New(&Params{Provider: &mockProvider{}, Model: "test"})
@@ -8484,12 +8295,10 @@ func TestFlushBuffersCarryMetadata(t *testing.T) {
 
 	eng.emitEvent(types.QueryEvent{Type: types.EventToolParamDelta, PartialInput: &types.PartialInputEvent{
 		ID: "t1", Delta: `{"q":`, Name: "Grep", Summary: "searching",
-		IsSearch: true, IsRead: true, IsList: true, IsLsp: true, IsTask: true,
 	}})
 	eng.emitEvent(types.QueryEvent{Type: types.EventToolOutputDelta, ToolResult: &types.ToolResultEvent{
 		ToolUseID: "t1", DisplayOutput: "out",
-		IsError: true, IsBackground: true, IsSearch: true, IsRead: true,
-		IsList: true, IsLsp: true, IsTask: true,
+		IsError: true, IsBackground: true,
 	}})
 	eng.flushBufs()
 
@@ -8509,18 +8318,14 @@ func TestFlushBuffersCarryMetadata(t *testing.T) {
 	if params.ID != "t1" || params.Delta != `{"q":` || params.Name != "Grep" || params.Summary != "searching" {
 		t.Errorf("param payload = %+v, want the streamed identity", params)
 	}
-	if !params.IsSearch || !params.IsRead || !params.IsList || !params.IsLsp || !params.IsTask {
-		t.Errorf("param classification flags = %+v, want all true", params)
-	}
 	if output == nil {
 		t.Fatal("no tool_output_delta dispatched")
 	}
 	if output.ToolUseID != "t1" || output.DisplayOutput != "out" {
 		t.Errorf("output payload = %+v, want the streamed text", output)
 	}
-	if !output.IsError || !output.IsBackground || !output.IsSearch || !output.IsRead ||
-		!output.IsList || !output.IsLsp || !output.IsTask {
-		t.Errorf("output flags = %+v, want all true", output)
+	if !output.IsError || !output.IsBackground {
+		t.Errorf("output flags = error %v background %v, want both true", output.IsError, output.IsBackground)
 	}
 }
 
@@ -13652,51 +13457,6 @@ func TestCallLLM_StreamEventError_AppendsPartialAndSynthetics(t *testing.T) {
 // TestCallLLM_ToolStartCarriesSearchReadClassification pins the
 // classification fields forwarded on EventToolStart and the coalesced param
 // delta (flushed by the terminal QueryEnd).
-func TestCallLLM_ToolStartCarriesSearchReadClassification(t *testing.T) {
-	t.Parallel()
-
-	classified := &fakeTool{name: "Grep"}
-	classified.searchRead = &tool.SearchReadKind{IsSearch: true, IsRead: true, IsList: true, IsLsp: true, IsTask: true}
-
-	ec := newEventCollector()
-	mp := &mockProvider{}
-	mp.addResponse(toolUseStreamEvents("m", "tu_cl1", "Grep", `{"pattern":"sentinel-pattern"}`), nil)
-	mp.addResponse(textStreamEvents("m", "done"), nil)
-	eng := New(&Params{
-		Provider: mp, Model: "m", Dispatcher: ec, Logger: silentLogger(),
-		ToolsProvider: func() map[string]tool.Tool { return map[string]tool.Tool{"Grep": classified} },
-	})
-	t.Cleanup(func() { eng.Close() })
-
-	if res := eng.QuerySync(context.Background(), "q", ""); res.Error != nil {
-		t.Fatalf("query: %v", res.Error)
-	}
-	starts := ec.FindEvents(types.EventToolStart)
-	if len(starts) != 1 {
-		t.Fatalf("tool_start events = %d, want 1", len(starts))
-	}
-	tu := starts[0].ToolUse
-	if !tu.IsSearch || !tu.IsRead || !tu.IsList || !tu.IsLsp || !tu.IsTask {
-		t.Errorf("tool_start classification = search:%v read:%v list:%v lsp:%v task:%v, want all true",
-			tu.IsSearch, tu.IsRead, tu.IsList, tu.IsLsp, tu.IsTask)
-	}
-	var deltas []types.QueryEvent
-	for _, ev := range ec.Events() {
-		if ev.Type == types.EventToolParamDelta && ev.PartialInput != nil && ev.PartialInput.ID == "tu_cl1" && ev.PartialInput.Delta != "" {
-			deltas = append(deltas, ev)
-		}
-	}
-	if len(deltas) == 0 {
-		t.Fatal("no param delta with payload for tu_cl1 — the coalesced buffer must flush at query end")
-	}
-	pi := deltas[len(deltas)-1].PartialInput
-	if !strings.Contains(pi.Delta, "sentinel-pattern") {
-		t.Errorf("param delta payload = %q, want the streamed input JSON", pi.Delta)
-	}
-	if pi.Name != "Grep" || !pi.IsSearch || !pi.IsRead {
-		t.Errorf("param delta = name:%q search:%v read:%v, want Grep with the tool's classification", pi.Name, pi.IsSearch, pi.IsRead)
-	}
-}
 
 // TestCallLLM_MalformedDeltaIndexIgnored pins the accumulator-bound guard:
 // input_json_delta for an index with no open tool block is dropped without
@@ -17499,5 +17259,67 @@ func TestRunTurns_TurnBoundaryPersistGuardQuiet(t *testing.T) {
 	}
 	if n := count("", false); n != 1 {
 		t.Errorf("skip-persistence records for a sessionless engine = %d, want exactly 1 (exit defer only)", n)
+	}
+}
+
+// TestQuery_ToolStartAndParamDeltaCarryIdentity pins every field on the two
+// streaming wire events: tool_start must carry ID/Name/Input/Summary from the
+// content_block_start block, and the coalesced tool_param_delta must carry
+// ID/Name plus the concatenated Delta and the engine summary.
+func TestQuery_ToolStartAndParamDeltaCarryIdentity(t *testing.T) {
+	t.Parallel()
+	mp := &mockProvider{}
+	events := []llm.StreamEvent{
+		{Type: "message_start", Message: &llm.MessageStart{Model: "test-model", Usage: types.Usage{InputTokens: 1}}},
+		{Type: "content_block_start", Index: 0, ContentBlock: &types.ContentBlock{
+			Type: types.ContentTypeToolUse, ID: "tu_x", Name: "Grep", Input: json.RawMessage(`{"seed":1}`),
+		}},
+		{Type: "content_block_delta", Index: 0, Delta: &llm.StreamDelta{Type: "input_json_delta", PartialJSON: `{"pattern":"q`}},
+		{Type: "content_block_delta", Index: 0, Delta: &llm.StreamDelta{Type: "input_json_delta", PartialJSON: `uery"}`}},
+		{Type: "content_block_stop", Index: 0},
+		{Type: "message_delta", DeltaMsg: &llm.MessageDelta{StopReason: "tool_use"}, Usage: &types.Usage{OutputTokens: 1}},
+		{Type: "message_stop"},
+	}
+	mp.addResponse(events, nil)
+	mp.addResponse(textStreamEvents("test-model", "Done."), nil)
+	mt := &mockTool{name: "Grep", enabled: true}
+	ec := newEventCollector()
+	eng := New(&Params{
+		Provider:      mp,
+		Dispatcher:    ec,
+		ToolsProvider: func() map[string]tool.Tool { return map[string]tool.Tool{"Grep": mt} },
+		Model:         "test-model",
+		Logger:        slog.Default(),
+	})
+	t.Cleanup(func() { eng.Close() })
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if result := eng.QuerySync(ctx, "q", ""); result.Error != nil {
+		t.Fatalf("unexpected error: %v", result.Error)
+	}
+	starts := ec.FindEvents(types.EventToolStart)
+	if len(starts) == 0 || starts[0].ToolUse == nil {
+		t.Fatal("no tool_start event")
+	}
+	tu := starts[0].ToolUse
+	if tu.ID != "tu_x" || tu.Name != "Grep" {
+		t.Errorf("tool_start identity = %q/%q, want tu_x/Grep", tu.ID, tu.Name)
+	}
+	if string(tu.Input) != `{"seed":1}` {
+		t.Errorf("tool_start Input = %q, want the content_block_start input", string(tu.Input))
+	}
+	if tu.Summary == "" {
+		t.Error("tool_start Summary = empty, want the engine-computed summary")
+	}
+	deltas := ec.FindEvents(types.EventToolParamDelta)
+	if len(deltas) == 0 || deltas[0].PartialInput == nil {
+		t.Fatal("no tool_param_delta event")
+	}
+	pd := deltas[len(deltas)-1].PartialInput
+	if pd.ID != "tu_x" {
+		t.Errorf("param_delta ID = %q, want tu_x", pd.ID)
+	}
+	if pd.Delta != `{"pattern":"query"}` {
+		t.Errorf("param_delta Delta = %q, want the concatenated partial JSON", pd.Delta)
 	}
 }

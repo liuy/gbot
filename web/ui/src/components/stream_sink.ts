@@ -7,7 +7,6 @@
 
 import type { Block } from '../model'
 import { findBlock } from './event_blocks'
-import { isCollapsibleBlock } from '../utils'
 import { renderMarkdown } from '../markdown'
 import { morphHtml } from '../morph'
 import {
@@ -32,7 +31,6 @@ import {
   refreshThinkingLabel,
   expandToolChildrenForRunning,
   collapseToolChildrenOnDone,
-  markToolCollapsible,
 } from './stream_dom'
 import { createStreamHydration } from './stream_hydration'
 
@@ -373,7 +371,6 @@ export function createFeedSink(opts: FeedSinkOptions): FeedSinkHandle {
       // patch the box in here (before the children expand below reveals it).
       if (b.brief) appendToolBrief(handles, b.brief)
       if (b.displayOutput) setToolOutput(handles, b.displayOutput)
-      if (isCollapsibleBlock(b)) markToolCollapsible(handles.root)
       if (b.children && b.children.length > 0) expandToolChildrenForRunning(handles)
       pinIfFollowing()
       return

@@ -11,7 +11,6 @@ import (
 
 	"github.com/liuy/gbot/pkg/engine"
 	"github.com/liuy/gbot/pkg/memory/short"
-	"github.com/liuy/gbot/pkg/tool"
 	"github.com/liuy/gbot/pkg/types"
 )
 
@@ -305,9 +304,52 @@ func TestActiveRepl_ValueCopy_PreservesAdapterPointer(t *testing.T) {
 	}
 }
 
-// Ensure types/tool are referenced for the drain-fn tests.
+// Ensure types is referenced for the drain-fn tests.
 var _ = types.RoleAssistant
-var _ = tool.SearchReadKind{}
+
+// TestMultiEngine_BackgroundDrainTopLevelToolOnly pins the drain guard: a
+// top-level tool_start must create the pending tool on the background repl
+// (with its identity fields), while a sub-agent tool_start must not (its
+// parent tool does not exist in the background repl's top-level blocks).
+func TestMultiEngine_BackgroundDrainTopLevelToolOnly(t *testing.T) {
+	t.Parallel()
+	a, _, _ := newMultiEngineIntegrationApp(t)
+	e2VS := a.engineMgr.Get("e2")
+	if e2VS == nil {
+		t.Fatal("e2 view state not found")
+	}
+	e2Repl := e2VS.Repl.(replSnapshotAdapter).r
+	drain := a.buildBackgroundDrainFn(e2VS)
+	drain(turnStartMsg{})
+	drain(toolStartMsg{ID: "t-top", Name: "Grep", Summary: "pattern", Input: `{"pattern":"x"}`})
+	tcv := e2Repl.FindToolView("t-top")
+	if tcv == nil {
+		t.Fatal("top-level tool_start did not create the pending tool on the background repl")
+	}
+	if tcv.Name != "Grep" || tcv.Summary != "pattern" || tcv.Input != `{"pattern":"x"}` {
+		t.Errorf("drained tool view = %+v, want identity fields carried", tcv)
+	}
+	if tcv.Done {
+		t.Error("drained tool must still be running")
+	}
+	// Sub-agent tool_start: no parent in the background repl — must not
+	// create a top-level pending tool.
+	drain(toolStartMsg{ID: "t-sub", Name: "Grep", Agent: &types.AgentMeta{ParentToolUseID: "ghost"}})
+	if tcv := e2Repl.FindToolView("t-sub"); tcv != nil {
+		t.Errorf("sub-agent tool_start leaked a top-level pending tool: %+v", tcv)
+	}
+	// Top-level param delta updates the pending tool's summary/input.
+	drain(toolParamDeltaMsg{ID: "t-top", Delta: `{"a":1}`, Summary: "pattern x"})
+	if tcv := e2Repl.FindToolView("t-top"); tcv == nil || tcv.Summary != "pattern x" || tcv.Input != `{"a":1}` {
+		t.Errorf("drained param delta not applied: %+v", tcv)
+	}
+	// A sub-agent param delta whose ID collides with a top-level pending tool
+	// must NOT be applied — the Agent!=nil guard keeps it out of the top path.
+	drain(toolParamDeltaMsg{ID: "t-top", Delta: `{"b":2}`, Summary: "sub summary", Agent: &types.AgentMeta{ParentToolUseID: "ghost"}})
+	if tcv := e2Repl.FindToolView("t-top"); tcv == nil || tcv.Summary != "pattern x" {
+		t.Errorf("sub-agent param delta leaked into the top-level tool: %+v", tcv)
+	}
+}
 
 // TestMultiEngine_SwitchRendersCorrectHistory is the end-to-end regression
 // test for engine switching. It builds a three-engine timeline:
@@ -538,8 +580,7 @@ func TestMultiEngine_BackgroundStreaming_StatusAndAccumulatedOutput(t *testing.T
 	// streaming=true), then toolStartMsg → PendingToolStarted. Doing it
 	// directly avoids pulling in Update() plumbing for the setup.
 	e2Repl.StartQuery()
-	e2Repl.PendingToolStarted("tool-bg", "Bash", "make check", "",
-		tool.SearchReadKind{})
+	e2Repl.PendingToolStarted("tool-bg", "Bash", "make check", "")
 	if !e2Repl.IsStreaming() {
 		t.Fatalf("precondition: e2 should be streaming after StartQuery, got streaming=%v", e2Repl.IsStreaming())
 	}
@@ -582,47 +623,5 @@ func TestMultiEngine_BackgroundStreaming_StatusAndAccumulatedOutput(t *testing.T
 		if !strings.Contains(tcv.Output, want) {
 			t.Errorf("e2 tool output missing %q after switch-back; got: %q", want, tcv.Output)
 		}
-	}
-}
-
-// TestMultiEngine_BackgroundFlagPlumbing feeds tool messages with every
-// SearchReadKind flag set through the background-engine drain path and
-// verifies each copy site (tool_start / tool_param_delta / tool_end) lands
-// the full struct on the background engine's tool views. Each message
-// introduces the flags itself so a broken copy cannot be masked by an
-// earlier one.
-func TestMultiEngine_BackgroundFlagPlumbing(t *testing.T) {
-	t.Parallel()
-	allFlags := tool.SearchReadKind{IsSearch: true, IsRead: true, IsList: true, IsLsp: true, IsTask: true}
-	a, _, _ := newMultiEngineIntegrationApp(t)
-	e2VS := a.engineMgr.Get("e2")
-	if e2VS == nil {
-		t.Fatal("e2 view state not found")
-	}
-	e2Repl := e2VS.Repl.(replSnapshotAdapter).r
-	drain := a.buildBackgroundDrainFn(e2VS)
-
-	drain(turnStartMsg{})
-
-	// tool_start copy carries every flag.
-	drain(toolStartMsg{ID: "t-bg-1", Name: "Task", IsSearch: true, IsRead: true, IsList: true, IsLsp: true, IsTask: true})
-	if tcv := e2Repl.FindToolView("t-bg-1"); tcv == nil || tcv.SearchRead != allFlags {
-		t.Errorf("tool_start: background flags lost, view=%+v", tcv)
-	}
-
-	// tool_param_delta copy: flags first arrive here.
-	drain(toolStartMsg{ID: "t-bg-2", Name: "Task"})
-	drain(toolParamDeltaMsg{ID: "t-bg-2", Delta: `{"`, Summary: "create", IsSearch: true, IsRead: true, IsList: true, IsLsp: true, IsTask: true})
-	if tcv := e2Repl.FindToolView("t-bg-2"); tcv == nil || tcv.SearchRead != allFlags {
-		t.Errorf("param_delta: background flags lost, view=%+v", tcv)
-	}
-
-	// tool_end copy: flags first arrive here.
-	drain(toolStartMsg{ID: "t-bg-3", Name: "Task"})
-	drain(toolEndMsg{ToolUseID: "t-bg-3", Output: "Created: #1", IsSearch: true, IsRead: true, IsList: true, IsLsp: true, IsTask: true})
-	if tcv := e2Repl.FindToolView("t-bg-3"); tcv == nil || tcv.SearchRead != allFlags {
-		t.Errorf("tool_end: background flags lost, view=%+v", tcv)
-	} else if !tcv.Done {
-		t.Error("tool_end: background tool should be Done")
 	}
 }

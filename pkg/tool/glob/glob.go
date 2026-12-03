@@ -117,9 +117,6 @@ func New() tool.Tool {
 			}
 			return &o, nil
 		},
-		IsSearchOrRead_: func(json.RawMessage) tool.SearchReadKind {
-			return tool.SearchReadKind{IsSearch: true}
-		},
 		FormatWireBlocks_: func(data any) []types.ContentBlock {
 			out, ok := data.(*Output)
 			if !ok {

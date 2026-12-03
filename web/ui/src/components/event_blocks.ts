@@ -51,12 +51,6 @@ export function applyStreamEvent(blocks: Block[], target: Block[] | null, e: Que
         // reconnect. Streaming providers deliver the type at tool_run.
         name: agentToolDisplayName(tu.name, tu.input),
         summary: tu.summary ?? '',
-        isSearch: !!tu.is_search,
-        isRead: !!tu.is_read,
-        isList: !!tu.is_list,
-        isLsp: !!tu.is_lsp,
-        isTask: !!tu.is_task,
-        isWeb: tu.name === 'Web',
         state: 'running',
         timingNs: 0,
         displayOutput: '',
@@ -94,11 +88,6 @@ export function applyStreamEvent(blocks: Block[], target: Block[] | null, e: Que
       const b = findBlock(blocks, e.partial_input.id)
       if (!b) return false
       if (e.partial_input.summary) b.summary = e.partial_input.summary
-      if (e.partial_input.is_search) b.isSearch = true
-      if (e.partial_input.is_read) b.isRead = true
-      if (e.partial_input.is_list) b.isList = true
-      if (e.partial_input.is_lsp) b.isLsp = true
-      if (e.partial_input.is_task) b.isTask = true
       return true
     }
     case 'tool_output_delta': {
@@ -114,11 +103,6 @@ export function applyStreamEvent(blocks: Block[], target: Block[] | null, e: Que
       if (!b) return false
       b.state = e.tool_result.is_error ? 'error' : 'done'
       b.displayOutput = e.tool_result.display_output ?? ''
-      if (e.tool_result.is_search) b.isSearch = true
-      if (e.tool_result.is_read) b.isRead = true
-      if (e.tool_result.is_list) b.isList = true
-      if (e.tool_result.is_lsp) b.isLsp = true
-      if (e.tool_result.is_task) b.isTask = true
       b.timingNs = (Date.now() - b.startedAt) * 1e6
       // Agent tool: streamed children are superseded by the final result —
       // the server cache clears them on tool_end, so the live path must

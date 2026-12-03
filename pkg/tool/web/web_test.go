@@ -1006,29 +1006,6 @@ func TestNew_RenderResult_StringAndDefault(t *testing.T) {
 	}
 }
 
-func TestNew_IsSearchOrRead(t *testing.T) {
-	tl := New(nil)
-	type searchOrReader interface {
-		IsSearchOrRead(input json.RawMessage) interface{ IsCollapsible() bool }
-	}
-	// The Tool interface returns SearchReadKind; verify via concrete cast.
-	type searchOrReadConcrete interface {
-		IsSearchOrRead(input json.RawMessage) tool.SearchReadKind
-	}
-	_ = searchOrReader(nil) // keep interface name referenced
-	r, ok := tl.(searchOrReadConcrete)
-	if !ok {
-		t.Fatalf("tool must implement IsSearchOrRead")
-	}
-	kind := r.IsSearchOrRead(json.RawMessage(`{"query": "test"}`))
-	if !kind.IsSearch {
-		t.Errorf("IsSearchOrRead().IsSearch = false, want true")
-	}
-	if kind.IsRead || kind.IsList {
-		t.Errorf("IsRead/IsList should be false")
-	}
-}
-
 func TestExecuteFetch_TruncationNote(t *testing.T) {
 	// Serve a body exceeding MaxBytes so LoadPage marks Truncated=true; the
 	// 50MB body also exceeds MaxOutputChars, so both truncation notes must

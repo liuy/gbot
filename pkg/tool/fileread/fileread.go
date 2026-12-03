@@ -324,9 +324,6 @@ func New() tool.Tool {
 			}
 			return nil, fmt.Errorf("fileread: no decodable block in array form")
 		},
-		IsSearchOrRead_: func(json.RawMessage) tool.SearchReadKind {
-			return tool.SearchReadKind{IsRead: true}
-		},
 		FormatWireBlocks_: func(data any) []types.ContentBlock {
 			// Source: FileReadTool.ts mapToolResultToToolResultBlockParam —
 			// image → image block; text → line-numbered content / warnings;

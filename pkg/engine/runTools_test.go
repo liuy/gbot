@@ -2843,15 +2843,14 @@ func (c *emitRecorder) askTap() (chan *types.AskEvent, func(types.QueryEvent)) {
 
 // fakeTool is a configurable tool.Tool for the pins below.
 type fakeTool struct {
-	name       string
-	safe       bool
-	panicSafe  bool
-	callFn     func(ctx context.Context, input json.RawMessage, tctx *tool.ToolUseContext) (*tool.ToolResult, error)
-	renderFn   func(any) string
-	maxSize    int
-	interrupt  tool.InterruptBehavior
-	deferred   bool
-	searchRead *tool.SearchReadKind
+	name      string
+	safe      bool
+	panicSafe bool
+	callFn    func(ctx context.Context, input json.RawMessage, tctx *tool.ToolUseContext) (*tool.ToolResult, error)
+	renderFn  func(any) string
+	maxSize   int
+	interrupt tool.InterruptBehavior
+	deferred  bool
 }
 
 func (t *fakeTool) Name() string                                { return t.name }
@@ -2890,12 +2889,6 @@ func (t *fakeTool) RenderResult(data any) string {
 		return t.renderFn(data)
 	}
 	return ""
-}
-func (t *fakeTool) IsSearchOrRead(json.RawMessage) tool.SearchReadKind {
-	if t.searchRead != nil {
-		return *t.searchRead
-	}
-	return tool.SearchReadKind{}
 }
 
 // slogCapture captures the package-level slog output for the pins that assert a
@@ -4508,8 +4501,7 @@ func TestSuccessEventShape(t *testing.T) {
 	t.Parallel()
 	toolx := &fakeTool{
 		name: "ptest_ok", safe: true,
-		renderFn:   func(any) string { return "rendered result" },
-		searchRead: &tool.SearchReadKind{IsSearch: true, IsRead: true, IsList: true, IsLsp: true, IsTask: true},
+		renderFn: func(any) string { return "rendered result" },
 		callFn: func(context.Context, json.RawMessage, *tool.ToolUseContext) (*tool.ToolResult, error) {
 			return &tool.ToolResult{Data: "payload", NewMessages: []types.Message{calibTextMessage("injected")}}, nil
 		},
@@ -4531,9 +4523,6 @@ func TestSuccessEventShape(t *testing.T) {
 	}
 	if tr.IsError || tr.IsBackground {
 		t.Errorf("flags = error %v background %v, want both false", tr.IsError, tr.IsBackground)
-	}
-	if !tr.IsSearch || !tr.IsRead || !tr.IsList || !tr.IsLsp || !tr.IsTask {
-		t.Errorf("kind flags = %+v, want search/read/list/lsp/task all true", tr)
 	}
 	if tr.Duration <= 0 || tr.Duration > time.Second {
 		t.Errorf("Duration = %v, want the call's wall time", tr.Duration)

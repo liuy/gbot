@@ -264,19 +264,17 @@ func TestEmitEvent_CoalescesToolParamDeltas(t *testing.T) {
 	eng.emitEvent(types.QueryEvent{
 		Type: types.EventToolParamDelta,
 		PartialInput: &types.PartialInputEvent{
-			ID:     "tool_1",
-			Name:   "Bash",
-			Delta:  `{"command":"`,
-			IsTask: true,
+			ID:    "tool_1",
+			Name:  "Bash",
+			Delta: `{"command":"`,
 		},
 	})
 	eng.emitEvent(types.QueryEvent{
 		Type: types.EventToolParamDelta,
 		PartialInput: &types.PartialInputEvent{
-			ID:     "tool_1",
-			Name:   "Bash",
-			Delta:  `echo hi"}`,
-			IsTask: true,
+			ID:    "tool_1",
+			Name:  "Bash",
+			Delta: `echo hi"}`,
 		},
 	})
 
@@ -305,9 +303,6 @@ func TestEmitEvent_CoalescesToolParamDeltas(t *testing.T) {
 	if md.events[0].PartialInput.Delta != wantDelta {
 		t.Errorf("coalesced param delta = %q, want %q", md.events[0].PartialInput.Delta, wantDelta)
 	}
-	if !md.events[0].PartialInput.IsTask {
-		t.Error("coalesced param delta lost IsTask metadata")
-	}
 	if md.events[1].Type != types.EventToolStart {
 		t.Fatalf("second event should be tool_start, got %s", md.events[1].Type)
 	}
@@ -334,8 +329,6 @@ func TestEmitEvent_CoalescesToolOutputDeltas(t *testing.T) {
 		ToolResult: &types.ToolResultEvent{
 			ToolUseID:     "tool_1",
 			DisplayOutput: "line1\nline2",
-			IsSearch:      true,
-			IsTask:        true,
 		},
 	})
 	eng.emitEvent(types.QueryEvent{
@@ -344,8 +337,6 @@ func TestEmitEvent_CoalescesToolOutputDeltas(t *testing.T) {
 		ToolResult: &types.ToolResultEvent{
 			ToolUseID:     "tool_1",
 			DisplayOutput: "line2\nline3",
-			IsSearch:      true,
-			IsTask:        true,
 		},
 	})
 
@@ -370,12 +361,6 @@ func TestEmitEvent_CoalescesToolOutputDeltas(t *testing.T) {
 	wantOutput := "line2\nline3"
 	if md.events[0].ToolResult.DisplayOutput != wantOutput {
 		t.Errorf("coalesced output = %q, want %q", md.events[0].ToolResult.DisplayOutput, wantOutput)
-	}
-	if !md.events[0].ToolResult.IsSearch {
-		t.Error("coalesced output lost IsSearch metadata")
-	}
-	if !md.events[0].ToolResult.IsTask {
-		t.Error("coalesced output lost IsTask metadata")
 	}
 	if md.events[0].Agent == nil || md.events[0].Agent.JobID != "job-x" {
 		t.Errorf("coalesced output Agent tag must survive the flush, got %+v", md.events[0].Agent)

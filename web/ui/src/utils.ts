@@ -4,40 +4,6 @@ import { popupPanel, anchoredPopup } from './styles/recipes'
 import type { Block } from './model'
 import { createElement } from './dom'
 
-export interface ToolClassification {
-  isSearch: boolean
-  isRead: boolean
-  isList: boolean
-  isLsp: boolean
-  isWeb: boolean
-  isTask: boolean
-  isRepl: boolean
-}
-
-// Pure name→flags lookup. isList is never set here — list-ness only comes
-// from the backend `is_list` flag (Bash ls/tree/du), so callers OR it in
-// at the merge sites (history replay / tool_start / tool_param_delta /
-// tool_end). Backend always sends 'Lsp' (pkg/tool/lsp/lsp.go Name_).
-export function classifyTool(name: string): ToolClassification {
-  switch (name) {
-    case 'Read':
-      return { isRead: true, isSearch: false, isList: false, isLsp: false, isWeb: false, isTask: false, isRepl: false }
-    case 'Grep':
-    case 'Glob':
-      return { isSearch: true, isRead: false, isList: false, isLsp: false, isWeb: false, isTask: false, isRepl: false }
-    case 'Lsp':
-      return { isLsp: true, isSearch: false, isRead: false, isList: false, isWeb: false, isTask: false, isRepl: false }
-    case 'Web':
-      return { isWeb: true, isSearch: false, isRead: false, isList: false, isLsp: false, isTask: false, isRepl: false }
-    case 'Task':
-      return { isTask: true, isSearch: false, isRead: false, isList: false, isLsp: false, isWeb: false, isRepl: false }
-    case 'Repl':
-      return { isRepl: true, isSearch: false, isRead: false, isList: false, isLsp: false, isWeb: false, isTask: false }
-    default:
-      return { isSearch: false, isRead: false, isList: false, isLsp: false, isWeb: false, isTask: false, isRepl: false }
-  }
-}
-
 // Mirrors pkg/wui connector.go agentBriefFromInput: the brief box shows the
 // orchestrator's prompt verbatim, capped at 16384 characters with an "..."
 // suffix so live store, server snapshot and history replay stay identical
@@ -149,43 +115,20 @@ export function parseDurationFromOutput(output: unknown): number {
 	return sec * 1e9
 }
 
-// Whether a tool is collapsible (groups with adjacent collapsible tools).
-// Shared by stream_dom.ts (streaming) and chat.ts / stream_blocks.ts (committed).
-// Delegates to classifyTool so the name list has one source of truth.
+// The name list is the single source of truth for collapse on both UIs (the
+// TUI keeps a hand-synced copy in pkg/tui/components.go); the wire carries no
+// collapse signal. Bash is deliberately in: consecutive commands read as one
+// batch. Unknown / custom / MCP names stay standalone blocks.
+const COLLAPSIBLE_TOOL_NAMES = new Set(['Read', 'Grep', 'Glob', 'Lsp', 'Web', 'Task', 'Repl', 'Bash'])
+
 export function isCollapsibleToolName(name: string): boolean {
-  const c = classifyTool(name)
-  return c.isSearch || c.isRead || c.isList || c.isLsp || c.isWeb || c.isTask || c.isRepl
+  return COLLAPSIBLE_TOOL_NAMES.has(name)
 }
 
 // Whether a block should group with adjacent collapsible tool blocks.
-// Kept separate from isCollapsibleToolName because tool_start's buildToolBlock
-// doesn't call classifyTool (backend may not have sent flags yet at creation),
-// so the OR-with-name fallback covers tools marked collapsible retroactively
-// via markToolCollapsible.
+// Shared by stream_dom.ts (streaming) and chat.ts / stream_blocks.ts (committed).
 export function isCollapsibleBlock(b: Block): boolean {
-  if (b.kind !== 'tool') return false
-  return (
-    b.isSearch || b.isRead || b.isList || b.isLsp || b.isWeb || b.isTask || isCollapsibleToolName(b.name)
-  )
-}
-
-// Noun for tool group summary: "Search" for Grep/Glob, "Read" for Read, etc.
-// isList flag: Bash tools with is_list:true (ls/tree/du) display as "List".
-export function nounFor(name: string, isList = false): string {
-	if (isList) return 'List'
-	if (name === 'Grep' || name === 'Glob') return 'Search'
-	if (name === 'Read') return 'Read'
-	if (name === 'Lsp') return 'LSP'
-	if (name === 'Web') return 'Web'
-	return name
-}
-
-// Pluralize: "Search"→"Searches", "Read"→"Reads", "LSP"→"LSPs".
-// Shared by chat.ts (committed) and stream_dom.ts (streaming).
-export function pluralize(noun: string, count: number): string {
-	if (count <= 1) return `${count} ${noun}`
-	if (noun.endsWith('ch') || noun.endsWith('s')) return `${count} ${noun}es`
-	return `${count} ${noun}s`
+  return b.kind === 'tool' && isCollapsibleToolName(b.name)
 }
 
 // ── Popup panels ────────────────────────────────────────────────
@@ -401,16 +344,17 @@ export function createPopupHost(opts: PopupHostOptions): PopupHost {
   }
 }
 
-// Group summary: "2 Searches, 1 Read, 1 LSP". Shared by ToolGroup.tsx and streamDom.ts.
-export function summarize(tools: { name: string; isList?: boolean }[]): string {
+// Group summary: "4 Bash, 1 Read" — counted by tool name in first-seen
+// order, no noun mapping, no pluralization ("4 Bash", not "4 Bashs").
+// Shared by stream_dom.ts (streaming) and chat.ts (committed).
+export function summarize(names: string[]): string {
 	const counts = new Map<string, number>()
-	for (const t of tools) {
-		const noun = nounFor(t.name, t.isList)
-		counts.set(noun, (counts.get(noun) ?? 0) + 1)
+	for (const name of names) {
+		counts.set(name, (counts.get(name) ?? 0) + 1)
 	}
 	const parts: string[] = []
-	for (const [noun, count] of counts) {
-		parts.push(pluralize(noun, count))
+	for (const [name, count] of counts) {
+		parts.push(`${count} ${name}`)
 	}
 	return parts.join(', ')
 }

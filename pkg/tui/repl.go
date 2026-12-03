@@ -347,14 +347,14 @@ func formatToolDisplayName(name string) string {
 }
 
 // PendingToolStarted records a new in-progress tool call.
-func (s *ReplState) PendingToolStarted(id, name, summary, input string, srk tool.SearchReadKind) {
+func (s *ReplState) PendingToolStarted(id, name, summary, input string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	m := s.lastMsgLocked()
 	if m == nil {
 		return
 	}
-	tcv := &ToolCallView{ID: id, Name: formatToolDisplayName(name), Summary: summary, Input: input, Done: false, SearchRead: srk}
+	tcv := &ToolCallView{ID: id, Name: formatToolDisplayName(name), Summary: summary, Input: input, Done: false}
 	s.pendingTool[id] = tcv
 	s.toolCount++
 	s.pendingToolStart[id] = time.Now()
@@ -362,7 +362,7 @@ func (s *ReplState) PendingToolStarted(id, name, summary, input string, srk tool
 }
 
 // PendingToolDone updates a tool call with its result.
-func (s *ReplState) PendingToolDone(id, output string, isError bool, srk tool.SearchReadKind, elapsed time.Duration) {
+func (s *ReplState) PendingToolDone(id, output string, isError bool, elapsed time.Duration) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	tcv, ok := s.pendingTool[id]
@@ -372,9 +372,6 @@ func (s *ReplState) PendingToolDone(id, output string, isError bool, srk tool.Se
 	tcv.Output = output
 	tcv.IsError = isError
 	tcv.Done = true
-	if srk.IsCollapsible() {
-		tcv.SearchRead = srk
-	}
 	tcv.Elapsed = elapsed
 
 	// Add sub-agent tool count to global stats
@@ -386,7 +383,7 @@ func (s *ReplState) PendingToolDone(id, output string, isError bool, srk tool.Se
 }
 
 // PendingToolDelta updates a pending tool's input and summary from engine.
-func (s *ReplState) PendingToolDelta(id, delta, summary string, srk tool.SearchReadKind) {
+func (s *ReplState) PendingToolDelta(id, delta, summary string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.pendingInput[id] += delta
@@ -404,13 +401,6 @@ func (s *ReplState) PendingToolDelta(id, delta, summary string, srk tool.SearchR
 	// the partial JSON because streaming partial JSON won't parse, and
 	// the running-state header only uses len() for the (1.2KB) indicator.
 	tcv.Input = s.pendingInput[id]
-
-	// Update SearchRead from engine recomputation (at content_block_start
-	// the input is empty, so isSearch is false; input_json_delta carries
-	// the correct classification once partial input arrives).
-	if srk.IsCollapsible() {
-		tcv.SearchRead = srk
-	}
 
 	s.updateToolBlockLocked(id, tcv)
 }
@@ -1033,12 +1023,11 @@ func (a *App) updateRepl(msg tea.Msg) (bool, tea.Cmd) {
 			parent := a.repl.findToolView(m.Agent.ParentToolUseID)
 			slog.Info("tui:tool_start_subagent", "id", m.ID, "name", m.Name, "parentID", m.Agent.ParentToolUseID, "depth", m.Agent.Depth, "agentType", m.Agent.AgentType, "parentFound", parent != nil)
 			if parent != nil {
-				srk := tool.SearchReadKind{IsSearch: m.IsSearch, IsRead: m.IsRead, IsList: m.IsList, IsLsp: m.IsLsp, IsTask: m.IsTask}
 				parent.Blocks = append(parent.Blocks, ContentBlock{
 					Type: BlockTool,
 					ToolCall: ToolCallView{
 						ID: m.ID, Name: m.Name, Summary: m.Summary,
-						Input: m.Input, Done: false, SearchRead: srk,
+						Input: m.Input, Done: false,
 						startedAt: time.Now(),
 					},
 				})
@@ -1050,13 +1039,12 @@ func (a *App) updateRepl(msg tea.Msg) (bool, tea.Cmd) {
 				a.repl.updateToolBlock(m.Agent.ParentToolUseID, parent)
 			}
 		} else {
-			srk := tool.SearchReadKind{IsSearch: m.IsSearch, IsRead: m.IsRead, IsList: m.IsList, IsLsp: m.IsLsp, IsTask: m.IsTask}
-			a.repl.PendingToolStarted(m.ID, m.Name, m.Summary, m.Input, srk)
+			a.repl.PendingToolStarted(m.ID, m.Name, m.Summary, m.Input)
 			if m.Name == "Agent" {
 				a.repl.SetAgentContextWindow(m.ID, a.engine.ContextWindow())
 			}
 		}
-		slog.Info("tui:tool_start", "id", m.ID, "name", m.Name, "summary", m.Summary, "isSearch", m.IsSearch, "isRead", m.IsRead, "isList", m.IsList)
+		slog.Info("tui:tool_start", "id", m.ID, "name", m.Name, "summary", m.Summary)
 		return true, a.readEvents()
 
 	case toolParamDeltaMsg:
@@ -1073,8 +1061,7 @@ func (a *App) updateRepl(msg tea.Msg) (bool, tea.Cmd) {
 				a.repl.updateToolBlock(m.Agent.ParentToolUseID, parent)
 			}
 		} else {
-			srk := tool.SearchReadKind{IsSearch: m.IsSearch, IsRead: m.IsRead, IsList: m.IsList, IsLsp: m.IsLsp, IsTask: m.IsTask}
-			a.repl.PendingToolDelta(m.ID, m.Delta, m.Summary, srk)
+			a.repl.PendingToolDelta(m.ID, m.Delta, m.Summary)
 		}
 		if !isBackgroundAgent(m.Agent) {
 			a.repl.AddResponseChars(m.Delta, m.Tokens)
@@ -1110,17 +1097,13 @@ func (a *App) updateRepl(msg tea.Msg) (bool, tea.Cmd) {
 						parent.Blocks[i].ToolCall.IsError = m.IsError
 						parent.Blocks[i].ToolCall.Output = m.Output
 						parent.Blocks[i].ToolCall.Elapsed = m.Duration
-						srk := tool.SearchReadKind{IsSearch: m.IsSearch, IsRead: m.IsRead, IsList: m.IsList, IsLsp: m.IsLsp, IsTask: m.IsTask}
-						if srk.IsCollapsible() {
-							parent.Blocks[i].ToolCall.SearchRead = srk
-						}
 						break
 					}
 				}
 				a.repl.updateToolBlock(m.Agent.ParentToolUseID, parent)
 			}
 		} else {
-			a.repl.PendingToolDone(m.ToolUseID, m.Output, m.IsError, tool.SearchReadKind{IsSearch: m.IsSearch, IsRead: m.IsRead, IsList: m.IsList, IsLsp: m.IsLsp, IsTask: m.IsTask}, m.Duration)
+			a.repl.PendingToolDone(m.ToolUseID, m.Output, m.IsError, m.Duration)
 			// Bash shortcut virtual tools drive their own stream lifecycle —
 			// no engine queryEndMsg follows — so FinishStream to stop
 			// streaming/spinner here, detected by ID prefix. /compact does

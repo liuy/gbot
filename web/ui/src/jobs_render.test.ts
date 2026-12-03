@@ -42,12 +42,6 @@ function toolBlock(id: string, name: string, over: Partial<Extract<Block, { kind
     id,
     name,
     summary: `${name} summary`,
-    isSearch: false,
-    isRead: false,
-    isList: false,
-    isLsp: false,
-    isWeb: false,
-    isTask: false,
     state: 'done',
     timingNs: 0,
     displayOutput: '',
@@ -611,7 +605,7 @@ describe('jobs section — agent feed', () => {
 
     const tools = Array.from(feed.querySelectorAll('[data-tool-root]'))
     expect(tools).toHaveLength(2)
-    // Raw wire tool name — chat stream rendering never applies classifyTool.
+    // Raw wire tool name — chat stream rendering never renames tools.
     expect(tools[0].dataset.toolName).toBe('Grep')
     expect(tools[0].querySelector('.text-green')).not.toBeNull()
     // toolName is text-sm; the duration label is the only font-mono text-xs.
@@ -1298,14 +1292,16 @@ describe('jobs section — incremental DOM sink', () => {
     ctx.rerender()
     rowFor(ctx.host, 'agent-1').click()
     const feed = expFor(ctx.host, 'agent-1')?.querySelector('.jobs-feed') as HTMLElement
+    // 'Edit' stays a bare root (non-collapsible): the test pins dropLeading
+    // truncation mechanics, not grouping.
     for (let i = 0; i < 5; i++) {
-      ctx.store.applyEvent(agentEvent('tool_start', { tool_use: { id: `t-${String(i).padStart(3, '0')}`, name: 'Bash', input: {} } }))
+      ctx.store.applyEvent(agentEvent('tool_start', { tool_use: { id: `t-${String(i).padStart(3, '0')}`, name: 'Edit', input: {} } }))
     }
     await nextFrame()
     const headNode = feed.children[0]
 
     for (let i = 5; i < 401; i++) {
-      ctx.store.applyEvent(agentEvent('tool_start', { tool_use: { id: `t-${String(i).padStart(3, '0')}`, name: 'Bash', input: {} } }))
+      ctx.store.applyEvent(agentEvent('tool_start', { tool_use: { id: `t-${String(i).padStart(3, '0')}`, name: 'Edit', input: {} } }))
     }
     await nextFrame()
 

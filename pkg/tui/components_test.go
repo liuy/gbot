@@ -11,7 +11,6 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"github.com/liuy/gbot/pkg/llm"
 	"github.com/liuy/gbot/pkg/quota"
-	"github.com/liuy/gbot/pkg/tool"
 	"github.com/liuy/gbot/pkg/tool/bash"
 	"github.com/liuy/gbot/pkg/tool/fileread"
 	"github.com/liuy/gbot/pkg/tool/glob"
@@ -606,7 +605,7 @@ func TestMessageView_BlankLineBetweenBlocks(t *testing.T) {
 func TestMessageView_ToolCallLongOutput(t *testing.T) {
 	t.Parallel()
 
-	longOutput := strings.Repeat("x", 300)
+	longOutput := strings.Repeat(strings.Repeat("x", 300)+"\n", 20)
 	m := MessageView{
 		Role: "assistant",
 		Blocks: []ContentBlock{
@@ -618,6 +617,9 @@ func TestMessageView_ToolCallLongOutput(t *testing.T) {
 	// Output longer than 200 chars should not be shown
 	if strings.Contains(v, strings.Repeat("x", 300)) {
 		t.Error("long output (>200 chars) should not appear in view")
+	}
+	if !strings.Contains(v, "20 lines") {
+		t.Errorf("collapsed row should show the line count, got:\n%s", v)
 	}
 	if !strings.Contains(v, "result") {
 		t.Errorf("View() should still contain 'result' text")
@@ -3365,10 +3367,10 @@ func TestJoinHorizontal_MatchesIndentLines(t *testing.T) {
 	}
 }
 
-func TestRenderToolCall_SearchReadCollapsed(t *testing.T) {
+func TestRenderToolCall_CollapsibleByName_Collapsed(t *testing.T) {
 	t.Parallel()
 
-	// Output for search/read tools is the full output; TUI generates the summary.
+	// Output for collapsible tools is the full output; TUI generates the summary.
 	fullOutput := "file1.go\nfile2.go\nfile3.go\nfile4.go\nfile5.go"
 
 	mv := MessageView{
@@ -3377,28 +3379,27 @@ func TestRenderToolCall_SearchReadCollapsed(t *testing.T) {
 			{
 				Type: BlockTool,
 				ToolCall: ToolCallView{
-					ID:         "test-1",
-					Name:       "Grep",
-					Summary:    "pattern",
-					Output:     fullOutput,
-					Done:       true,
-					Elapsed:    time.Second,
-					SearchRead: tool.SearchReadKind{IsSearch: true},
+					ID:      "test-1",
+					Name:    "Grep",
+					Summary: "pattern",
+					Output:  fullOutput,
+					Done:    true,
+					Elapsed: time.Second,
 				},
 			},
 		},
 	}
 	rendered := mv.View(80, false, "●", false, false, 0)
 
-	if !strings.Contains(rendered, "Found 5 matches … ctrl+o to expand") {
-		t.Errorf("collapsed search/read should show summary + ctrl+o hint, got:\n%s", rendered)
+	if !strings.Contains(rendered, "5 lines … ctrl+o to expand") {
+		t.Errorf("collapsed collapsible tool should show summary + ctrl+o hint, got:\n%s", rendered)
 	}
 	if !strings.Contains(rendered, "Grep") {
 		t.Errorf("should show tool name, got:\n%s", rendered)
 	}
 }
 
-func TestRenderToolCall_SearchReadExpanded(t *testing.T) {
+func TestRenderToolCall_CollapsibleByName_Expanded(t *testing.T) {
 	t.Parallel()
 
 	output := "line1\nline2\nline3\nline4\nline5"
@@ -3410,13 +3411,12 @@ func TestRenderToolCall_SearchReadExpanded(t *testing.T) {
 			{
 				Type: BlockTool,
 				ToolCall: ToolCallView{
-					ID:         "test-1",
-					Name:       "Read",
-					Summary:    "file.go",
-					Output:     output,
-					Done:       true,
-					Elapsed:    time.Second,
-					SearchRead: tool.SearchReadKind{IsRead: true},
+					ID:      "test-1",
+					Name:    "Read",
+					Summary: "file.go",
+					Output:  output,
+					Done:    true,
+					Elapsed: time.Second,
 				},
 			},
 		},
@@ -3431,12 +3431,12 @@ func TestRenderToolCall_SearchReadExpanded(t *testing.T) {
 	}
 }
 
-func TestRenderToolCall_NonSearchReadCollapsed(t *testing.T) {
+func TestRenderToolCall_NonCollapsibleName_Collapsed(t *testing.T) {
 	t.Parallel()
 
 	output := "line1\nline2\nline3\nline4\nline5"
 
-	// Non-search/read tool collapsed: should show truncated output (3 lines) + ctrl+o.
+	// Non-collapsible tool collapsed: should show truncated output (3 lines) + ctrl+o.
 	mv := MessageView{
 		Role: "assistant",
 		Blocks: []ContentBlock{
@@ -3444,7 +3444,7 @@ func TestRenderToolCall_NonSearchReadCollapsed(t *testing.T) {
 				Type: BlockTool,
 				ToolCall: ToolCallView{
 					ID:      "test-1",
-					Name:    "Bash",
+					Name:    "SomeCustomTool",
 					Summary: "npm test",
 					Output:  output,
 					Done:    true,
@@ -3456,13 +3456,13 @@ func TestRenderToolCall_NonSearchReadCollapsed(t *testing.T) {
 	rendered := mv.View(80, false, "●", false, false, 0)
 
 	if !strings.Contains(rendered, "line1") {
-		t.Errorf("collapsed non-search/read should show first 3 lines, got:\n%s", rendered)
+		t.Errorf("collapsed non-collapsible tool should show first 3 lines, got:\n%s", rendered)
 	}
 	if !strings.Contains(rendered, "ctrl+o to expand") {
-		t.Errorf("collapsed non-search/read should show ctrl+o hint, got:\n%s", rendered)
+		t.Errorf("collapsed non-collapsible tool should show ctrl+o hint, got:\n%s", rendered)
 	}
 	if strings.Contains(rendered, "line5") {
-		t.Errorf("collapsed non-search/read should truncate after 3 lines, got:\n%s", rendered)
+		t.Errorf("collapsed non-collapsible tool should truncate after 3 lines, got:\n%s", rendered)
 	}
 }
 
@@ -3521,11 +3521,10 @@ func TestChain_ReadTool_CollapsedAndExpanded(t *testing.T) {
 		t.Fatalf("Read RenderResult_ = %q, want full content", rendered)
 	}
 
-	// Collapsed: collapseSummary should produce "Read 5 lines".
-	srk := tool.SearchReadKind{IsRead: true}
-	summary := collapseSummary(rendered, srk)
-	if summary != "Read 5 lines" {
-		t.Fatalf("collapseSummary(read) = %q, want %q", summary, "Read 5 lines")
+	// Collapsed: collapseSummary is a bare line count.
+	summary := collapseSummary(rendered)
+	if summary != "5 lines" {
+		t.Fatalf("collapseSummary(read) = %q, want %q", summary, "5 lines")
 	}
 
 	// Collapsed render: summary + ctrl+o hint.
@@ -3535,20 +3534,19 @@ func TestChain_ReadTool_CollapsedAndExpanded(t *testing.T) {
 			{
 				Type: BlockTool,
 				ToolCall: ToolCallView{
-					ID:         "read-1",
-					Name:       "Read",
-					Summary:    "/tmp/test.go",
-					Output:     rendered,
-					Done:       true,
-					Elapsed:    time.Second,
-					SearchRead: srk,
+					ID:      "read-1",
+					Name:    "Read",
+					Summary: "/tmp/test.go",
+					Output:  rendered,
+					Done:    true,
+					Elapsed: time.Second,
 				},
 			},
 		},
 	}
 	collapsed := mv.View(80, false, "●", false, false, 0)
-	if !strings.Contains(collapsed, "Read 5 lines") {
-		t.Errorf("collapsed Read should show 'Read 5 lines', got:\n%s", collapsed)
+	if !strings.Contains(collapsed, "5 lines") {
+		t.Errorf("collapsed Read should show '5 lines', got:\n%s", collapsed)
 	}
 	if !strings.Contains(collapsed, "ctrl+o to expand") {
 		t.Errorf("collapsed Read should show ctrl+o hint, got:\n%s", collapsed)
@@ -3582,10 +3580,9 @@ func TestChain_GrepTool_ContentMode(t *testing.T) {
 		t.Fatalf("Grep RenderResult_(content) = %q, want raw matches", rendered)
 	}
 
-	srk := tool.SearchReadKind{IsSearch: true}
-	summary := collapseSummary(rendered, srk)
-	if summary != "Found 3 matches" {
-		t.Fatalf("collapseSummary(grep content) = %q, want %q", summary, "Found 3 matches")
+	summary := collapseSummary(rendered)
+	if summary != "3 lines" {
+		t.Fatalf("collapseSummary(grep content) = %q, want %q", summary, "3 lines")
 	}
 
 	mv := MessageView{
@@ -3594,21 +3591,20 @@ func TestChain_GrepTool_ContentMode(t *testing.T) {
 			{
 				Type: BlockTool,
 				ToolCall: ToolCallView{
-					ID:         "grep-1",
-					Name:       "Grep",
-					Summary:    "pattern",
-					Output:     rendered,
-					Done:       true,
-					Elapsed:    time.Second,
-					SearchRead: srk,
+					ID:      "grep-1",
+					Name:    "Grep",
+					Summary: "pattern",
+					Output:  rendered,
+					Done:    true,
+					Elapsed: time.Second,
 				},
 			},
 		},
 	}
 
 	collapsed := mv.View(80, false, "●", false, false, 0)
-	if !strings.Contains(collapsed, "Found 3 matches") {
-		t.Errorf("collapsed Grep should show 'Found 3 matches', got:\n%s", collapsed)
+	if !strings.Contains(collapsed, "3 lines") {
+		t.Errorf("collapsed Grep should show '3 lines', got:\n%s", collapsed)
 	}
 	if strings.Contains(collapsed, "main.go:10") {
 		t.Errorf("collapsed Grep should NOT show raw matches, got:\n%s", collapsed)
@@ -3635,10 +3631,9 @@ func TestChain_GrepTool_FilesWithMatchesMode(t *testing.T) {
 		t.Fatalf("Grep RenderResult_(files_with_matches) = %q, want %q", rendered, files)
 	}
 
-	srk := tool.SearchReadKind{IsSearch: true}
-	summary := collapseSummary(rendered, srk)
-	if summary != "Found 3 matches" {
-		t.Fatalf("collapseSummary(grep files) = %q, want %q", summary, "Found 3 matches")
+	summary := collapseSummary(rendered)
+	if summary != "3 lines" {
+		t.Fatalf("collapseSummary(grep files) = %q, want %q", summary, "3 lines")
 	}
 }
 
@@ -3656,10 +3651,9 @@ func TestChain_GlobTool(t *testing.T) {
 		t.Fatalf("RenderResult_ = %q, want %q", rendered, fileList)
 	}
 
-	srk := tool.SearchReadKind{IsSearch: true}
-	summary := collapseSummary(rendered, srk)
-	if summary != "Found 3 matches" {
-		t.Fatalf("collapseSummary(glob) = %q, want %q", summary, "Found 3 matches")
+	summary := collapseSummary(rendered)
+	if summary != "3 lines" {
+		t.Fatalf("collapseSummary(glob) = %q, want %q", summary, "3 lines")
 	}
 
 	mv := MessageView{
@@ -3668,21 +3662,20 @@ func TestChain_GlobTool(t *testing.T) {
 			{
 				Type: BlockTool,
 				ToolCall: ToolCallView{
-					ID:         "glob-1",
-					Name:       "Glob",
-					Summary:    "**/*.go",
-					Output:     rendered,
-					Done:       true,
-					Elapsed:    time.Second,
-					SearchRead: srk,
+					ID:      "glob-1",
+					Name:    "Glob",
+					Summary: "**/*.go",
+					Output:  rendered,
+					Done:    true,
+					Elapsed: time.Second,
 				},
 			},
 		},
 	}
 
 	collapsed := mv.View(80, false, "●", false, false, 0)
-	if !strings.Contains(collapsed, "Found 3 matches") {
-		t.Errorf("collapsed Glob should show 'Found 3 matches', got:\n%s", collapsed)
+	if !strings.Contains(collapsed, "3 lines") {
+		t.Errorf("collapsed Glob should show '3 lines', got:\n%s", collapsed)
 	}
 	if strings.Contains(collapsed, "src/main.go") {
 		t.Errorf("collapsed Glob should NOT show file paths, got:\n%s", collapsed)
@@ -3709,11 +3702,9 @@ func TestChain_BashSearchCommand_CollapsedAndExpanded(t *testing.T) {
 		t.Fatalf("Bash RenderResult_ = %q, want %q", rendered, lsOutput)
 	}
 
-	// "ls" is classified as IsList.
-	srk := tool.SearchReadKind{IsList: true}
-	summary := collapseSummary(rendered, srk)
-	if summary != "Listed 3 entries" {
-		t.Fatalf("collapseSummary(ls) = %q, want %q", summary, "Listed 3 entries")
+	summary := collapseSummary(rendered)
+	if summary != "3 lines" {
+		t.Fatalf("collapseSummary(ls) = %q, want %q", summary, "3 lines")
 	}
 
 	mv := MessageView{
@@ -3722,21 +3713,20 @@ func TestChain_BashSearchCommand_CollapsedAndExpanded(t *testing.T) {
 			{
 				Type: BlockTool,
 				ToolCall: ToolCallView{
-					ID:         "bash-ls-1",
-					Name:       "Bash",
-					Summary:    "ls",
-					Output:     rendered,
-					Done:       true,
-					Elapsed:    time.Second,
-					SearchRead: srk,
+					ID:      "bash-ls-1",
+					Name:    "Bash",
+					Summary: "ls",
+					Output:  rendered,
+					Done:    true,
+					Elapsed: time.Second,
 				},
 			},
 		},
 	}
 
 	collapsed := mv.View(80, false, "●", false, false, 0)
-	if !strings.Contains(collapsed, "Listed 3 entries") {
-		t.Errorf("collapsed Bash ls should show 'Listed 3 entries', got:\n%s", collapsed)
+	if !strings.Contains(collapsed, "3 lines") {
+		t.Errorf("collapsed Bash ls should show '3 lines', got:\n%s", collapsed)
 	}
 	if !strings.Contains(collapsed, "ctrl+o to expand") {
 		t.Errorf("collapsed Bash ls should show ctrl+o hint, got:\n%s", collapsed)
@@ -3765,11 +3755,9 @@ func TestChain_BashNonSearchCommand(t *testing.T) {
 		t.Fatalf("Bash RenderResult_ = %q, want %q", rendered, buildOutput)
 	}
 
-	// Non-search-or-read Bash command: srk is zero-value.
-	srk := tool.SearchReadKind{}
-	summary := collapseSummary(rendered, srk)
+	summary := collapseSummary(rendered)
 	if summary != "6 lines" {
-		t.Fatalf("collapseSummary(non-sr bash) = %q, want %q", summary, "6 lines")
+		t.Fatalf("collapseSummary(bash) = %q, want %q", summary, "6 lines")
 	}
 
 	mv := MessageView{
@@ -3789,17 +3777,13 @@ func TestChain_BashNonSearchCommand(t *testing.T) {
 		},
 	}
 
-	// Non-search-read: collapsed uses formatToolOutput (3-line truncation + ctrl+o).
+	// Bash folds by name: collapsed shows the bare line summary + ctrl+o.
 	collapsed := mv.View(80, false, "●", false, false, 0)
-	if !strings.Contains(collapsed, "ctrl+o to expand") {
-		t.Errorf("collapsed non-SR Bash should show ctrl+o hint, got:\n%s", collapsed)
-	}
-	// First 3 lines visible, rest hidden.
-	if !strings.Contains(collapsed, "pkg/tool") {
-		t.Errorf("collapsed should show first lines, got:\n%s", collapsed)
+	if !strings.Contains(collapsed, "6 lines … ctrl+o to expand") {
+		t.Errorf("collapsed Bash should show line summary + ctrl+o hint, got:\n%s", collapsed)
 	}
 	if strings.Contains(collapsed, "FAIL") {
-		t.Errorf("collapsed should NOT show last line (FAIL), got:\n%s", collapsed)
+		t.Errorf("collapsed should NOT show any raw output (FAIL), got:\n%s", collapsed)
 	}
 
 	// Expanded: all lines visible.
@@ -3812,29 +3796,18 @@ func TestChain_BashNonSearchCommand(t *testing.T) {
 func TestChain_SingleLineOutput(t *testing.T) {
 	t.Parallel()
 
-	// Read with 1 line — singular form.
-	srk := tool.SearchReadKind{IsRead: true}
-	summary := collapseSummary("package main\n", srk)
-	if summary != "Read 1 line" {
-		t.Fatalf("collapseSummary(1 line read) = %q, want %q", summary, "Read 1 line")
+	// At most one line passes through verbatim — no per-kind wording.
+	summary := collapseSummary("package main\n")
+	if summary != "package main\n" {
+		t.Fatalf("collapseSummary(1 line) = %q, want verbatim output", summary)
 	}
-
-	// Search with 1 match.
-	srk = tool.SearchReadKind{IsSearch: true}
-	summary = collapseSummary("main.go:5:match\n", srk)
-	// PluralWord singularises "matches" through the exception map: the TS
-	// upstream (GrepTool/UI.tsx countLabel.slice(0, -1)) prints "matche",
-	// gbot diverges deliberately to correct English.
-	if summary != "Found 1 match" {
-		t.Fatalf("collapseSummary(1 match) = %q, want %q", summary, "Found 1 match")
+	summary = collapseSummary("main.go:5:match\n")
+	if summary != "main.go:5:match\n" {
+		t.Fatalf("collapseSummary(1 match line) = %q, want verbatim output", summary)
 	}
-
-	// List with 1 entry.
-	srk = tool.SearchReadKind{IsList: true}
-	summary = collapseSummary("file.go\n", srk)
-	// Same exception-map rule: "entries" -> "entry".
-	if summary != "Listed 1 entry" {
-		t.Fatalf("collapseSummary(1 entry) = %q, want %q", summary, "Listed 1 entry")
+	summary = collapseSummary("file.go\n")
+	if summary != "file.go\n" {
+		t.Fatalf("collapseSummary(1 entry line) = %q, want verbatim output", summary)
 	}
 }
 
@@ -3852,17 +3825,14 @@ func TestChain_EmptyOutput(t *testing.T) {
 		t.Fatalf("Grep RenderResult_(empty) = %q, want empty", rendered)
 	}
 
-	srk := tool.SearchReadKind{IsSearch: true}
-	summary := collapseSummary(rendered, srk)
-	if summary != "No matches" {
-		t.Fatalf("collapseSummary(empty search) = %q, want %q", summary, "No matches")
+	summary := collapseSummary(rendered)
+	if summary != "" {
+		t.Fatalf("collapseSummary(empty search) = %q, want empty", summary)
 	}
 
-	// Read with empty file.
-	srk = tool.SearchReadKind{IsRead: true}
-	summary = collapseSummary("", srk)
-	if summary != "Read 0 lines" {
-		t.Fatalf("collapseSummary(empty read) = %q, want %q", summary, "Read 0 lines")
+	summary = collapseSummary("")
+	if summary != "" {
+		t.Fatalf("collapseSummary(empty read) = %q, want empty", summary)
 	}
 }
 
@@ -3870,13 +3840,12 @@ func TestChain_EmptyOutput(t *testing.T) {
 // Group detection + groupSummaryText (Phase 2)
 // ---------------------------------------------------------------------------
 
-func makeBlockTool(srk tool.SearchReadKind, done bool) ContentBlock {
+func makeBlockTool(name string, done bool) ContentBlock {
 	return ContentBlock{
 		Type: BlockTool,
 		ToolCall: ToolCallView{
-			Name:       "Tool",
-			Done:       done,
-			SearchRead: srk,
+			Name: name,
+			Done: done,
 		},
 	}
 }
@@ -3884,16 +3853,11 @@ func makeBlockTool(srk tool.SearchReadKind, done bool) ContentBlock {
 func TestDetectToolGroups(t *testing.T) {
 	t.Parallel()
 
-	srRead := tool.SearchReadKind{IsRead: true}
-	srSearch := tool.SearchReadKind{IsSearch: true}
-	srList := tool.SearchReadKind{IsList: true}
-	srNone := tool.SearchReadKind{}
-
 	// 3 consecutive reads → 1 group of 3.
 	blocks := []ContentBlock{
-		makeBlockTool(srRead, true),
-		makeBlockTool(srRead, true),
-		makeBlockTool(srRead, true),
+		makeBlockTool("Read", true),
+		makeBlockTool("Read", true),
+		makeBlockTool("Read", true),
 	}
 	groups := detectToolGroups(blocks)
 	if len(groups) != 1 {
@@ -3902,29 +3866,30 @@ func TestDetectToolGroups(t *testing.T) {
 	if len(groups[0].indices) != 3 {
 		t.Fatalf("3 reads: group size = %d, want 3", len(groups[0].indices))
 	}
-	if groups[0].readCount != 3 {
-		t.Fatalf("3 reads: readCount = %d, want 3", groups[0].readCount)
+	if len(groups[0].counts) != 1 || groups[0].counts[0].name != "Read" || groups[0].counts[0].n != 3 {
+		t.Fatalf("3 reads: counts = %+v, want [{Read 3}]", groups[0].counts)
 	}
 
-	// Read+Grep+Read → 1 group of 3.
+	// Read+Grep+Read → 1 group of 3, counts in first-seen order.
 	blocks = []ContentBlock{
-		makeBlockTool(srRead, true),
-		makeBlockTool(srSearch, true),
-		makeBlockTool(srRead, true),
+		makeBlockTool("Read", true),
+		makeBlockTool("Grep", true),
+		makeBlockTool("Read", true),
 	}
 	groups = detectToolGroups(blocks)
 	if len(groups) != 1 {
 		t.Fatalf("Read+Grep+Read: got %d groups, want 1", len(groups))
 	}
-	if groups[0].searchCount != 1 || groups[0].readCount != 2 {
-		t.Fatalf("Read+Grep+Read: search=%d read=%d, want search=1 read=2", groups[0].searchCount, groups[0].readCount)
+	if len(groups[0].counts) != 2 || groups[0].counts[0].name != "Read" || groups[0].counts[0].n != 2 ||
+		groups[0].counts[1].name != "Grep" || groups[0].counts[1].n != 1 {
+		t.Fatalf("Read+Grep+Read: counts = %+v, want [{Read 2} {Grep 1}]", groups[0].counts)
 	}
 
 	// Read+Edit+Read → 0 groups (Edit breaks).
 	blocks = []ContentBlock{
-		makeBlockTool(srRead, true),
-		makeBlockTool(srNone, true), // Edit — not collapsible
-		makeBlockTool(srRead, true),
+		makeBlockTool("Read", true),
+		makeBlockTool("Edit", true), // not collapsible
+		makeBlockTool("Read", true),
 	}
 	groups = detectToolGroups(blocks)
 	if len(groups) != 0 {
@@ -3933,9 +3898,9 @@ func TestDetectToolGroups(t *testing.T) {
 
 	// Read+thinking+Read → 1 group of 2 (thinking doesn't break).
 	blocks = []ContentBlock{
-		makeBlockTool(srRead, true),
+		makeBlockTool("Read", true),
 		{Type: BlockThinking, Thinking: ThinkingView{Text: "hmm", Done: true}},
-		makeBlockTool(srRead, true),
+		makeBlockTool("Read", true),
 	}
 	groups = detectToolGroups(blocks)
 	if len(groups) != 1 {
@@ -3945,9 +3910,9 @@ func TestDetectToolGroups(t *testing.T) {
 		t.Fatalf("Read+thinking+Read: group size = %d, want 2", len(groups[0].indices))
 	}
 
-	// Single read → 0 groups (single-tool skipped).
+	// Single tool → 0 groups (single-tool skipped).
 	blocks = []ContentBlock{
-		makeBlockTool(srRead, true),
+		makeBlockTool("Read", true),
 	}
 	groups = detectToolGroups(blocks)
 	if len(groups) != 0 {
@@ -3956,9 +3921,9 @@ func TestDetectToolGroups(t *testing.T) {
 
 	// Empty text doesn't break group.
 	blocks = []ContentBlock{
-		makeBlockTool(srRead, true),
+		makeBlockTool("Read", true),
 		{Type: BlockText, Text: ""},
-		makeBlockTool(srRead, true),
+		makeBlockTool("Read", true),
 	}
 	groups = detectToolGroups(blocks)
 	if len(groups) != 1 {
@@ -3967,9 +3932,9 @@ func TestDetectToolGroups(t *testing.T) {
 
 	// Non-empty text breaks group.
 	blocks = []ContentBlock{
-		makeBlockTool(srRead, true),
+		makeBlockTool("Read", true),
 		{Type: BlockText, Text: "hello"},
-		makeBlockTool(srRead, true),
+		makeBlockTool("Read", true),
 	}
 	groups = detectToolGroups(blocks)
 	if len(groups) != 0 {
@@ -3978,9 +3943,9 @@ func TestDetectToolGroups(t *testing.T) {
 
 	// BlockStats breaks group.
 	blocks = []ContentBlock{
-		makeBlockTool(srRead, true),
+		makeBlockTool("Read", true),
 		{Type: BlockStats, Text: "stats"},
-		makeBlockTool(srRead, true),
+		makeBlockTool("Read", true),
 	}
 	groups = detectToolGroups(blocks)
 	if len(groups) != 0 {
@@ -3989,8 +3954,8 @@ func TestDetectToolGroups(t *testing.T) {
 
 	// Running tool sets anyRunning.
 	blocks = []ContentBlock{
-		makeBlockTool(srRead, false),
-		makeBlockTool(srRead, true),
+		makeBlockTool("Read", false),
+		makeBlockTool("Read", true),
 	}
 	groups = detectToolGroups(blocks)
 	if len(groups) != 1 {
@@ -4000,70 +3965,63 @@ func TestDetectToolGroups(t *testing.T) {
 		t.Fatal("running tools: anyRunning = false, want true")
 	}
 
-	// List counts tracked.
+	// Same-name counts accumulate.
 	blocks = []ContentBlock{
-		makeBlockTool(srList, true),
-		makeBlockTool(srList, true),
+		makeBlockTool("Bash", true),
+		makeBlockTool("Bash", true),
 	}
 	groups = detectToolGroups(blocks)
 	if len(groups) != 1 {
-		t.Fatalf("2 lists: got %d groups, want 1", len(groups))
+		t.Fatalf("2 Bash: got %d groups, want 1", len(groups))
 	}
-	if groups[0].listCount != 2 {
-		t.Fatalf("2 lists: listCount = %d, want 2", groups[0].listCount)
+	if len(groups[0].counts) != 1 || groups[0].counts[0].name != "Bash" || groups[0].counts[0].n != 2 {
+		t.Fatalf("2 Bash: counts = %+v, want [{Bash 2}]", groups[0].counts)
 	}
 }
 
 func TestGroupSummaryText(t *testing.T) {
 	t.Parallel()
 
-	// Read only.
-	g := toolGroup{readCount: 3}
+	// Single name.
+	g := toolGroup{counts: []toolNameCount{{name: "Read", n: 3}}}
 	text := groupSummaryText(g, false)
-	if text != "Read 3 files" {
-		t.Fatalf("read-only: %q, want %q", text, "Read 3 files")
+	if text != "3 Read" {
+		t.Fatalf("read-only: %q, want %q", text, "3 Read")
 	}
 
-	// Search only.
-	g = toolGroup{searchCount: 2}
+	// Another single name.
+	g = toolGroup{counts: []toolNameCount{{name: "Grep", n: 2}}}
 	text = groupSummaryText(g, false)
-	if text != "Searched for 2 patterns" {
-		t.Fatalf("search-only: %q, want %q", text, "Searched for 2 patterns")
+	if text != "2 Grep" {
+		t.Fatalf("grep-only: %q, want %q", text, "2 Grep")
 	}
 
-	// List only (single).
-	g = toolGroup{listCount: 1}
+	// Mixed, first-seen order preserved, no pluralization.
+	g = toolGroup{counts: []toolNameCount{{name: "Grep", n: 1}, {name: "Read", n: 3}, {name: "Bash", n: 1}}}
 	text = groupSummaryText(g, false)
-	if text != "Listed 1 directory" {
-		t.Fatalf("list-single: %q, want %q", text, "Listed 1 directory")
+	if text != "1 Grep, 3 Read, 1 Bash" {
+		t.Fatalf("combined: %q, want %q", text, "1 Grep, 3 Read, 1 Bash")
 	}
 
-	// Combined.
-	g = toolGroup{readCount: 3, searchCount: 1, listCount: 1}
-	text = groupSummaryText(g, false)
-	if text != "Searched for 1 pattern, read 3 files, listed 1 directory" {
-		t.Fatalf("combined: %q, want %q", text, "Searched for 1 pattern, read 3 files, listed 1 directory")
-	}
-
-	// Active (running) — present tense + trailing ellipsis.
-	g = toolGroup{readCount: 3, anyRunning: true}
+	// Active (running) — trailing ellipsis only.
+	g = toolGroup{counts: []toolNameCount{{name: "Read", n: 3}}, anyRunning: true}
 	text = groupSummaryText(g, true)
-	if text != "Reading 3 files…" {
-		t.Fatalf("active: %q, want %q", text, "Reading 3 files…")
+	if text != "3 Read…" {
+		t.Fatalf("active: %q, want %q", text, "3 Read…")
 	}
 
 	// Active combined.
-	g = toolGroup{searchCount: 2, readCount: 3, anyRunning: true}
+	g = toolGroup{counts: []toolNameCount{{name: "Grep", n: 2}, {name: "Read", n: 3}}, anyRunning: true}
 	text = groupSummaryText(g, true)
-	if text != "Searching for 2 patterns, reading 3 files…" {
-		t.Fatalf("active-combined: %q, want %q", text, "Searching for 2 patterns, reading 3 files…")
+	if text != "2 Grep, 3 Read…" {
+		t.Fatalf("active-combined: %q, want %q", text, "2 Grep, 3 Read…")
 	}
 
-	// Single file.
-	g = toolGroup{readCount: 1}
+	// Single tool.
+	g = toolGroup{counts: []toolNameCount{{name: "Read", n: 1}}}
 	text = groupSummaryText(g, false)
-	if text != "Read 1 file" {
-		t.Fatalf("single-file: %q, want %q", text, "Read 1 file")
+	if text != "1 Read" {
+		t.Fatalf("single: %q, want %q", text, "1 Read")
 	}
 }
 
@@ -4074,29 +4032,28 @@ func TestGroupSummaryText(t *testing.T) {
 func TestRenderGroupCollapsed(t *testing.T) {
 	t.Parallel()
 
-	srRead := tool.SearchReadKind{IsRead: true}
 	mv := MessageView{
 		Role: "assistant",
 		Blocks: []ContentBlock{
 			{Type: BlockTool, ToolCall: ToolCallView{
 				Name: "Read", Summary: "main.go", Done: true,
-				Output: "line1\nline2\nline3\n", SearchRead: srRead,
+				Output: "line1\nline2\nline3\n",
 			}},
 			{Type: BlockTool, ToolCall: ToolCallView{
 				Name: "Read", Summary: "app.go", Done: true,
-				Output: "line1\nline2\n", SearchRead: srRead,
+				Output: "line1\nline2\n",
 			}},
 			{Type: BlockTool, ToolCall: ToolCallView{
 				Name: "Read", Summary: "repl.go", Done: true,
-				Output: "line1\n", SearchRead: srRead,
+				Output: "line1\n",
 			}},
 		},
 	}
 
 	// Collapsed (expand=false): should show group summary line.
 	rendered := stripANSIPrintable(mv.View(80, false, "", false, false, 3))
-	if !strings.Contains(rendered, "Read 3 files") {
-		t.Fatalf("collapsed group missing 'Read 3 files':\n%s", rendered)
+	if !strings.Contains(rendered, "3 Read") {
+		t.Fatalf("collapsed group missing '3 Read':\n%s", rendered)
 	}
 	if !strings.Contains(rendered, "ctrl+o to expand") {
 		t.Fatalf("collapsed group missing 'ctrl+o to expand':\n%s", rendered)
@@ -4110,17 +4067,16 @@ func TestRenderGroupCollapsed(t *testing.T) {
 func TestRenderGroupExpanded(t *testing.T) {
 	t.Parallel()
 
-	srRead := tool.SearchReadKind{IsRead: true}
 	mv := MessageView{
 		Role: "assistant",
 		Blocks: []ContentBlock{
 			{Type: BlockTool, ToolCall: ToolCallView{
 				Name: "Read", Summary: "main.go", Done: true,
-				Output: "package main\nfunc main() {}\n", SearchRead: srRead,
+				Output: "package main\nfunc main() {}\n",
 			}},
 			{Type: BlockTool, ToolCall: ToolCallView{
 				Name: "Read", Summary: "app.go", Done: true,
-				Output: "package tui\n", SearchRead: srRead,
+				Output: "package tui\n",
 			}},
 		},
 	}
@@ -4134,7 +4090,7 @@ func TestRenderGroupExpanded(t *testing.T) {
 		t.Fatalf("expanded group missing 'package tui':\n%s", rendered)
 	}
 	// Should NOT show group summary.
-	if strings.Contains(rendered, "Read 2 files") {
+	if strings.Contains(rendered, "2 Read") {
 		t.Fatalf("expanded group shows summary:\n%s", rendered)
 	}
 }
@@ -4142,23 +4098,22 @@ func TestRenderGroupExpanded(t *testing.T) {
 func TestRenderSingleToolNoGroup(t *testing.T) {
 	t.Parallel()
 
-	srRead := tool.SearchReadKind{IsRead: true}
 	mv := MessageView{
 		Role: "assistant",
 		Blocks: []ContentBlock{
 			{Type: BlockTool, ToolCall: ToolCallView{
 				Name: "Read", Summary: "main.go", Done: true,
-				Output: "package main\nfunc main() {}\n", SearchRead: srRead,
+				Output: "package main\nfunc main() {}\n",
 			}},
 		},
 	}
 
 	// Single tool: Phase 1 per-tool collapse, NOT group summary.
 	rendered := stripANSIPrintable(mv.View(80, false, "", false, false, 3))
-	if strings.Contains(rendered, "Read 1 file") {
+	if strings.Contains(rendered, "1 Read") {
 		t.Fatalf("single tool shows group summary:\n%s", rendered)
 	}
-	if !strings.Contains(rendered, "Read 2 lines") {
+	if !strings.Contains(rendered, "2 lines") {
 		t.Fatalf("single tool missing Phase 1 summary:\n%s", rendered)
 	}
 	if !strings.Contains(rendered, "ctrl+o to expand") {
@@ -4169,13 +4124,12 @@ func TestRenderSingleToolNoGroup(t *testing.T) {
 func TestGroupBrokenByEdit(t *testing.T) {
 	t.Parallel()
 
-	srRead := tool.SearchReadKind{IsRead: true}
 	mv := MessageView{
 		Role: "assistant",
 		Blocks: []ContentBlock{
 			{Type: BlockTool, ToolCall: ToolCallView{
 				Name: "Read", Summary: "main.go", Done: true,
-				Output: "package main\n", SearchRead: srRead,
+				Output: "package main\n",
 			}},
 			{Type: BlockTool, ToolCall: ToolCallView{
 				Name: "Edit", Summary: "main.go", Done: true,
@@ -4183,14 +4137,14 @@ func TestGroupBrokenByEdit(t *testing.T) {
 			}},
 			{Type: BlockTool, ToolCall: ToolCallView{
 				Name: "Read", Summary: "app.go", Done: true,
-				Output: "package tui\n", SearchRead: srRead,
+				Output: "package tui\n",
 			}},
 		},
 	}
 
 	rendered := stripANSIPrintable(mv.View(80, false, "", false, false, 3))
 	// No group summary — Edit broke the group.
-	if strings.Contains(rendered, "Read 2 files") {
+	if strings.Contains(rendered, "2 Read") {
 		t.Fatalf("broken group shows summary:\n%s", rendered)
 	}
 	// Each Read should show Phase 1 per-tool collapse.
@@ -4203,25 +4157,24 @@ func TestGroupBrokenByEdit(t *testing.T) {
 func TestGroupBrokenByText(t *testing.T) {
 	t.Parallel()
 
-	srRead := tool.SearchReadKind{IsRead: true}
 	mv := MessageView{
 		Role: "assistant",
 		Blocks: []ContentBlock{
 			{Type: BlockTool, ToolCall: ToolCallView{
 				Name: "Read", Summary: "main.go", Done: true,
-				Output: "package main\n", SearchRead: srRead,
+				Output: "package main\n",
 			}},
 			{Type: BlockText, Text: "Let me check something"},
 			{Type: BlockTool, ToolCall: ToolCallView{
 				Name: "Read", Summary: "app.go", Done: true,
-				Output: "package tui\n", SearchRead: srRead,
+				Output: "package tui\n",
 			}},
 		},
 	}
 
 	rendered := stripANSIPrintable(mv.View(80, false, "", false, false, 3))
 	// No group summary — text broke the group.
-	if strings.Contains(rendered, "Read 2 files") {
+	if strings.Contains(rendered, "2 Read") {
 		t.Fatalf("text-broken group shows summary:\n%s", rendered)
 	}
 	// Text should be visible.
@@ -4233,27 +4186,26 @@ func TestGroupBrokenByText(t *testing.T) {
 func TestGroupSpansThinking(t *testing.T) {
 	t.Parallel()
 
-	srRead := tool.SearchReadKind{IsRead: true}
 	mv := MessageView{
 		Role: "assistant",
 		Blocks: []ContentBlock{
 			{Type: BlockTool, ToolCall: ToolCallView{
 				Name: "Read", Summary: "main.go", Done: true,
-				Output: "package main\n", SearchRead: srRead,
+				Output: "package main\n",
 			}},
 			{Type: BlockThinking, Thinking: ThinkingView{
 				Text: "thinking...", Done: true, Duration: 100 * time.Millisecond,
 			}},
 			{Type: BlockTool, ToolCall: ToolCallView{
 				Name: "Read", Summary: "app.go", Done: true,
-				Output: "package tui\n", SearchRead: srRead,
+				Output: "package tui\n",
 			}},
 		},
 	}
 
 	// Collapsed: thinking absorbed into the group — hidden along with tools.
 	collapsed := stripANSIPrintable(mv.View(80, false, "", false, false, 3))
-	if !strings.Contains(collapsed, "Read 2 files") {
+	if !strings.Contains(collapsed, "2 Read") {
 		t.Fatalf("thinking-span group missing summary:\n%s", collapsed)
 	}
 	if !strings.Contains(collapsed, "ctrl+o to expand") {
@@ -4276,13 +4228,11 @@ func TestGroupSpansThinking(t *testing.T) {
 func TestDetectToolGroups_AbsorbsLeadingThinking(t *testing.T) {
 	t.Parallel()
 
-	srRead := tool.SearchReadKind{IsRead: true}
-
 	// [Thinking, Read, Read] — leading thinking at index 0.
 	blocks := []ContentBlock{
 		{Type: BlockThinking, Thinking: ThinkingView{Text: "plan", Done: true}},
-		makeBlockTool(srRead, true),
-		makeBlockTool(srRead, true),
+		makeBlockTool("Read", true),
+		makeBlockTool("Read", true),
 	}
 	groups := detectToolGroups(blocks)
 	if len(groups) != 1 {
@@ -4303,8 +4253,8 @@ func TestDetectToolGroups_AbsorbsLeadingThinking(t *testing.T) {
 	blocks = []ContentBlock{
 		{Type: BlockThinking, Thinking: ThinkingView{Text: "a", Done: true}},
 		{Type: BlockThinking, Thinking: ThinkingView{Text: "b", Done: true}},
-		makeBlockTool(srRead, true),
-		makeBlockTool(srRead, true),
+		makeBlockTool("Read", true),
+		makeBlockTool("Read", true),
 	}
 	groups = detectToolGroups(blocks)
 	if len(groups) != 1 {
@@ -4322,13 +4272,11 @@ func TestDetectToolGroups_AbsorbsLeadingThinking(t *testing.T) {
 func TestDetectToolGroups_AbsorbsInterToolThinking(t *testing.T) {
 	t.Parallel()
 
-	srRead := tool.SearchReadKind{IsRead: true}
-
 	// [Read, Thinking, Read] — inter-tool thinking at index 1.
 	blocks := []ContentBlock{
-		makeBlockTool(srRead, true),
+		makeBlockTool("Read", true),
 		{Type: BlockThinking, Thinking: ThinkingView{Text: "mid", Done: true}},
-		makeBlockTool(srRead, true),
+		makeBlockTool("Read", true),
 	}
 	groups := detectToolGroups(blocks)
 	if len(groups) != 1 {
@@ -4349,14 +4297,12 @@ func TestDetectToolGroups_AbsorbsInterToolThinking(t *testing.T) {
 func TestDetectToolGroups_ThinkingBeforeGroupNotAbsorbedIfTextBetween(t *testing.T) {
 	t.Parallel()
 
-	srRead := tool.SearchReadKind{IsRead: true}
-
 	// [Thinking, Text("hi"), Read, Read] — non-empty text breaks the backward scan.
 	blocks := []ContentBlock{
 		{Type: BlockThinking, Thinking: ThinkingView{Text: "plan", Done: true}},
 		{Type: BlockText, Text: "hi"},
-		makeBlockTool(srRead, true),
-		makeBlockTool(srRead, true),
+		makeBlockTool("Read", true),
+		makeBlockTool("Read", true),
 	}
 	groups := detectToolGroups(blocks)
 	if len(groups) != 1 {
@@ -4374,12 +4320,10 @@ func TestDetectToolGroups_ThinkingBeforeGroupNotAbsorbedIfTextBetween(t *testing
 func TestDetectToolGroups_ThinkingAfterGroupNotAbsorbed(t *testing.T) {
 	t.Parallel()
 
-	srRead := tool.SearchReadKind{IsRead: true}
-
 	// [Read, Read, Thinking] — trailing thinking must NOT be absorbed.
 	blocks := []ContentBlock{
-		makeBlockTool(srRead, true),
-		makeBlockTool(srRead, true),
+		makeBlockTool("Read", true),
+		makeBlockTool("Read", true),
 		{Type: BlockThinking, Thinking: ThinkingView{Text: "after", Done: true}},
 	}
 	groups := detectToolGroups(blocks)
@@ -4401,15 +4345,13 @@ func TestDetectToolGroups_ThinkingAfterGroupNotAbsorbed(t *testing.T) {
 func TestDetectToolGroups_EmptyTextBreaksBackwardScan(t *testing.T) {
 	t.Parallel()
 
-	srRead := tool.SearchReadKind{IsRead: true}
-
 	// [Thinking, Text(""), Read, Read] — non-thinking block (even empty)
 	// stops the backward scan per the strict rule.
 	blocks := []ContentBlock{
 		{Type: BlockThinking, Thinking: ThinkingView{Text: "plan", Done: true}},
 		{Type: BlockText, Text: ""},
-		makeBlockTool(srRead, true),
-		makeBlockTool(srRead, true),
+		makeBlockTool("Read", true),
+		makeBlockTool("Read", true),
 	}
 	groups := detectToolGroups(blocks)
 	if len(groups) != 1 {
@@ -4427,12 +4369,10 @@ func TestDetectToolGroups_EmptyTextBreaksBackwardScan(t *testing.T) {
 func TestBuildGroupLookup_ConsumedIncludesThinking(t *testing.T) {
 	t.Parallel()
 
-	srRead := tool.SearchReadKind{IsRead: true}
-
 	blocks := []ContentBlock{
 		{Type: BlockThinking, Thinking: ThinkingView{Text: "plan", Done: true}},
-		makeBlockTool(srRead, true),
-		makeBlockTool(srRead, true),
+		makeBlockTool("Read", true),
+		makeBlockTool("Read", true),
 	}
 	gl := buildGroupLookup(blocks)
 
@@ -4456,24 +4396,23 @@ func TestBuildGroupLookup_ConsumedIncludesThinking(t *testing.T) {
 func TestRenderGroup_LeadingThinkingCollapsed_HidesThinking(t *testing.T) {
 	t.Parallel()
 
-	srRead := tool.SearchReadKind{IsRead: true}
 	mv := MessageView{
 		Role: "assistant",
 		Blocks: []ContentBlock{
 			{Type: BlockThinking, Thinking: ThinkingView{Text: "let me plan", Done: true, Duration: 100 * time.Millisecond}},
 			{Type: BlockTool, ToolCall: ToolCallView{
 				Name: "Read", Summary: "main.go", Done: true,
-				Output: "package main\n", SearchRead: srRead,
+				Output: "package main\n",
 			}},
 			{Type: BlockTool, ToolCall: ToolCallView{
 				Name: "Read", Summary: "app.go", Done: true,
-				Output: "package tui\n", SearchRead: srRead,
+				Output: "package tui\n",
 			}},
 		},
 	}
 
 	collapsed := stripANSIPrintable(mv.View(80, false, "", false, false, 3))
-	if !strings.Contains(collapsed, "Read 2 files") {
+	if !strings.Contains(collapsed, "2 Read") {
 		t.Fatalf("collapsed group missing summary:\n%s", collapsed)
 	}
 	if strings.Contains(collapsed, "let me plan") {
@@ -4484,7 +4423,7 @@ func TestRenderGroup_LeadingThinkingCollapsed_HidesThinking(t *testing.T) {
 	if !strings.Contains(expanded, "let me plan") {
 		t.Fatalf("expanded group missing thinking content:\n%s", expanded)
 	}
-	if strings.Contains(expanded, "Read 2 files") {
+	if strings.Contains(expanded, "2 Read") {
 		t.Fatalf("expanded group shows summary:\n%s", expanded)
 	}
 	if !strings.Contains(expanded, "package main") || !strings.Contains(expanded, "package tui") {
@@ -4495,18 +4434,17 @@ func TestRenderGroup_LeadingThinkingCollapsed_HidesThinking(t *testing.T) {
 func TestRenderGroup_InterToolThinkingExpanded_RendersInOrder(t *testing.T) {
 	t.Parallel()
 
-	srRead := tool.SearchReadKind{IsRead: true}
 	mv := MessageView{
 		Role: "assistant",
 		Blocks: []ContentBlock{
 			{Type: BlockTool, ToolCall: ToolCallView{
 				Name: "Read", Summary: "a.go", Done: true,
-				Output: "A\n", SearchRead: srRead,
+				Output: "A\n",
 			}},
 			{Type: BlockThinking, Thinking: ThinkingView{Text: "mid", Done: true, Duration: 50 * time.Millisecond}},
 			{Type: BlockTool, ToolCall: ToolCallView{
 				Name: "Read", Summary: "b.go", Done: true,
-				Output: "B\n", SearchRead: srRead,
+				Output: "B\n",
 			}},
 		},
 	}
@@ -4526,24 +4464,23 @@ func TestRenderGroup_InterToolThinkingExpanded_RendersInOrder(t *testing.T) {
 func TestRenderGroup_ThinkingAfterGroup_NotAbsorbed(t *testing.T) {
 	t.Parallel()
 
-	srRead := tool.SearchReadKind{IsRead: true}
 	mv := MessageView{
 		Role: "assistant",
 		Blocks: []ContentBlock{
 			{Type: BlockTool, ToolCall: ToolCallView{
 				Name: "Read", Summary: "a.go", Done: true,
-				Output: "a\n", SearchRead: srRead,
+				Output: "a\n",
 			}},
 			{Type: BlockTool, ToolCall: ToolCallView{
 				Name: "Read", Summary: "b.go", Done: true,
-				Output: "b\n", SearchRead: srRead,
+				Output: "b\n",
 			}},
 			{Type: BlockThinking, Thinking: ThinkingView{Text: "after", Done: true, Duration: 50 * time.Millisecond}},
 		},
 	}
 
 	rendered := stripANSIPrintable(mv.View(80, false, "", false, false, 3))
-	if !strings.Contains(rendered, "Read 2 files") {
+	if !strings.Contains(rendered, "2 Read") {
 		t.Fatalf("collapsed group missing summary:\n%s", rendered)
 	}
 	if !strings.Contains(rendered, "after") {
@@ -4554,18 +4491,17 @@ func TestRenderGroup_ThinkingAfterGroup_NotAbsorbed(t *testing.T) {
 func TestRenderGroup_LeadingThinkingStreamingActive_RendersActiveTense(t *testing.T) {
 	t.Parallel()
 
-	srRead := tool.SearchReadKind{IsRead: true}
 	mv := MessageView{
 		Role: "assistant",
 		Blocks: []ContentBlock{
 			{Type: BlockThinking, Thinking: ThinkingView{Text: "plan", Done: true, Duration: 50 * time.Millisecond}},
 			{Type: BlockTool, ToolCall: ToolCallView{
 				Name: "Read", Summary: "a.go", Done: true,
-				Output: "a\n", SearchRead: srRead,
+				Output: "a\n",
 			}},
 			{Type: BlockTool, ToolCall: ToolCallView{
 				Name: "Read", Summary: "b.go", Done: true,
-				Output: "b\n", SearchRead: srRead,
+				Output: "b\n",
 			}},
 		},
 	}
@@ -4574,28 +4510,28 @@ func TestRenderGroup_LeadingThinkingStreamingActive_RendersActiveTense(t *testin
 	// no content after it → active tense.
 	whiteDot := lipgloss.NewStyle().Foreground(lipgloss.Color("15")).Bold(true).Render(dot)
 	rendered := stripANSIPrintable(mv.View(80, false, whiteDot, true, false, 3))
-	if !strings.Contains(rendered, "Reading 2 files") {
-		t.Fatalf("streaming group missing active tense 'Reading 2 files':\n%s", rendered)
+	if !strings.Contains(rendered, "2 Read…") {
+		t.Fatalf("streaming group missing active tense '2 Read…':\n%s", rendered)
 	}
-	if strings.Contains(rendered, "Read 2 files") {
-		t.Fatalf("streaming group incorrectly uses past tense 'Read 2 files':\n%s", rendered)
+	// Past tense = the collapsed row without the running ellipsis.
+	if strings.Contains(rendered, "2 Read …") {
+		t.Fatalf("streaming group incorrectly uses past tense '2 Read …':\n%s", rendered)
 	}
 }
 
 func TestGroupDotMatchesToolDot(t *testing.T) {
 	t.Parallel()
 
-	srRead := tool.SearchReadKind{IsRead: true}
 	mv := MessageView{
 		Role: "assistant",
 		Blocks: []ContentBlock{
 			{Type: BlockTool, ToolCall: ToolCallView{
 				Name: "Read", Summary: "a.go", Done: true,
-				Output: "a\n", SearchRead: srRead,
+				Output: "a\n",
 			}},
 			{Type: BlockTool, ToolCall: ToolCallView{
 				Name: "Read", Summary: "b.go", Done: true,
-				Output: "b\n", SearchRead: srRead,
+				Output: "b\n",
 			}},
 		},
 	}
@@ -4614,11 +4550,11 @@ func TestGroupDotMatchesToolDot(t *testing.T) {
 		Blocks: []ContentBlock{
 			{Type: BlockTool, ToolCall: ToolCallView{
 				Name: "Read", Summary: "a.go", Done: false,
-				Output: "", SearchRead: srRead,
+				Output: "",
 			}},
 			{Type: BlockTool, ToolCall: ToolCallView{
 				Name: "Read", Summary: "b.go", Done: false,
-				Output: "", SearchRead: srRead,
+				Output: "",
 			}},
 		},
 	}
@@ -4631,15 +4567,13 @@ func TestGroupDotMatchesToolDot(t *testing.T) {
 		t.Fatalf("running group missing blink dot:\n%s", stripped)
 	}
 	// Running group should use present tense.
-	if !strings.Contains(stripped, "Reading 2 files") {
+	if !strings.Contains(stripped, "2 Read…") {
 		t.Fatalf("running group missing present tense:\n%s", stripped)
 	}
 }
 
 func TestGroupRunningShowsBlankDot(t *testing.T) {
 	t.Parallel()
-
-	srRead := tool.SearchReadKind{IsRead: true}
 
 	// One running + one done tool — group still forming.
 	// Normal tool with Done=false renders a space for the dot position.
@@ -4648,11 +4582,11 @@ func TestGroupRunningShowsBlankDot(t *testing.T) {
 		Blocks: []ContentBlock{
 			{Type: BlockTool, ToolCall: ToolCallView{
 				Name: "Read", Summary: "a.go", Done: false,
-				Output: "", SearchRead: srRead,
+				Output: "",
 			}},
 			{Type: BlockTool, ToolCall: ToolCallView{
 				Name: "Read", Summary: "b.go", Done: true,
-				Output: "b\n", SearchRead: srRead,
+				Output: "b\n",
 			}},
 		},
 	}
@@ -4660,7 +4594,7 @@ func TestGroupRunningShowsBlankDot(t *testing.T) {
 	rendered := stripANSIPrintable(mv.View(80, false, "●", true, false, 3))
 	// Group should still render (2 tools) but with running-style dot (space, not ●).
 	// The summary should use present tense because anyRunning=true.
-	if !strings.Contains(rendered, "Reading 2 files") {
+	if !strings.Contains(rendered, "2 Read…") {
 		t.Fatalf("running group missing present tense:\n%s", rendered)
 	}
 }
@@ -4684,9 +4618,6 @@ func TestGroupRunningShowsBlankDot(t *testing.T) {
 func TestIntegration_MixedMessage_RenderChain(t *testing.T) {
 	t.Parallel()
 
-	srRead := tool.SearchReadKind{IsRead: true}
-	srSearch := tool.SearchReadKind{IsSearch: true}
-
 	mv := MessageView{
 		Role: "assistant",
 		Blocks: []ContentBlock{
@@ -4695,15 +4626,15 @@ func TestIntegration_MixedMessage_RenderChain(t *testing.T) {
 			// Search/read group: 3 tools
 			{Type: BlockTool, ToolCall: ToolCallView{
 				Name: "Read", Summary: "main.go", Done: true,
-				Output: "package main\nfunc main() {}\n", SearchRead: srRead,
+				Output: "package main\nfunc main() {}\n",
 			}},
 			{Type: BlockTool, ToolCall: ToolCallView{
 				Name: "Grep", Summary: `"TODO"`, Done: true,
-				Output: "main.go:5:TODO fix\napp.go:12:TODO refactor\n", SearchRead: srSearch,
+				Output: "main.go:5:TODO fix\napp.go:12:TODO refactor\n",
 			}},
 			{Type: BlockTool, ToolCall: ToolCallView{
 				Name: "Read", Summary: "app.go", Done: true,
-				Output: "package tui\n", SearchRead: srRead,
+				Output: "package tui\n",
 			}},
 			// Non-collapsible tool breaks group
 			{Type: BlockTool, ToolCall: ToolCallView{
@@ -4715,7 +4646,7 @@ func TestIntegration_MixedMessage_RenderChain(t *testing.T) {
 			// Single search tool (no group — only 1 tool)
 			{Type: BlockTool, ToolCall: ToolCallView{
 				Name: "Grep", Summary: `"FIXME"`, Done: true,
-				Output: "no matches\n", SearchRead: srSearch,
+				Output: "no matches\n",
 			}},
 		},
 	}
@@ -4723,7 +4654,7 @@ func TestIntegration_MixedMessage_RenderChain(t *testing.T) {
 	rendered := stripANSIPrintable(mv.View(80, false, "", false, false, 3))
 
 	// Group summary for Read+Grep+Read.
-	if !strings.Contains(rendered, "Searched for 1 pattern, read 2 files") {
+	if !strings.Contains(rendered, "2 Read, 1 Grep") {
 		t.Fatalf("missing group summary:\n%s", rendered)
 	}
 	// Group should not show individual Read/Grep headers when collapsed.
@@ -4745,7 +4676,7 @@ func TestIntegration_MixedMessage_RenderChain(t *testing.T) {
 	}
 
 	// Single Grep tool: Phase 1 per-tool summary, not group.
-	if strings.Contains(rendered, "Searched for 1 pattern,") && strings.Count(rendered, "Searched for 1 pattern,") > 1 {
+	if strings.Contains(rendered, "1 Grep,") {
 		t.Fatalf("single tool got group summary:\n%s", rendered)
 	}
 	// The lone Grep should show its own Phase 1 summary.
@@ -4768,21 +4699,19 @@ func TestIntegration_MixedMessage_RenderChain(t *testing.T) {
 func TestIntegration_StreamingBuildUp(t *testing.T) {
 	t.Parallel()
 
-	srRead := tool.SearchReadKind{IsRead: true}
-
 	// Frame 1: single running tool — no group.
 	mv := MessageView{
 		Role: "assistant",
 		Blocks: []ContentBlock{
 			{Type: BlockTool, ToolCall: ToolCallView{
 				Name: "Read", Summary: "main.go", Done: false,
-				Output: "", SearchRead: srRead,
+				Output: "",
 			}},
 		},
 	}
 	f1 := stripANSIPrintable(mv.View(80, false, "●", true, false, 3))
 	// Single tool = no group summary. Should render as running tool.
-	if strings.Contains(f1, "Read 1 file") {
+	if strings.Contains(f1, "1 Read") {
 		t.Fatalf("frame1: single running tool shows group summary:\n%s", f1)
 	}
 
@@ -4790,11 +4719,11 @@ func TestIntegration_StreamingBuildUp(t *testing.T) {
 	mv.Blocks = append(mv.Blocks, ContentBlock{
 		Type: BlockTool, ToolCall: ToolCallView{
 			Name: "Read", Summary: "app.go", Done: false,
-			Output: "", SearchRead: srRead,
+			Output: "",
 		},
 	})
 	f2 := stripANSIPrintable(mv.View(80, false, "●", true, false, 3))
-	if !strings.Contains(f2, "Reading 2 files") {
+	if !strings.Contains(f2, "2 Read…") {
 		t.Fatalf("frame2: missing present-tense group summary:\n%s", f2)
 	}
 
@@ -4804,7 +4733,7 @@ func TestIntegration_StreamingBuildUp(t *testing.T) {
 	mv.Blocks[1].ToolCall.Done = true
 	mv.Blocks[1].ToolCall.Output = "package tui\n"
 	f3 := stripANSIPrintable(mv.View(80, false, "", false, false, 3))
-	if !strings.Contains(f3, "Read 2 files") {
+	if !strings.Contains(f3, "2 Read") {
 		t.Fatalf("frame3: missing past-tense group summary:\n%s", f3)
 	}
 	if !strings.Contains(f3, "●") {
@@ -4824,26 +4753,23 @@ func TestIntegration_StreamingBuildUp(t *testing.T) {
 func TestIntegration_CtrlOToggle(t *testing.T) {
 	t.Parallel()
 
-	srRead := tool.SearchReadKind{IsRead: true}
-	srSearch := tool.SearchReadKind{IsSearch: true}
-
 	mv := MessageView{
 		Role: "assistant",
 		Blocks: []ContentBlock{
 			{Type: BlockTool, ToolCall: ToolCallView{
 				Name: "Read", Summary: "main.go", Done: true,
-				Output: "package main\nfunc main() {}\n", SearchRead: srRead,
+				Output: "package main\nfunc main() {}\n",
 			}},
 			{Type: BlockTool, ToolCall: ToolCallView{
 				Name: "Grep", Summary: `"func"`, Done: true,
-				Output: "main.go:2:func main()\n", SearchRead: srSearch,
+				Output: "main.go:2:func main()\n",
 			}},
 		},
 	}
 
 	// State 1: collapsed.
 	collapsed1 := stripANSIPrintable(mv.View(80, false, "", false, false, 3))
-	if !strings.Contains(collapsed1, "Searched for 1 pattern, read 1 file") {
+	if !strings.Contains(collapsed1, "1 Read, 1 Grep") {
 		t.Fatalf("collapsed1: missing group summary:\n%s", collapsed1)
 	}
 	if strings.Contains(collapsed1, "package main") {
@@ -4855,7 +4781,7 @@ func TestIntegration_CtrlOToggle(t *testing.T) {
 
 	// State 2: expanded (user pressed ctrl+o).
 	expanded := stripANSIPrintable(mv.View(80, true, "", false, false, 3))
-	if strings.Contains(expanded, "Searched for 1 pattern, read 1 file") {
+	if strings.Contains(expanded, "1 Read, 1 Grep") {
 		t.Fatalf("expanded: shows group summary:\n%s", expanded)
 	}
 	if !strings.Contains(expanded, "package main") {
@@ -4878,24 +4804,23 @@ func TestIntegration_CtrlOToggle(t *testing.T) {
 func TestGroupActiveWhenStreamingAllDone(t *testing.T) {
 	t.Parallel()
 
-	srRead := tool.SearchReadKind{IsRead: true}
 	mv := MessageView{
 		Role: "assistant",
 		Blocks: []ContentBlock{
 			{Type: BlockTool, ToolCall: ToolCallView{
 				Name: "Read", Summary: "a.go", Done: true,
-				Output: "a\n", SearchRead: srRead,
+				Output: "a\n",
 			}},
 			{Type: BlockTool, ToolCall: ToolCallView{
 				Name: "Read", Summary: "b.go", Done: true,
-				Output: "b\n", SearchRead: srRead,
+				Output: "b\n",
 			}},
 		},
 	}
 
 	// Non-streaming (toolDot="") → past tense + green dot.
 	still := stripANSIPrintable(mv.View(80, false, "", false, false, 3))
-	if !strings.Contains(still, "Read 2 files") {
+	if !strings.Contains(still, "2 Read") {
 		t.Fatalf("non-streaming should use past tense:\n%s", still)
 	}
 	if !strings.Contains(still, "●") {
@@ -4905,7 +4830,7 @@ func TestGroupActiveWhenStreamingAllDone(t *testing.T) {
 	// Streaming (toolDot=white-blink) → present tense + blink dot.
 	whiteDot := lipgloss.NewStyle().Foreground(lipgloss.Color("15")).Bold(true).Render(dot)
 	streaming := stripANSIPrintable(mv.View(80, false, whiteDot, true, false, 3))
-	if !strings.Contains(streaming, "Reading 2 files") {
+	if !strings.Contains(streaming, "2 Read…") {
 		t.Fatalf("streaming should use present tense:\n%s", streaming)
 	}
 	if !strings.Contains(streaming, "●") {
@@ -4921,20 +4846,20 @@ func TestGroupActiveWhenStreamingAllDone(t *testing.T) {
 		Blocks: []ContentBlock{
 			{Type: BlockTool, ToolCall: ToolCallView{
 				Name: "Read", Summary: "a.go", Done: true,
-				Output: "a\n", SearchRead: srRead,
+				Output: "a\n",
 			}},
 			{Type: BlockTool, ToolCall: ToolCallView{
 				Name: "Read", Summary: "b.go", Done: true,
-				Output: "b\n", SearchRead: srRead,
+				Output: "b\n",
 			}},
 			{Type: BlockText, Text: "I found the issue."},
 		},
 	}
 	withText := stripANSIPrintable(mv2.View(80, false, whiteDot, true, false, 3))
-	if strings.Contains(withText, "Reading 2 files") {
+	if strings.Contains(withText, "2 Read…") {
 		t.Fatalf("streaming+text-after should use past tense:\n%s", withText)
 	}
-	if !strings.Contains(withText, "Read 2 files") {
+	if !strings.Contains(withText, "2 Read") {
 		t.Fatalf("streaming+text-after should use past tense:\n%s", withText)
 	}
 }
@@ -4945,17 +4870,16 @@ func TestGroupActiveWhenStreamingAllDone(t *testing.T) {
 func TestGroupBlinkDotNotGreen(t *testing.T) {
 	t.Parallel()
 
-	srRead := tool.SearchReadKind{IsRead: true}
 	mv := MessageView{
 		Role: "assistant",
 		Blocks: []ContentBlock{
 			{Type: BlockTool, ToolCall: ToolCallView{
 				Name: "Read", Summary: "a.go", Done: true,
-				Output: "a\n", SearchRead: srRead,
+				Output: "a\n",
 			}},
 			{Type: BlockTool, ToolCall: ToolCallView{
 				Name: "Read", Summary: "b.go", Done: true,
-				Output: "b\n", SearchRead: srRead,
+				Output: "b\n",
 			}},
 		},
 	}
@@ -4967,7 +4891,7 @@ func TestGroupBlinkDotNotGreen(t *testing.T) {
 	if !strings.Contains(onClean, "●") {
 		t.Fatalf("blink-on should show dot:\n%s", onClean)
 	}
-	if !strings.Contains(onClean, "Reading 2 files") {
+	if !strings.Contains(onClean, "2 Read…") {
 		t.Fatalf("blink-on should use present tense:\n%s", onClean)
 	}
 
@@ -4977,7 +4901,7 @@ func TestGroupBlinkDotNotGreen(t *testing.T) {
 	if strings.Contains(offClean, "●") {
 		t.Fatalf("blink-off should NOT show dot:\n%s", offClean)
 	}
-	if !strings.Contains(offClean, "Reading 2 files") {
+	if !strings.Contains(offClean, "2 Read…") {
 		t.Fatalf("blink-off should still use present tense:\n%s", offClean)
 	}
 
@@ -4987,7 +4911,7 @@ func TestGroupBlinkDotNotGreen(t *testing.T) {
 	if !strings.Contains(doneClean, "●") {
 		t.Fatalf("done should show dot:\n%s", doneClean)
 	}
-	if !strings.Contains(doneClean, "Read 2 files") {
+	if !strings.Contains(doneClean, "2 Read") {
 		t.Fatalf("done should use past tense:\n%s", doneClean)
 	}
 }
@@ -4998,9 +4922,6 @@ func TestGroupBlinkDotNotGreen(t *testing.T) {
 func TestSubAgentToolGroupCollapse(t *testing.T) {
 	t.Parallel()
 
-	srRead := tool.SearchReadKind{IsRead: true}
-	srSearch := tool.SearchReadKind{IsSearch: true}
-
 	mv := MessageView{
 		Role: "assistant",
 		Blocks: []ContentBlock{
@@ -5009,15 +4930,15 @@ func TestSubAgentToolGroupCollapse(t *testing.T) {
 				Blocks: []ContentBlock{
 					{Type: BlockTool, ToolCall: ToolCallView{
 						Name: "Read", Summary: "a.go", Done: true,
-						Output: "line1\nline2\n", SearchRead: srRead,
+						Output: "line1\nline2\n",
 					}},
 					{Type: BlockTool, ToolCall: ToolCallView{
 						Name: "Grep", Summary: "TODO", Done: true,
-						Output: "a.go:1: TODO\nb.go:2: TODO\nc.go:3: TODO\n", SearchRead: srSearch,
+						Output: "a.go:1: TODO\nb.go:2: TODO\nc.go:3: TODO\n",
 					}},
 					{Type: BlockTool, ToolCall: ToolCallView{
 						Name: "Read", Summary: "b.go", Done: true,
-						Output: "line3\nline4\n", SearchRead: srRead,
+						Output: "line3\nline4\n",
 					}},
 				},
 			}},
@@ -5027,7 +4948,7 @@ func TestSubAgentToolGroupCollapse(t *testing.T) {
 	rendered := stripANSIPrintable(mv.View(80, false, "", false, false, 3))
 
 	// Group summary should merge the 3 tools into one line
-	if !strings.Contains(rendered, "Searched for 1 pattern, read 2 files") {
+	if !strings.Contains(rendered, "2 Read, 1 Grep") {
 		t.Fatalf("sub-agent should show group summary:\n%s", rendered)
 	}
 	// Individual tool names should NOT appear (consumed by group)
@@ -5042,9 +4963,6 @@ func TestSubAgentToolGroupCollapse(t *testing.T) {
 func TestSubAgentGroupBlinkDotNotGreen(t *testing.T) {
 	t.Parallel()
 
-	srRead := tool.SearchReadKind{IsRead: true}
-	srSearch := tool.SearchReadKind{IsSearch: true}
-
 	// Sub-agent with 3 tools all Done=true, but still streaming (LLM hasn't
 	// finished generating yet). This is the exact scenario the user saw:
 	// all tools finish fast → anyRunning=false → group dot turns green
@@ -5057,15 +4975,15 @@ func TestSubAgentGroupBlinkDotNotGreen(t *testing.T) {
 				Blocks: []ContentBlock{
 					{Type: BlockTool, ToolCall: ToolCallView{
 						Name: "Read", Summary: "a.go", Done: true,
-						Output: "a\n", SearchRead: srRead,
+						Output: "a\n",
 					}},
 					{Type: BlockTool, ToolCall: ToolCallView{
 						Name: "Grep", Summary: "TODO", Done: true,
-						Output: "match\n", SearchRead: srSearch,
+						Output: "match\n",
 					}},
 					{Type: BlockTool, ToolCall: ToolCallView{
 						Name: "Read", Summary: "b.go", Done: true,
-						Output: "b\n", SearchRead: srRead,
+						Output: "b\n",
 					}},
 				},
 			}},
@@ -5080,7 +4998,7 @@ func TestSubAgentGroupBlinkDotNotGreen(t *testing.T) {
 	if !strings.Contains(onClean, "●") {
 		t.Fatalf("sub-agent blink-on should show dot:\n%s", onClean)
 	}
-	if !strings.Contains(onClean, "Searching for 1 pattern, reading 2 files") {
+	if !strings.Contains(onClean, "2 Read, 1 Grep…") {
 		t.Fatalf("sub-agent blink-on should use present tense:\n%s", onClean)
 	}
 
@@ -5090,7 +5008,7 @@ func TestSubAgentGroupBlinkDotNotGreen(t *testing.T) {
 	if strings.Contains(offClean, "●") {
 		t.Fatalf("sub-agent blink-off should NOT show dot:\n%s", offClean)
 	}
-	if !strings.Contains(offClean, "Searching for 1 pattern, reading 2 files") {
+	if !strings.Contains(offClean, "2 Read, 1 Grep…") {
 		t.Fatalf("sub-agent blink-off should use present tense:\n%s", offClean)
 	}
 
@@ -5100,7 +5018,7 @@ func TestSubAgentGroupBlinkDotNotGreen(t *testing.T) {
 	if !strings.Contains(doneClean, "●") {
 		t.Fatalf("sub-agent done should show dot:\n%s", doneClean)
 	}
-	if !strings.Contains(doneClean, "Searched for 1 pattern, read 2 files") {
+	if !strings.Contains(doneClean, "2 Read, 1 Grep") {
 		t.Fatalf("sub-agent done should use past tense:\n%s", doneClean)
 	}
 }
@@ -5146,14 +5064,11 @@ func TestSubAgentToolRunning_ShowsLiveElapsed(t *testing.T) {
 
 func TestDetectToolGroups_TaskFoldsIntoGroup(t *testing.T) {
 	t.Parallel()
-	srTask := tool.SearchReadKind{IsTask: true}
-	srSearch := tool.SearchReadKind{IsSearch: true}
-	srNone := tool.SearchReadKind{}
 
 	// 3 Task + 1 Grep → 1 mixed group of 4.
 	blocks := []ContentBlock{
-		makeBlockTool(srTask, true), makeBlockTool(srTask, true),
-		makeBlockTool(srTask, true), makeBlockTool(srSearch, true),
+		makeBlockTool("Task", true), makeBlockTool("Task", true),
+		makeBlockTool("Task", true), makeBlockTool("Grep", true),
 	}
 	groups := detectToolGroups(blocks)
 	if len(groups) != 1 {
@@ -5162,13 +5077,14 @@ func TestDetectToolGroups_TaskFoldsIntoGroup(t *testing.T) {
 	if len(groups[0].indices) != 4 {
 		t.Fatalf("3 Task + Grep: group size = %d, want 4", len(groups[0].indices))
 	}
-	if groups[0].taskCount != 3 || groups[0].searchCount != 1 {
-		t.Fatalf("counts: task=%d search=%d, want task=3 search=1", groups[0].taskCount, groups[0].searchCount)
+	if len(groups[0].counts) != 2 || groups[0].counts[0].name != "Task" || groups[0].counts[0].n != 3 ||
+		groups[0].counts[1].name != "Grep" || groups[0].counts[1].n != 1 {
+		t.Fatalf("counts = %+v, want [{Task 3} {Grep 1}]", groups[0].counts)
 	}
 
 	// Task + Edit + Task → Edit breaks the group.
 	blocks = []ContentBlock{
-		makeBlockTool(srTask, true), makeBlockTool(srNone, true), makeBlockTool(srTask, true),
+		makeBlockTool("Task", true), makeBlockTool("Edit", true), makeBlockTool("Task", true),
 	}
 	if groups = detectToolGroups(blocks); len(groups) != 0 {
 		t.Fatalf("Task+Edit+Task: got %d groups, want 0", len(groups))
@@ -5178,37 +5094,35 @@ func TestDetectToolGroups_TaskFoldsIntoGroup(t *testing.T) {
 func TestGroupSummaryText_Task(t *testing.T) {
 	t.Parallel()
 
-	if text := groupSummaryText(toolGroup{taskCount: 3}, false); text != "Managed 3 tasks" {
-		t.Fatalf("task-only plural: %q, want %q", text, "Managed 3 tasks")
+	if text := groupSummaryText(toolGroup{counts: []toolNameCount{{name: "Task", n: 3}}}, false); text != "3 Task" {
+		t.Fatalf("task-only plural: %q, want %q", text, "3 Task")
 	}
-	if text := groupSummaryText(toolGroup{taskCount: 1}, false); text != "Managed 1 task" {
-		t.Fatalf("task-only single: %q, want %q", text, "Managed 1 task")
+	if text := groupSummaryText(toolGroup{counts: []toolNameCount{{name: "Task", n: 1}}}, false); text != "1 Task" {
+		t.Fatalf("task-only single: %q, want %q", text, "1 Task")
 	}
-	if text := groupSummaryText(toolGroup{searchCount: 1, taskCount: 3}, false); text != "Searched for 1 pattern, managed 3 tasks" {
-		t.Fatalf("mixed: %q, want %q", text, "Searched for 1 pattern, managed 3 tasks")
+	if text := groupSummaryText(toolGroup{counts: []toolNameCount{{name: "Grep", n: 1}, {name: "Task", n: 3}}}, false); text != "1 Grep, 3 Task" {
+		t.Fatalf("mixed: %q, want %q", text, "1 Grep, 3 Task")
 	}
-	if text := groupSummaryText(toolGroup{taskCount: 2, anyRunning: true}, true); text != "Managing 2 tasks…" {
-		t.Fatalf("active: %q, want %q", text, "Managing 2 tasks…")
+	if text := groupSummaryText(toolGroup{counts: []toolNameCount{{name: "Task", n: 2}}, anyRunning: true}, true); text != "2 Task…" {
+		t.Fatalf("active: %q, want %q", text, "2 Task…")
 	}
 }
 
 func TestRenderGroup_TaskAndGrepCollapsed(t *testing.T) {
 	t.Parallel()
 
-	srTask := tool.SearchReadKind{IsTask: true}
-	srSearch := tool.SearchReadKind{IsSearch: true}
 	mv := MessageView{
 		Role: "assistant",
 		Blocks: []ContentBlock{
-			{Type: BlockTool, ToolCall: ToolCallView{Name: "Task", Summary: "Fix login", Done: true, Output: "Created: #1 Fix login", SearchRead: srTask}},
-			{Type: BlockTool, ToolCall: ToolCallView{Name: "Task", Summary: "Fix logout", Done: true, Output: "Created: #2 Fix logout", SearchRead: srTask}},
-			{Type: BlockTool, ToolCall: ToolCallView{Name: "Task", Summary: "Task 1", Done: true, Output: "Updated: #1 status", SearchRead: srTask}},
-			{Type: BlockTool, ToolCall: ToolCallView{Name: "Grep", Summary: "todo", Done: true, Output: "file.go:1:todo", SearchRead: srSearch}},
+			{Type: BlockTool, ToolCall: ToolCallView{Name: "Task", Summary: "Fix login", Done: true, Output: "Created: #1 Fix login"}},
+			{Type: BlockTool, ToolCall: ToolCallView{Name: "Task", Summary: "Fix logout", Done: true, Output: "Created: #2 Fix logout"}},
+			{Type: BlockTool, ToolCall: ToolCallView{Name: "Task", Summary: "Task 1", Done: true, Output: "Updated: #1 status"}},
+			{Type: BlockTool, ToolCall: ToolCallView{Name: "Grep", Summary: "todo", Done: true, Output: "file.go:1:todo"}},
 		},
 	}
 
 	rendered := stripANSIPrintable(mv.View(80, false, "", false, false, 3))
-	if !strings.Contains(rendered, "Searched for 1 pattern, managed 3 tasks") {
+	if !strings.Contains(rendered, "3 Task, 1 Grep") {
 		t.Fatalf("collapsed group missing mixed summary:\n%s", rendered)
 	}
 	if !strings.Contains(rendered, "ctrl+o to expand") {
@@ -5222,16 +5136,15 @@ func TestRenderGroup_TaskAndGrepCollapsed(t *testing.T) {
 func TestRenderSingleTaskNoGroup(t *testing.T) {
 	t.Parallel()
 
-	srTask := tool.SearchReadKind{IsTask: true}
 	mv := MessageView{
 		Role: "assistant",
 		Blocks: []ContentBlock{
-			{Type: BlockTool, ToolCall: ToolCallView{Name: "Task", Summary: "Fix login", Done: true, Output: "Created: #1 Fix login", SearchRead: srTask}},
+			{Type: BlockTool, ToolCall: ToolCallView{Name: "Task", Summary: "Fix login", Done: true, Output: "Created: #1 Fix login"}},
 		},
 	}
 
 	rendered := stripANSIPrintable(mv.View(80, false, "", false, false, 3))
-	if strings.Contains(rendered, "Managed 1 task") {
+	if strings.Contains(rendered, "1 Task") {
 		t.Fatalf("single Task shows group summary:\n%s", rendered)
 	}
 	if !strings.Contains(rendered, "ctrl+o to expand") {
@@ -5239,5 +5152,42 @@ func TestRenderSingleTaskNoGroup(t *testing.T) {
 	}
 	if !strings.Contains(rendered, "Created: #1") {
 		t.Fatalf("single Task missing Phase 1 output summary:\n%s", rendered)
+	}
+}
+
+// Bash folds by NAME alone: two zero-flag Bash views must form one group.
+// Pins the new semantics where the wire carries no collapse signal.
+func TestDetectToolGroups_BashByName(t *testing.T) {
+	t.Parallel()
+	blocks := []ContentBlock{
+		{Type: BlockTool, ToolCall: ToolCallView{Name: "Bash", Done: true, Output: "a\nb\nc"}},
+		{Type: BlockTool, ToolCall: ToolCallView{Name: "Bash", Done: true, Output: "d\ne"}},
+	}
+	groups := detectToolGroups(blocks)
+	if len(groups) != 1 {
+		t.Fatalf("two zero-flag Bash views: got %d groups, want 1", len(groups))
+	}
+	if len(groups[0].indices) != 2 {
+		t.Fatalf("two zero-flag Bash views: group size = %d, want 2", len(groups[0].indices))
+	}
+}
+
+// TestCollapsibleToolNames_FullSet pins the exact collapse name list: every
+// entry must be present and no extra name may sneak in — the TUI and the web
+// frontend (web/ui/src/utils.ts COLLAPSIBLE_TOOL_NAMES) must stay in lockstep.
+func TestCollapsibleToolNames_FullSet(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"Read", "Grep", "Glob", "Lsp", "Web", "Task", "Repl", "Bash"} {
+		if !collapsibleToolNames[name] {
+			t.Errorf("%q must be collapsible", name)
+		}
+	}
+	for _, name := range []string{"Edit", "Write", "Agent", "SomeCustomTool"} {
+		if collapsibleToolNames[name] {
+			t.Errorf("%q must NOT be collapsible", name)
+		}
+	}
+	if len(collapsibleToolNames) != 8 {
+		t.Errorf("collapsibleToolNames has %d entries, want exactly 8", len(collapsibleToolNames))
 	}
 }

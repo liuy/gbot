@@ -27,7 +27,6 @@ import (
 	"github.com/liuy/gbot/pkg/quota"
 	"github.com/liuy/gbot/pkg/reload"
 	"github.com/liuy/gbot/pkg/tool"
-	"github.com/liuy/gbot/pkg/tool/bash"
 	"github.com/liuy/gbot/pkg/tool/toolresult"
 	"github.com/liuy/gbot/pkg/types"
 	"github.com/liuy/gbot/pkg/utils"
@@ -606,7 +605,6 @@ func engineMessagesToViews(msgs []types.Message, tools map[string]tool.Tool) []M
 					}
 				case types.ContentTypeToolUse:
 					inputStr := formatToolInput(block.Input)
-					srk := classifyToolName(block.Name, block.Input)
 					result, hasResult := toolResults[block.ID]
 					output := ""
 					isErr := false
@@ -636,15 +634,14 @@ func engineMessagesToViews(msgs []types.Message, tools map[string]tool.Tool) []M
 					current.Blocks = append(current.Blocks, ContentBlock{
 						Type: BlockTool,
 						ToolCall: ToolCallView{
-							ID:         block.ID,
-							Name:       formatToolDisplayName(block.Name),
-							Summary:    computeToolSummary(block.Name, block.Input, tools),
-							Input:      inputStr,
-							Output:     output,
-							IsError:    isErr,
-							Done:       true,
-							Elapsed:    elapsed,
-							SearchRead: srk,
+							ID:      block.ID,
+							Name:    formatToolDisplayName(block.Name),
+							Summary: computeToolSummary(block.Name, block.Input, tools),
+							Input:   inputStr,
+							Output:  output,
+							IsError: isErr,
+							Done:    true,
+							Elapsed: elapsed,
 							// Resume from persisted tool_use input: the live path
 							// fills AgentType from the tool-start event, which is
 							// not replayed here — parse it from the input instead.
@@ -859,32 +856,6 @@ func extractPersistedPreview(s string) string {
 		return "<output saved to file>"
 	}
 	return result
-}
-
-// classifyToolName returns SearchReadKind based on tool name and input.
-// Best-effort for resume — streaming path has richer classification.
-func classifyToolName(name string, input json.RawMessage) tool.SearchReadKind {
-	switch name {
-	case "Read":
-		return tool.SearchReadKind{IsRead: true}
-	case "Grep", "Glob":
-		return tool.SearchReadKind{IsSearch: true}
-	case "Lsp":
-		return tool.SearchReadKind{IsLsp: true}
-	case "Task":
-		return tool.SearchReadKind{IsTask: true}
-	case "Bash":
-		var in struct {
-			Command string `json:"command"`
-		}
-		if json.Unmarshal(input, &in) == nil && in.Command != "" {
-			srk := bash.IsSearchOrRead(input)
-			if srk.IsCollapsible() {
-				return srk
-			}
-		}
-	}
-	return tool.SearchReadKind{}
 }
 
 // computeToolSummary generates a summary string for a tool call during resume,

@@ -46,31 +46,21 @@ type streamMessageMsg struct {
 // toolStartMsg signals that the LLM has started a tool invocation.
 // Source: useStreaming hook onToolUseStart callback.
 type toolStartMsg struct {
-	ID       string
-	Name     string
-	Summary  string           // context-aware display name (e.g., "Listing 1 directory")
-	Input    string           // pretty-printed JSON
-	Agent    *types.AgentMeta // non-nil when from a sub-agent
-	IsSearch bool
-	IsRead   bool
-	IsList   bool
-	IsLsp    bool
-	IsTask   bool
+	ID      string
+	Name    string
+	Summary string           // context-aware display name (e.g., "Listing 1 directory")
+	Input   string           // pretty-printed JSON
+	Agent   *types.AgentMeta // non-nil when from a sub-agent
 }
 
 // toolParamDeltaMsg carries incremental input updates for a pending tool.
 // The TUI uses this to update the display name once input is available.
 type toolParamDeltaMsg struct {
-	ID       string           // tool use ID
-	Delta    string           // partial JSON delta
-	Summary  string           // pre-computed summary from engine
-	Tokens   int              // engine-side calibrated estimate of Delta
-	Agent    *types.AgentMeta // non-nil when from a sub-agent
-	IsSearch bool
-	IsRead   bool
-	IsList   bool
-	IsLsp    bool
-	IsTask   bool
+	ID      string           // tool use ID
+	Delta   string           // partial JSON delta
+	Summary string           // pre-computed summary from engine
+	Tokens  int              // engine-side calibrated estimate of Delta
+	Agent   *types.AgentMeta // non-nil when from a sub-agent
 }
 
 // toolOutputDeltaMsg carries streaming output lines from a tool in progress.
@@ -88,11 +78,6 @@ type toolEndMsg struct {
 	Output    string // pretty-printed JSON
 	IsError   bool
 	Agent     *types.AgentMeta // non-nil when from a sub-agent
-	IsSearch  bool             // search/read/list classification
-	IsRead    bool
-	IsList    bool
-	IsLsp     bool
-	IsTask    bool
 	Duration  time.Duration
 }
 

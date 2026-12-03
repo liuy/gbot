@@ -849,14 +849,6 @@ func TestWKNewWiresClientAndOptions(t *testing.T) {
 		t.Error("schema missing anysearch provider; WithAPIKeys not applied")
 	}
 
-	// Search-or-read classification drives collapsed TUI rendering.
-	sr, ok := keyed.(tool.ToolWithSearchOrRead)
-	if !ok {
-		t.Fatal("Web tool must implement ToolWithSearchOrRead")
-	}
-	if !sr.IsSearchOrRead(nil).IsSearch {
-		t.Error("IsSearchOrRead().IsSearch = false, want true")
-	}
 }
 
 func TestWKDecodeResultIdentifyingFields(t *testing.T) {

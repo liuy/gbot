@@ -1852,11 +1852,6 @@ func (e *Engine) flushParamBuf() {
 		if m, ok := meta.(*types.PartialInputEvent); ok {
 			pi.Name = m.Name
 			pi.Summary = m.Summary
-			pi.IsSearch = m.IsSearch
-			pi.IsRead = m.IsRead
-			pi.IsList = m.IsList
-			pi.IsLsp = m.IsLsp
-			pi.IsTask = m.IsTask
 		}
 		// Same coalesceMu → e.mu.RLock → calibMu chain as flushTextBuf.
 		e.dispatcher.Dispatch(types.QueryEvent{
@@ -1876,11 +1871,6 @@ func (e *Engine) flushOutputBuf() {
 		if m, ok := meta.(*types.ToolResultEvent); ok {
 			tr.IsError = m.IsError
 			tr.IsBackground = m.IsBackground
-			tr.IsSearch = m.IsSearch
-			tr.IsRead = m.IsRead
-			tr.IsList = m.IsList
-			tr.IsLsp = m.IsLsp
-			tr.IsTask = m.IsTask
 		}
 		e.dispatcher.Dispatch(types.QueryEvent{
 			Type:       types.EventToolOutputDelta,
@@ -3194,19 +3184,13 @@ func (e *Engine) callLLM(ctx context.Context, systemPrompt string) (*types.Messa
 					}
 					blockAcc[bidx] = acc
 					summary := e.computeSummary(cb.Name, cb.Input)
-					srk := e.computeSearchReadKind(cb.Name, cb.Input)
 					e.emitEvent(types.QueryEvent{
 						Type: types.EventToolStart,
 						ToolUse: &types.ToolUseEvent{
-							ID:       cb.ID,
-							Name:     cb.Name,
-							Input:    cb.Input,
-							Summary:  summary,
-							IsSearch: srk.IsSearch,
-							IsRead:   srk.IsRead,
-							IsList:   srk.IsList,
-							IsLsp:    srk.IsLsp,
-							IsTask:   srk.IsTask,
+							ID:      cb.ID,
+							Name:    cb.Name,
+							Input:   cb.Input,
+							Summary: summary,
 						},
 					})
 				case types.ContentTypeThinking:
@@ -3237,19 +3221,13 @@ func (e *Engine) callLLM(ctx context.Context, systemPrompt string) (*types.Messa
 						acc := blockAcc[event.Index]
 						acc.toolInput.WriteString(event.Delta.PartialJSON)
 						summary := e.computeSummary(acc.toolName, json.RawMessage(acc.toolInput.String()))
-						srk := e.computeSearchReadKind(acc.toolName, json.RawMessage(acc.toolInput.String()))
 						e.emitEvent(types.QueryEvent{
 							Type: types.EventToolParamDelta,
 							PartialInput: &types.PartialInputEvent{
-								ID:       acc.toolID,
-								Name:     acc.toolName,
-								Delta:    event.Delta.PartialJSON,
-								Summary:  summary,
-								IsSearch: srk.IsSearch,
-								IsRead:   srk.IsRead,
-								IsList:   srk.IsList,
-								IsLsp:    srk.IsLsp,
-								IsTask:   srk.IsTask,
+								ID:      acc.toolID,
+								Name:    acc.toolName,
+								Delta:   event.Delta.PartialJSON,
+								Summary: summary,
 							},
 						})
 					}
@@ -3490,16 +3468,6 @@ func (e *Engine) computeSummary(name string, input json.RawMessage) string {
 	}
 	// 3. Final: extract from partial JSON
 	return extractSummaryFromPartial(name, string(input))
-}
-
-// computeSearchReadKind classifies a tool call as search/read/list.
-func (e *Engine) computeSearchReadKind(name string, input json.RawMessage) tool.SearchReadKind {
-	if t, ok := e.tools[name]; ok {
-		if ts, ok := t.(tool.ToolWithSearchOrRead); ok {
-			return ts.IsSearchOrRead(input)
-		}
-	}
-	return tool.SearchReadKind{}
 }
 
 // extractSummaryFromPartial extracts a summary from partial JSON using string matching.

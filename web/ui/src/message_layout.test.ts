@@ -278,10 +278,10 @@ describe('committed message layout (via loadHistory)', () => {
       hasMore: false,
     })
     // streamDom grouping: when the 2nd collapsible appends, it builds a
-    // [data-tool-group]. Summary should mention "Searches".
+    // [data-tool-group]. Summary counts by name.
     const group = document.querySelector('[data-tool-group]')
     expect(group).toBeTruthy()
-    expect(group?.textContent).toContain('Search')
+    expect(group?.textContent).toContain('1 Grep, 1 Glob')
   })
 
   it('single collapsible tool renders as bare tool (no group)', () => {
@@ -305,21 +305,21 @@ describe('committed message layout (via loadHistory)', () => {
     ).toBeTruthy()
   })
 
-  it('non-collapsible tool breaks a group (Bash between two Greps)', () => {
+  it('non-collapsible tool breaks a group (Edit between two Greps)', () => {
     mount()
     dispatch({
       type: 'history',
       messages: [
         assistantWithBlocks('a-1', [
           { kind: 'tool', tool: { id: 't-1', name: 'Grep', durationNs: 0 } },
-          { kind: 'tool', tool: { id: 't-2', name: 'Bash', durationNs: 0 } },
+          { kind: 'tool', tool: { id: 't-2', name: 'Edit', durationNs: 0 } },
           { kind: 'tool', tool: { id: 't-3', name: 'Glob', durationNs: 0 } },
         ]),
       ],
       nextCursor: '',
       hasMore: false,
     })
-    // Grep is bare; Bash flushes; Glob is bare (prev sibling Bash is
+    // Grep is bare; Edit flushes; Glob is bare (prev sibling Edit is
     // non-collapsible). No group should form.
     const groups = document.querySelectorAll('[data-tool-group]')
     expect(groups.length).toBe(0)

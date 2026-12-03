@@ -1991,7 +1991,6 @@ func TestUpdateStreamStateToolStartFields(t *testing.T) {
 		ss := &streamState{}
 		updateStreamState(ss, types.QueryEvent{Type: types.EventToolStart, ToolUse: &types.ToolUseEvent{
 			ID: "tu1", Name: "Bash", Summary: "bash summary",
-			IsSearch: true, IsRead: true, IsList: true, IsLsp: true, IsTask: true,
 		}})
 		if len(ss.blocks) != 1 {
 			t.Fatalf("blocks = %d, want 1", len(ss.blocks))
@@ -2002,13 +2001,6 @@ func TestUpdateStreamStateToolStartFields(t *testing.T) {
 		}
 		if b.Summary != "bash summary" {
 			t.Errorf("Summary = %q, want %q", b.Summary, "bash summary")
-		}
-		if !b.IsSearch || !b.IsRead || !b.IsList || !b.IsLsp || !b.IsTask {
-			t.Errorf("classification flags = search:%v read:%v list:%v lsp:%v task:%v, want all true",
-				b.IsSearch, b.IsRead, b.IsList, b.IsLsp, b.IsTask)
-		}
-		if b.IsWeb {
-			t.Errorf("IsWeb = true for Bash tool, want false")
 		}
 		if b.State != "running" {
 			t.Errorf("State = %q, want running", b.State)
@@ -2048,7 +2040,7 @@ func TestUpdateStreamStateToolParamDelta(t *testing.T) {
 	ss := &streamState{}
 	updateStreamState(ss, types.QueryEvent{Type: types.EventToolStart, ToolUse: &types.ToolUseEvent{ID: "tu1", Name: "Bash"}})
 	updateStreamState(ss, types.QueryEvent{Type: types.EventToolParamDelta, PartialInput: &types.PartialInputEvent{
-		ID: "tu1", Summary: "s1", IsSearch: true, IsRead: true, IsList: true, IsLsp: true, IsTask: true,
+		ID: "tu1", Summary: "s1",
 	}})
 	b := findBlock(ss.blocks, "tu1")
 	if b == nil {
@@ -2056,10 +2048,6 @@ func TestUpdateStreamStateToolParamDelta(t *testing.T) {
 	}
 	if b.Summary != "s1" {
 		t.Errorf("Summary = %q, want s1", b.Summary)
-	}
-	if !b.IsSearch || !b.IsRead || !b.IsList || !b.IsLsp || !b.IsTask {
-		t.Errorf("flags = search:%v read:%v list:%v lsp:%v task:%v, want all true",
-			b.IsSearch, b.IsRead, b.IsList, b.IsLsp, b.IsTask)
 	}
 	// Param delta for an unknown block is dropped, not panicked on.
 	updateStreamState(ss, types.QueryEvent{Type: types.EventToolParamDelta, PartialInput: &types.PartialInputEvent{ID: "absent"}})
@@ -2245,7 +2233,6 @@ func TestUpdateStreamStateToolEnd(t *testing.T) {
 	ss.blocks[0].Children = []streamBlock{{Kind: "text", Text: "child work"}}
 	updateStreamState(ss, types.QueryEvent{Type: types.EventToolEnd, ToolResult: &types.ToolResultEvent{
 		ToolUseID: "tu1", DisplayOutput: "done-out",
-		IsSearch: true, IsRead: true, IsList: true, IsLsp: true, IsTask: true,
 		Duration: 5 * time.Millisecond,
 	}})
 	b := findBlock(ss.blocks, "tu1")
@@ -2257,10 +2244,6 @@ func TestUpdateStreamStateToolEnd(t *testing.T) {
 	}
 	if b.DisplayOutput != "done-out" {
 		t.Errorf("DisplayOutput = %q, want done-out", b.DisplayOutput)
-	}
-	if !b.IsSearch || !b.IsRead || !b.IsList || !b.IsLsp || !b.IsTask {
-		t.Errorf("flags = search:%v read:%v list:%v lsp:%v task:%v, want all true",
-			b.IsSearch, b.IsRead, b.IsList, b.IsLsp, b.IsTask)
 	}
 	if b.TimingNs != 5000000 {
 		t.Errorf("TimingNs = %d, want 5000000", b.TimingNs)
@@ -2967,16 +2950,12 @@ func (t *mutA2Tool) MaxResultSize() int { return 0 }
 
 func (t *mutA2Tool) Prompt() string { return "" }
 
-// mutA2FullTool additionally implements ToolWithSearchOrRead and
-// ToolWithDecodeResult: DecodeResult unwraps the wire array and RenderResult
-// echoes the inner text verbatim.
+// mutA2FullTool additionally implements ToolWithDecodeResult: DecodeResult
+// unwraps the wire array and RenderResult echoes the inner text verbatim.
 type mutA2FullTool struct {
 	mutA2Tool
-	srk     tool.SearchReadKind
 	decoded func(string) string
 }
-
-func (t *mutA2FullTool) IsSearchOrRead(json.RawMessage) tool.SearchReadKind { return t.srk }
 
 func (t *mutA2FullTool) DecodeResult(raw json.RawMessage) (any, error) {
 	text, err := tool.UnmarshalSingleBlock(raw)
@@ -3567,7 +3546,6 @@ func TestHistoryChatMsgToolUse(t *testing.T) {
 	tools := map[string]tool.Tool{
 		"X": &mutA2FullTool{
 			mutA2Tool: mutA2Tool{name: "X", desc: "SUM-X"},
-			srk:       tool.SearchReadKind{IsSearch: true, IsRead: true, IsList: true, IsLsp: true, IsTask: true},
 		},
 	}
 	wire := json.RawMessage(`[{"type":"text","text":"WIRE"}]`)
@@ -3591,9 +3569,6 @@ func TestHistoryChatMsgToolUse(t *testing.T) {
 	}
 	if e.Summary != "SUM-X" {
 		t.Errorf("summary = %q, want SUM-X", e.Summary)
-	}
-	if !e.IsSearch || !e.IsRead || !e.IsList || !e.IsLsp || !e.IsTask {
-		t.Errorf("srk flags = %+v, want all true", e)
 	}
 	if !e.IsError {
 		t.Error("IsError = false, want true from the tool_result block")

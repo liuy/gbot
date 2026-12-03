@@ -68,11 +68,10 @@ const MaxOutputSize = 30000
 // bashToolSurface pins the optional-interface surface of the built tool so
 // the Bash handle forwards it intact. Embedding the plain Tool interface
 // would hide these methods from *Bash, and every runtime type assertion
-// (replay decode, TUI collapse, wire formatting) would silently miss.
+// (replay decode, wire formatting) would silently miss.
 type bashToolSurface interface {
 	tool.Tool
 	FormatWireBlocks(data any) []types.ContentBlock
-	IsSearchOrRead(input json.RawMessage) tool.SearchReadKind
 	DecodeResult(raw json.RawMessage) (any, error)
 	IsDeferred() bool
 	SearchHint() string
@@ -138,7 +137,7 @@ func New(registry *BashRegistry) *Bash {
 	}`)
 	b := &Bash{}
 	// The assertion pins the optional surface at construction: if the ToolDef
-	// ever drops a field (e.g. IsSearchOrRead_), this panics here instead of
+	// ever drops a field (e.g. DecodeResult_), this panics here instead of
 	// silently breaking runtime assertions downstream.
 	b.bashToolSurface = tool.BuildTool(tool.ToolDef{
 		Name_:        "Bash",
@@ -182,7 +181,6 @@ func New(registry *BashRegistry) *Bash {
 			// detection is impractical.
 			return false
 		},
-		IsSearchOrRead_:    IsSearchOrRead,
 		InterruptBehavior_: tool.InterruptCancel,
 		MaxResultSizeChars: 30000,
 		Prompt_:            bashPrompt(),

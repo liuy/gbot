@@ -5,7 +5,7 @@ import {
   newAssistantMessage,
   newUserMessage,
 } from './model'
-import { agentToolDisplayName, classifyTool, extractAgentBrief, isCollapsibleBlock, timeDividerLabel, unwrapQueuedReminder, unwrapEnvelopeDisplay, classifyReminderMessage, cronReminderEnvelope, formatTokenCount, VOICE_MSG_MARKER, stripVoiceMarker, type ReminderRow } from './utils'
+import { agentToolDisplayName, extractAgentBrief, isCollapsibleBlock, timeDividerLabel, unwrapQueuedReminder, unwrapEnvelopeDisplay, classifyReminderMessage, cronReminderEnvelope, formatTokenCount, VOICE_MSG_MARKER, stripVoiceMarker, type ReminderRow } from './utils'
 import { initShareMenu, type ShareSource } from './share_menu'
 import { renderMarkdown } from './markdown'
 import { morphHtml } from './morph'
@@ -46,7 +46,6 @@ import {
   finishTool,
   expandToolChildrenForRunning,
   collapseToolChildrenOnDone,
-  markToolCollapsible,
   appendToolBrief,
 } from './components/stream_dom'
 import { writeSweepChars, stopStatusSweep } from './components/status_sweep'
@@ -222,18 +221,11 @@ export function mapHistoryToChatMessages(histMsgs: HistoryChatMsg[]): ChatMessag
           })
         } else if (b.kind === 'tool') {
           const t = b.tool!
-          const srk = classifyTool(t.name)
           m.blocks.push({
             kind: 'tool',
             id: t.id,
             name: t.name,
             summary: t.summary ?? '',
-            isSearch: srk.isSearch || !!t.is_search,
-            isRead: srk.isRead || !!t.is_read,
-            isList: srk.isList || !!t.is_list,
-            isLsp: srk.isLsp || !!t.is_lsp,
-            isWeb: srk.isWeb,
-            isTask: srk.isTask || !!t.is_task,
             state: (t.isError ? 'error' : t.isRunning ? 'running' : 'done') as 'error' | 'running' | 'done',
             timingNs: t.durationNs ?? 0,
             displayOutput: t.displayOutput ?? '',
@@ -1361,11 +1353,6 @@ export function createChat(initial: { connected: boolean }): ChatHandles {
     id: string
     name: string
     summary?: string
-    is_search?: boolean
-    is_read?: boolean
-    is_list?: boolean
-    is_lsp?: boolean
-    is_task?: boolean
     input?: unknown
   }): ToolBlock {
     const base: ToolBlock = {
@@ -1376,12 +1363,6 @@ export function createChat(initial: { connected: boolean }): ChatHandles {
       // tool_run (see there).
       name: agentToolDisplayName(tu.name, tu.input),
       summary: tu.summary ?? '',
-      isSearch: !!tu.is_search,
-      isRead: !!tu.is_read,
-      isList: !!tu.is_list,
-      isLsp: !!tu.is_lsp,
-      isWeb: tu.name === 'Web',
-      isTask: !!tu.is_task,
       state: 'running',
       timingNs: 0,
       displayOutput: '',
@@ -2230,11 +2211,6 @@ export function createChat(initial: { connected: boolean }): ChatHandles {
         const pending = pendingToolByID.get(targetId)
         if (pending) {
           pending.summary = summary
-          if (e.partial_input.is_search !== undefined) pending.isSearch = e.partial_input.is_search
-          if (e.partial_input.is_read !== undefined) pending.isRead = e.partial_input.is_read
-          if (e.partial_input.is_list !== undefined) pending.isList = e.partial_input.is_list
-          if (e.partial_input.is_lsp !== undefined) pending.isLsp = e.partial_input.is_lsp
-          if (e.partial_input.is_task !== undefined) pending.isTask = e.partial_input.is_task
         }
         return
       }
@@ -2246,9 +2222,6 @@ export function createChat(initial: { connected: boolean }): ChatHandles {
         if (!e.tool_use) return
         const ruEntry = toolEntries.get(e.tool_use.id)
         if (!ruEntry) return
-        if (isCollapsibleBlock(ruEntry.pendingBlock)) {
-          markToolCollapsible(ruEntry.handles.root)
-        }
         // Streaming providers deliver the input here, at content_block_stop:
         // stamp the store block and patch the box into the DOM. Idempotent,
         // and identical for top-level and nested Agent blocks (both register
@@ -2302,11 +2275,6 @@ export function createChat(initial: { connected: boolean }): ChatHandles {
           // entry undefined (unrendered tool_end mid-backfill) → durationNs 0: cosmetic 0s stamp; backfill renders from state.
           pending.timingNs = durationNs
           pending.displayOutput = output
-          if (tr.is_search !== undefined) pending.isSearch = tr.is_search
-          if (tr.is_read !== undefined) pending.isRead = tr.is_read
-          if (tr.is_list !== undefined) pending.isList = tr.is_list
-          if (tr.is_lsp !== undefined) pending.isLsp = tr.is_lsp
-          if (tr.is_task !== undefined) pending.isTask = tr.is_task
         }
         if (
           entry &&

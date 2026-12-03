@@ -88,25 +88,6 @@ const (
 )
 
 // ---------------------------------------------------------------------------
-// SearchReadKind — source: Tool.ts:429-433
-// ---------------------------------------------------------------------------
-
-// SearchReadKind classifies a tool call as search/read/list.
-// Source: Tool.ts:429-433 — isSearchOrReadCommand return type.
-type SearchReadKind struct {
-	IsSearch bool
-	IsRead   bool
-	IsList   bool
-	IsLsp    bool
-	IsTask   bool
-}
-
-// IsCollapsible returns true if the tool call should be collapsed in the TUI.
-func (s SearchReadKind) IsCollapsible() bool {
-	return s.IsSearch || s.IsRead || s.IsList || s.IsLsp || s.IsTask
-}
-
-// ---------------------------------------------------------------------------
 // Tool interface — source: Tool.ts:362-695
 // ---------------------------------------------------------------------------
 
@@ -238,15 +219,6 @@ type ToolWithWireBlocks interface {
 type ToolWithSummary interface {
 	Tool
 	Summary(input json.RawMessage) string
-}
-
-// ToolWithSearchOrRead is an optional interface for tools that classify as
-// search/read operations. Collapsed TUI rendering skips output lines for
-// these tools, showing only the header + ctrl+o hint.
-// Source: Tool.ts:429 — isSearchOrReadCommand?(input)
-type ToolWithSearchOrRead interface {
-	Tool
-	IsSearchOrRead(input json.RawMessage) SearchReadKind
 }
 
 // ToolWithDecodeResult lets a tool recover its concrete result type from
@@ -394,10 +366,6 @@ type ToolDef struct {
 	// ToolWithWireBlocks.
 	FormatWireBlocks_ func(data any) []types.ContentBlock
 
-	// Search/read classification for TUI collapse behavior.
-	// If set, the built tool implements ToolWithSearchOrRead.
-	IsSearchOrRead_ func(input json.RawMessage) SearchReadKind
-
 	// Deferred loading
 	ShouldDefer_ bool   // mark tool as deferred for ToolSearch
 	SearchHint_  string // short description for search scoring
@@ -415,29 +383,6 @@ type builtWireBlocksTool struct {
 
 func (t *builtWireBlocksTool) FormatWireBlocks(data any) []types.ContentBlock {
 	return t.def.FormatWireBlocks_(data)
-}
-
-// builtSearchReadTool wraps a ToolDef and implements ToolWithSearchOrRead.
-type builtSearchReadTool struct {
-	builtTool
-}
-
-func (t *builtSearchReadTool) IsSearchOrRead(input json.RawMessage) SearchReadKind {
-	return t.def.IsSearchOrRead_(input)
-}
-
-// builtFullTool wraps a ToolDef and implements both ToolWithWireBlocks and
-// ToolWithSearchOrRead.
-type builtFullTool struct {
-	builtTool
-}
-
-func (t *builtFullTool) FormatWireBlocks(data any) []types.ContentBlock {
-	return t.def.FormatWireBlocks_(data)
-}
-
-func (t *builtFullTool) IsSearchOrRead(input json.RawMessage) SearchReadKind {
-	return t.def.IsSearchOrRead_(input)
 }
 
 // BuildTool fills defaults and returns a Tool interface.
@@ -482,14 +427,8 @@ func BuildTool(def ToolDef) Tool {
 	if schema := def.InputSchema_(); len(schema) > 0 && !json.Valid(schema) {
 		panic(fmt.Sprintf("tool %q has invalid JSON schema: %s", def.Name_, string(schema[:min(len(schema), 200)])))
 	}
-	if def.FormatWireBlocks_ != nil && def.IsSearchOrRead_ != nil {
-		return &builtFullTool{builtTool{def: def}}
-	}
 	if def.FormatWireBlocks_ != nil {
 		return &builtWireBlocksTool{builtTool{def: def}}
-	}
-	if def.IsSearchOrRead_ != nil {
-		return &builtSearchReadTool{builtTool{def: def}}
 	}
 	return &builtTool{def: def}
 }

@@ -322,9 +322,6 @@ func New(list *List, hk *hooks.Hooks) tool.Tool {
 		},
 		// All Task actions are lightweight metadata ops with a one-line display
 		// output, so every call folds into the collapsed group regardless of action.
-		IsSearchOrRead_: func(json.RawMessage) tool.SearchReadKind {
-			return tool.SearchReadKind{IsTask: true}
-		},
 	})
 }
 

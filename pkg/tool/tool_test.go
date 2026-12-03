@@ -243,25 +243,6 @@ func TestInterruptBehaviorConstants(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// SearchReadKind
-// ---------------------------------------------------------------------------
-
-func TestSearchReadKind(t *testing.T) {
-	t.Parallel()
-
-	srk := tool.SearchReadKind{IsSearch: true, IsRead: true, IsList: false}
-	if !srk.IsSearch {
-		t.Error("IsSearch = false, want true")
-	}
-	if !srk.IsRead {
-		t.Error("IsRead = false, want true")
-	}
-	if srk.IsList {
-		t.Error("IsList = true, want false")
-	}
-}
-
-// ---------------------------------------------------------------------------
 // MCPMeta
 // ---------------------------------------------------------------------------
 
@@ -687,26 +668,6 @@ func TestToolUseContext(t *testing.T) {
 // Each flag must independently mark the call collapsible, and an empty kind
 // must not be collapsible — detectToolGroups and the TS isCollapsibleBlock
 // twin both branch on this.
-func TestSearchReadKind_IsCollapsible(t *testing.T) {
-	t.Parallel()
-	cases := []struct {
-		srk  tool.SearchReadKind
-		want bool
-	}{
-		{tool.SearchReadKind{}, false},
-		{tool.SearchReadKind{IsSearch: true}, true},
-		{tool.SearchReadKind{IsRead: true}, true},
-		{tool.SearchReadKind{IsList: true}, true},
-		{tool.SearchReadKind{IsLsp: true}, true},
-		{tool.SearchReadKind{IsTask: true}, true},
-	}
-	for _, tc := range cases {
-		if got := tc.srk.IsCollapsible(); got != tc.want {
-			t.Errorf("IsCollapsible(%+v) = %v, want %v", tc.srk, got, tc.want)
-		}
-	}
-}
-
 // ---------------------------------------------------------------------------
 // BuildTool — wrapper selection and default DecodeResult
 // ---------------------------------------------------------------------------
@@ -730,18 +691,12 @@ func TestBuildTool_WrapperSelection(t *testing.T) {
 	fwb := func(data any) []types.ContentBlock {
 		return []types.ContentBlock{{Type: "text", Text: "wire"}}
 	}
-	sr := func(json.RawMessage) tool.SearchReadKind {
-		return tool.SearchReadKind{IsRead: true}
-	}
 
-	t.Run("neither optional func", func(t *testing.T) {
+	t.Run("no optional func", func(t *testing.T) {
 		t.Parallel()
 		tt := tool.BuildTool(minimalDef("plain"))
 		if _, ok := tt.(tool.ToolWithWireBlocks); ok {
 			t.Error("plain tool must not implement ToolWithWireBlocks")
-		}
-		if _, ok := tt.(tool.ToolWithSearchOrRead); ok {
-			t.Error("plain tool must not implement ToolWithSearchOrRead")
 		}
 	})
 
@@ -757,51 +712,6 @@ func TestBuildTool_WrapperSelection(t *testing.T) {
 		blocks := w.FormatWireBlocks("x")
 		if len(blocks) != 1 || blocks[0].Text != "wire" {
 			t.Errorf("FormatWireBlocks forwarded wrong blocks: %+v", blocks)
-		}
-		if _, ok := tt.(tool.ToolWithSearchOrRead); ok {
-			t.Error("wire-only tool must not implement ToolWithSearchOrRead")
-		}
-	})
-
-	t.Run("search-or-read only", func(t *testing.T) {
-		t.Parallel()
-		def := minimalDef("sr")
-		def.IsSearchOrRead_ = sr
-		tt := tool.BuildTool(def)
-		s, ok := tt.(tool.ToolWithSearchOrRead)
-		if !ok {
-			t.Fatal("search-read tool must implement ToolWithSearchOrRead")
-		}
-		if kind := s.IsSearchOrRead(nil); !kind.IsRead {
-			t.Errorf("IsSearchOrRead forwarded wrong kind: %+v", kind)
-		}
-		if _, ok := tt.(tool.ToolWithWireBlocks); ok {
-			t.Error("search-read-only tool must not implement ToolWithWireBlocks")
-		}
-	})
-
-	t.Run("both optional funcs", func(t *testing.T) {
-		t.Parallel()
-		def := minimalDef("full")
-		def.FormatWireBlocks_ = fwb
-		def.IsSearchOrRead_ = sr
-		tt := tool.BuildTool(def)
-		w, ok := tt.(tool.ToolWithWireBlocks)
-		if !ok {
-			t.Fatal("full tool must implement ToolWithWireBlocks")
-		}
-		if blocks := w.FormatWireBlocks("x"); len(blocks) != 1 || blocks[0].Text != "wire" {
-			t.Errorf("FormatWireBlocks forwarded wrong blocks: %+v", blocks)
-		}
-		s, ok := tt.(tool.ToolWithSearchOrRead)
-		if !ok {
-			t.Fatal("full tool must implement ToolWithSearchOrRead")
-		}
-		if kind := s.IsSearchOrRead(nil); !kind.IsRead {
-			t.Errorf("IsSearchOrRead forwarded wrong kind: %+v", kind)
-		}
-		if tt.Name() != "full" {
-			t.Errorf("wrapper lost the def: Name() = %q", tt.Name())
 		}
 	})
 }

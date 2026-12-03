@@ -27,17 +27,16 @@ describe('event block store — reducer (moved from jobs_store)', () => {
     expect(blocks[0]).toMatchObject({ kind: 'text', text: 'hello' })
   })
 
-  it('tool_start builds a running tool block with the wire flags', () => {
+  it('tool_start builds a running tool block', () => {
     const store = createEventBlockStore()
     store.apply(toolStart('t1', 'Grep'))
     store.apply(toolStart('t2', 'Web'))
     const blocks = store.blocks()
     expect(blocks[0]).toMatchObject({
       kind: 'tool', id: 't1', name: 'Grep', state: 'running',
-      summary: '', isSearch: false, isWeb: false, children: [],
+      summary: '', children: [],
     })
-    // isWeb keys off the tool name, not a wire flag.
-    expect(blocks[1]).toMatchObject({ kind: 'tool', id: 't2', name: 'Web', isWeb: true })
+    expect(blocks[1]).toMatchObject({ kind: 'tool', id: 't2', name: 'Web' })
   })
 
   it('tool_start without tool_use is dropped', () => {
@@ -67,17 +66,16 @@ describe('event block store — reducer (moved from jobs_store)', () => {
     expect(firstBlock(store.blocks()).name).toBe('Agent Planner')
   })
 
-  it('tool_param_delta replaces the tool block summary and flags', () => {
+  it('tool_param_delta replaces the tool block summary', () => {
     const store = createEventBlockStore()
     store.apply(toolStart('t1', 'Grep'))
     store.apply({
       type: 'tool_param_delta',
-      partial_input: { id: 't1', name: 'Grep', delta: 'x', summary: 'pattern in src/', is_search: true },
+      partial_input: { id: 't1', name: 'Grep', delta: 'x', summary: 'pattern in src/' },
     })
     const b = firstBlock(store.blocks())
     if (b.kind !== 'tool') throw new Error('expected tool block')
     expect(b.summary).toBe('pattern in src/')
-    expect(b.isSearch).toBe(true)
     expect(b.state).toBe('running')
   })
 

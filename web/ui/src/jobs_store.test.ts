@@ -147,16 +147,15 @@ describe('jobs store — applyEvent routing', () => {
     expect(blocks![0]).toMatchObject({ kind: 'text', text: 'hello' })
   })
 
-  it('tool_param_delta replaces the tool block summary and flags', () => {
+  it('tool_param_delta replaces the tool block summary', () => {
     const store = createJobsStore()
     store.setJobs([agentJob('agent-1', 'running', 'parent-1')])
     store.applyEvent(toolStart('inner-1', 'parent-1', 'Grep'))
     store.applyEvent(agentEvent('tool_param_delta', 'parent-1', {
-      partial_input: { id: 'inner-1', name: 'Grep', delta: 'x', summary: 'pattern in src/', is_search: true },
+      partial_input: { id: 'inner-1', name: 'Grep', delta: 'x', summary: 'pattern in src/' },
     }))
     const b = firstToolBlock(store.feed('agent-1')!.blocks)
     expect(b.summary).toBe('pattern in src/')
-    expect(b.isSearch).toBe(true)
   })
 
   it('tool_output_delta updates the tool block display output', () => {

@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -1404,7 +1405,7 @@ func TestApp_Update_StreamToolDelta(t *testing.T) {
 	t.Parallel()
 	app := newTestApp(&tuiMockProvider{})
 	app.repl.StartQuery()
-	app.repl.PendingToolStarted("t1", "Read", "", `{}`, tool.SearchReadKind{})
+	app.repl.PendingToolStarted("t1", "Read", "", `{}`)
 
 	model, _ := app.Update(toolParamDeltaMsg{ID: "t1", Delta: `{"file":"test.go"}`, Summary: "test.go"})
 	a := model.(*App)
@@ -1421,7 +1422,7 @@ func TestApp_Update_StreamToolDelta_CountsChars(t *testing.T) {
 	t.Parallel()
 	app := newTestApp(&tuiMockProvider{})
 	app.repl.StartQuery()
-	app.repl.PendingToolStarted("t1", "Write", "", `{}`, tool.SearchReadKind{})
+	app.repl.PendingToolStarted("t1", "Write", "", `{}`)
 
 	delta := `{"content":"package main\nfunc main() {}"}`
 	app.Update(toolParamDeltaMsg{ID: "t1", Delta: delta, Summary: "main.go"})
@@ -1473,7 +1474,7 @@ func TestReplState_AppendTextItem_NilLastMsg(t *testing.T) {
 
 func TestReplState_PendingToolStarted_NilLastMsg(t *testing.T) {
 	s := NewReplState()
-	s.PendingToolStarted("t1", "Read", "", `{}`, tool.SearchReadKind{})
+	s.PendingToolStarted("t1", "Read", "", `{}`)
 	// No messages → lastMsg() returns nil → returns early
 	// pendingTool should NOT have the entry (early return)
 	if s.pendingTool["t1"] != nil {
@@ -1485,15 +1486,15 @@ func TestReplState_PendingToolDone_UnknownID(t *testing.T) {
 	s := NewReplState()
 	s.StartQuery()
 	// No tool was started with this ID
-	s.PendingToolDone("nonexistent", "output", false, tool.SearchReadKind{}, 100*time.Millisecond)
+	s.PendingToolDone("nonexistent", "output", false, 100*time.Millisecond)
 	// Should not panic, no tool updated
 }
 
 func TestReplState_PendingToolDelta(t *testing.T) {
 	s := NewReplState()
 	s.StartQuery()
-	s.PendingToolStarted("t1", "Read", "", `{}`, tool.SearchReadKind{})
-	s.PendingToolDelta("t1", `{"file":"a.go"}`, "a.go", tool.SearchReadKind{})
+	s.PendingToolStarted("t1", "Read", "", `{}`)
+	s.PendingToolDelta("t1", `{"file":"a.go"}`, "a.go")
 	tcv := s.pendingTool["t1"]
 	if tcv.Summary != "a.go" {
 		t.Errorf("summary = %q, want %q", tcv.Summary, "a.go")
@@ -1515,14 +1516,14 @@ func TestReplState_PendingToolDelta_UnknownID(t *testing.T) {
 	s := NewReplState()
 	s.StartQuery()
 	// Delta for unknown tool ID — should not panic
-	s.PendingToolDelta("unknown", `{"x":1}`, "", tool.SearchReadKind{})
+	s.PendingToolDelta("unknown", `{"x":1}`, "")
 }
 
 func TestReplState_PendingToolDelta_NilLastMsg(t *testing.T) {
 	s := NewReplState()
 	// No messages at all
 	s.pendingTool["t1"] = &ToolCallView{Name: "Read"}
-	s.PendingToolDelta("t1", `{"x":1}`, "", tool.SearchReadKind{})
+	s.PendingToolDelta("t1", `{"x":1}`, "")
 	// Should not panic
 }
 
@@ -1591,7 +1592,7 @@ func TestApp_UpdateRepl_StreamToolResult(t *testing.T) {
 	t.Parallel()
 	app := newTestApp(&tuiMockProvider{})
 	app.repl.StartQuery()
-	app.repl.PendingToolStarted("t1", "Read", "", `{}`, tool.SearchReadKind{})
+	app.repl.PendingToolStarted("t1", "Read", "", `{}`)
 	_, cmd := app.updateRepl(toolEndMsg{ToolUseID: "t1", Output: "ok"})
 	if cmd == nil {
 		t.Error("toolEndMsg should return a readEvents cmd")
@@ -1606,7 +1607,7 @@ func TestApp_Update_RoutesAgentToolStart(t *testing.T) {
 	t.Parallel()
 	app := newTestApp(&tuiMockProvider{})
 	app.repl.StartQuery()
-	app.repl.PendingToolStarted("call_abc", "Agent", "search code", "{}", tool.SearchReadKind{})
+	app.repl.PendingToolStarted("call_abc", "Agent", "search code", "{}")
 	agent := &types.AgentMeta{ParentToolUseID: "call_abc", AgentType: "Explore"}
 	_, cmd := app.Update(toolStartMsg{
 		ID:      "sub-1",
@@ -1623,12 +1624,13 @@ func TestApp_UpdateRepl_AgentToolStart(t *testing.T) {
 	t.Parallel()
 	app := newTestApp(&tuiMockProvider{})
 	app.repl.StartQuery()
-	app.repl.PendingToolStarted("call_abc", "Agent", "search", "{}", tool.SearchReadKind{})
+	app.repl.PendingToolStarted("call_abc", "Agent", "search", "{}")
 	agent := &types.AgentMeta{ParentToolUseID: "call_abc", AgentType: "Explore"}
 	_, cmd := app.updateRepl(toolStartMsg{
 		ID:      "sub-1",
 		Name:    "Grep",
 		Summary: "pattern",
+		Input:   `{"pattern":"x"}`,
 		Agent:   agent,
 	})
 	if cmd == nil {
@@ -1644,8 +1646,49 @@ func TestApp_UpdateRepl_AgentToolStart(t *testing.T) {
 	if tcv.Blocks[0].ToolCall.Name != "Grep" {
 		t.Errorf("Blocks[0].ToolCall.Name = %q, want Grep", tcv.Blocks[0].ToolCall.Name)
 	}
+	if tcv.Blocks[0].ToolCall.ID != "sub-1" {
+		t.Errorf("Blocks[0].ToolCall.ID = %q, want sub-1", tcv.Blocks[0].ToolCall.ID)
+	}
+	if tcv.Blocks[0].ToolCall.Summary != "pattern" {
+		t.Errorf("Blocks[0].ToolCall.Summary = %q, want pattern", tcv.Blocks[0].ToolCall.Summary)
+	}
+	if tcv.Blocks[0].ToolCall.Input != `{"pattern":"x"}` {
+		t.Errorf("Blocks[0].ToolCall.Input = %q, want the tool_start input", tcv.Blocks[0].ToolCall.Input)
+	}
 	if tcv.Blocks[0].ToolCall.Done {
 		t.Error("tool_start entry should not be Done")
+	}
+}
+
+// TestApp_UpdateRepl_AgentToolStartSetsContextWindow pins the top-level Agent
+// branch: a tool named "Agent" stamps the engine's context window onto the
+// pending view (sub-agent tools must NOT take this path).
+func TestApp_UpdateRepl_AgentToolStartSetsContextWindow(t *testing.T) {
+	// newTestApp's engine has no AutoCompact config (ContextWindow 0), so
+	// build one with a known window — 0 could not distinguish a dropped copy
+	// from the zero value.
+	h := hub.NewHub()
+	eng := engine.New(&engine.Params{
+		Provider:    &tuiMockProvider{},
+		Model:       "test-model",
+		Dispatcher:  h,
+		AutoCompact: engine.AutoCompactConfig{ContextWindow: 200000},
+	})
+	app := NewApp(eng, "test system prompt", h)
+	app.history = NewHistory("")
+	app.repl.StartQuery()
+	want := app.engine.ContextWindow()
+	if want == 0 {
+		t.Fatal("precondition: engine ContextWindow must be non-zero to detect a dropped copy")
+	}
+	app.updateRepl(toolStartMsg{ID: "ag1", Name: "Agent", Summary: "s", Input: "{}"})
+	if tcv := app.repl.pendingTool["ag1"]; tcv == nil || tcv.ContextWindow != want {
+		t.Errorf("Agent tool ContextWindow = %d (view %+v), want %d", tcv.ContextWindow, tcv, want)
+	}
+	// A non-Agent tool_start must not touch the field.
+	app.updateRepl(toolStartMsg{ID: "g1", Name: "Grep", Summary: "s", Input: "{}"})
+	if tcv := app.repl.pendingTool["g1"]; tcv == nil || tcv.ContextWindow != 0 {
+		t.Errorf("non-Agent tool ContextWindow = %d, want 0", tcv.ContextWindow)
 	}
 }
 
@@ -1656,7 +1699,7 @@ func TestApp_UpdateRepl_AgentToolParamDelta(t *testing.T) {
 	t.Parallel()
 	app := newTestApp(&tuiMockProvider{})
 	app.repl.StartQuery()
-	app.repl.PendingToolStarted("call_abc", "Agent", "search", "{}", tool.SearchReadKind{})
+	app.repl.PendingToolStarted("call_abc", "Agent", "search", "{}")
 
 	agent := &types.AgentMeta{ParentToolUseID: "call_abc", AgentType: "Explore"}
 
@@ -1695,7 +1738,7 @@ func TestApp_UpdateRepl_AgentToolParamDelta_SameDepth(t *testing.T) {
 	t.Parallel()
 	app := newTestApp(&tuiMockProvider{})
 	app.repl.StartQuery()
-	app.repl.PendingToolStarted("call_abc", "Agent", "search", "{}", tool.SearchReadKind{})
+	app.repl.PendingToolStarted("call_abc", "Agent", "search", "{}")
 
 	agent := &types.AgentMeta{ParentToolUseID: "call_abc", AgentType: "Explore"}
 
@@ -1736,7 +1779,7 @@ func TestApp_UpdateRepl_AgentThinkingPreserved(t *testing.T) {
 	t.Parallel()
 	app := newTestApp(&tuiMockProvider{})
 	app.repl.StartQuery()
-	app.repl.PendingToolStarted("call_abc", "Agent", "search", "{}", tool.SearchReadKind{})
+	app.repl.PendingToolStarted("call_abc", "Agent", "search", "{}")
 
 	agent := &types.AgentMeta{ParentToolUseID: "call_abc", AgentType: "Explore"}
 
@@ -1783,7 +1826,7 @@ func TestApp_SpinnerTick_MarksDirty(t *testing.T) {
 	t.Parallel()
 	app := newTestApp(&tuiMockProvider{})
 	app.repl.StartQuery()
-	app.repl.PendingToolStarted("call_1", "Bash", "test", "{}", tool.SearchReadKind{})
+	app.repl.PendingToolStarted("call_1", "Bash", "test", "{}")
 	// Clear any existing dirty flag
 	app.contentDirty = false
 
@@ -1806,7 +1849,7 @@ func TestApp_AgentUsageMsg_UpdatesInputTokens(t *testing.T) {
 	t.Parallel()
 	app := newTestApp(&tuiMockProvider{})
 	app.repl.StartQuery()
-	app.repl.PendingToolStarted("call_abc", "Agent", "search", "{}", tool.SearchReadKind{})
+	app.repl.PendingToolStarted("call_abc", "Agent", "search", "{}")
 
 	// Main model usage — snaps displayedInputTokens
 	app.updateRepl(usageMsg{InputTokens: 500, OutputTokens: 100})
@@ -1851,7 +1894,7 @@ func TestApp_UsageMsg_BackgroundJobExcludedFromMainline(t *testing.T) {
 	t.Parallel()
 	app := newTestApp(&tuiMockProvider{})
 	app.repl.StartQuery()
-	app.repl.PendingToolStarted("tu_bg", "Agent", "bg job", "{}", tool.SearchReadKind{})
+	app.repl.PendingToolStarted("tu_bg", "Agent", "bg job", "{}")
 
 	app.updateRepl(usageMsg{InputTokens: 100, OutputTokens: 10})
 	if app.repl.usage.InputTokens != 100 {
@@ -2313,7 +2356,7 @@ func TestApp_HandleKey_CtrlY_EmptyRing(t *testing.T) {
 func TestReplState_AppendChunk_LastBlockIsTool(t *testing.T) {
 	s := NewReplState()
 	s.StartQuery()
-	s.PendingToolStarted("t1", "Read", "", `{}`, tool.SearchReadKind{})
+	s.PendingToolStarted("t1", "Read", "", `{}`)
 	// Last block is a tool block, not text
 	s.AppendChunk("hello")
 	m := s.lastMsg()
@@ -2519,8 +2562,8 @@ func TestApp_FinishStream_WithTools(t *testing.T) {
 	app := newTestApp(&tuiMockProvider{})
 	app.repl.StartQuery()
 	app.spinner.Start()
-	app.repl.PendingToolStarted("t1", "Read", "", `{}`, tool.SearchReadKind{})
-	app.repl.PendingToolDone("t1", "contents", false, tool.SearchReadKind{}, 100*time.Millisecond)
+	app.repl.PendingToolStarted("t1", "Read", "", `{}`)
+	app.repl.PendingToolDone("t1", "contents", false, 100*time.Millisecond)
 
 	app.repl.FinishStream(nil)
 
@@ -2919,7 +2962,7 @@ func TestApp_View_PendingToolCalls(t *testing.T) {
 	app.height = 24
 	app.repl.StartQuery()
 	app.spinner.Start()
-	app.repl.PendingToolStarted("t1", "Bash", "ls", `{"command":"ls"}`, tool.SearchReadKind{})
+	app.repl.PendingToolStarted("t1", "Bash", "ls", `{"command":"ls"}`)
 	v := app.View()
 	// Running state shows dim tool name + & suffix (no summary)
 	if !strings.Contains(v, "Bash") || !strings.Contains(v, "(0.0s)") {
@@ -3755,7 +3798,7 @@ func TestApp_Update_StreamToolOutput(t *testing.T) {
 	t.Parallel()
 	app := newTestApp(&tuiMockProvider{})
 	app.repl.StartQuery()
-	app.repl.PendingToolStarted("t1", "Bash", "", `{}`, tool.SearchReadKind{})
+	app.repl.PendingToolStarted("t1", "Bash", "", `{}`)
 
 	model, _ := app.Update(toolOutputDeltaMsg{
 		ToolUseID:     "t1",
@@ -3792,7 +3835,7 @@ func TestApp_Update_StreamToolOutput_UpdatesElapsed(t *testing.T) {
 	t.Parallel()
 	app := newTestApp(&tuiMockProvider{})
 	app.repl.StartQuery()
-	app.repl.PendingToolStarted("t1", "Bash", "", `{}`, tool.SearchReadKind{})
+	app.repl.PendingToolStarted("t1", "Bash", "", `{}`)
 
 	// Set pendingToolStart BEFORE calling Update so it's available synchronously
 	app.repl.pendingToolStart["t1"] = time.Now().Add(-100 * time.Millisecond) // REAL-TIME: needed for tool elapsed time calculation
@@ -3983,9 +4026,9 @@ func TestView_ExpandedToolVisibleWithHeightLimit(t *testing.T) {
 	app.spinner.Start()
 
 	// Tool with long output
-	app.repl.PendingToolStarted("t1", "Bash", "awk command", `{"command":"awk ..."}`, tool.SearchReadKind{})
+	app.repl.PendingToolStarted("t1", "Bash", "awk command", `{"command":"awk ..."}`)
 	longOutput := strings.Repeat("output line\n", 50)
-	app.repl.PendingToolDone("t1", longOutput, false, tool.SearchReadKind{}, 100*time.Millisecond)
+	app.repl.PendingToolDone("t1", longOutput, false, 100*time.Millisecond)
 
 	app.repl.AppendTextItem()
 	app.repl.AppendChunk("done")
@@ -4032,10 +4075,10 @@ func TestApp_View_ToolOutputCollapsed(t *testing.T) {
 	app.width = 80
 	app.height = 40
 	app.repl.StartQuery()
-	app.repl.PendingToolStarted("t1", "Bash", "ls", `{"command":"ls"}`, tool.SearchReadKind{})
-	// 10 lines of output — should collapse to 3 lines + hint
+	app.repl.PendingToolStarted("t1", "Bash", "ls", `{"command":"ls"}`)
+	// 10 lines of output — Bash folds by name: bare line summary + hint
 	longOutput := "line1\nline2\nline3\nline4\nline5\nline6\nline7\nline8\nline9\nline10"
-	app.repl.PendingToolDone("t1", longOutput, false, tool.SearchReadKind{}, 100*time.Millisecond)
+	app.repl.PendingToolDone("t1", longOutput, false, 100*time.Millisecond)
 	app.markViewportDirty()
 
 	v := app.View()
@@ -4045,12 +4088,12 @@ func TestApp_View_ToolOutputCollapsed(t *testing.T) {
 	if !strings.Contains(v, "Bash") {
 		t.Errorf("should show tool name Bash, got:\n%s", v)
 	}
-	// Should show first 3 lines but NOT line10
-	if !strings.Contains(v, "line1") {
-		t.Errorf("should show line1, got:\n%s", v)
+	// Summary shows the line count, no raw output
+	if !strings.Contains(v, "10 lines") {
+		t.Errorf("should show the line count, got:\n%s", v)
 	}
-	if strings.Contains(v, "line10") {
-		t.Errorf("collapsed tool should NOT show line10 (hidden behind collapse), got:\n%s", v)
+	if strings.Contains(v, "line1") {
+		t.Errorf("collapsed tool should NOT show raw output, got:\n%s", v)
 	}
 }
 
@@ -4062,9 +4105,9 @@ func TestApp_View_ToolOutputExpanded(t *testing.T) {
 	app.height = 40
 	app.allToolsExpanded = true
 	app.repl.StartQuery()
-	app.repl.PendingToolStarted("t1", "Bash", "ls", `{"command":"ls"}`, tool.SearchReadKind{})
+	app.repl.PendingToolStarted("t1", "Bash", "ls", `{"command":"ls"}`)
 	longOutput := "line1\nline2\nline3\nline4\nline5\nline6\nline7\nline8\nline9\nline10"
-	app.repl.PendingToolDone("t1", longOutput, false, tool.SearchReadKind{}, 100*time.Millisecond)
+	app.repl.PendingToolDone("t1", longOutput, false, 100*time.Millisecond)
 	app.markViewportDirty()
 
 	v := app.View()
@@ -4087,9 +4130,9 @@ func TestApp_View_ToolOutputCollapsedAfterCommit(t *testing.T) {
 	// Simulate full query lifecycle
 	app.repl.AddUserMessage("test")
 	app.repl.StartQuery()
-	app.repl.PendingToolStarted("t1", "Bash", "ls", `{"command":"ls"}`, tool.SearchReadKind{})
+	app.repl.PendingToolStarted("t1", "Bash", "ls", `{"command":"ls"}`)
 	longOutput := "line1\nline2\nline3\nline4\nline5\nline6\nline7\nline8\nline9\nline10"
-	app.repl.PendingToolDone("t1", longOutput, false, tool.SearchReadKind{}, 100*time.Millisecond)
+	app.repl.PendingToolDone("t1", longOutput, false, 100*time.Millisecond)
 	app.repl.AppendTextItem()
 	app.repl.AppendChunk("done")
 	app.status.usage.InputTokens = 10
@@ -4165,7 +4208,7 @@ func TestRenderMessagesFull_NoHintCommit(t *testing.T) {
 	if strings.Contains(rendered, "ctrl+o") {
 		t.Errorf("noHint=true should suppress ctrl+o, got:\n%s", rendered)
 	}
-	if !strings.Contains(rendered, "… +17 lines") {
+	if !strings.Contains(rendered, "20 lines") {
 		t.Errorf("noHint=true should still show line count, got:\n%s", rendered)
 	}
 
@@ -4189,9 +4232,9 @@ func TestApp_View_TruncationPreservesAssistantText(t *testing.T) {
 	app.spinner.Start()
 
 	// Tool with long output (takes many lines)
-	app.repl.PendingToolStarted("t1", "Bash", "ls", `{"command":"ls"}`, tool.SearchReadKind{})
+	app.repl.PendingToolStarted("t1", "Bash", "ls", `{"command":"ls"}`)
 	longOutput := strings.Repeat("tool output line\n", 20)
-	app.repl.PendingToolDone("t1", longOutput, false, tool.SearchReadKind{}, 100*time.Millisecond)
+	app.repl.PendingToolDone("t1", longOutput, false, 100*time.Millisecond)
 
 	// Assistant text AFTER the tool — this must be visible
 	app.repl.AppendTextItem()
@@ -4223,9 +4266,9 @@ func TestApp_CommitPreservesCollapseState(t *testing.T) {
 
 	app.repl.AddUserMessage("test")
 	app.repl.StartQuery()
-	app.repl.PendingToolStarted("t1", "Bash", "ls", `{"command":"ls"}`, tool.SearchReadKind{})
+	app.repl.PendingToolStarted("t1", "Bash", "ls", `{"command":"ls"}`)
 	longOutput := "line1\nline2\nline3\nline4\nline5\nline6\nline7\nline8\nline9\nline10"
-	app.repl.PendingToolDone("t1", longOutput, false, tool.SearchReadKind{}, 100*time.Millisecond)
+	app.repl.PendingToolDone("t1", longOutput, false, 100*time.Millisecond)
 	app.repl.AppendTextItem()
 	app.repl.AppendChunk("done")
 	app.status.usage.InputTokens = 10
@@ -4244,7 +4287,7 @@ func TestApp_CommitPreservesCollapseState(t *testing.T) {
 		t.Errorf("collapsed tools should NOT show line10 in committed output, got:\n%s", rendered)
 	}
 	// Should show collapsed indicator without ctrl+o hint
-	if !strings.Contains(rendered, "… +7 lines") {
+	if !strings.Contains(rendered, "10 lines") {
 		t.Errorf("should show collapsed line count (without ctrl+o), got:\n%s", rendered)
 	}
 	if strings.Contains(rendered, "ctrl+o") {
@@ -4721,15 +4764,15 @@ func TestApp_ToolCount_IncrementOnToolStart(t *testing.T) {
 	app := newTestApp(&tuiMockProvider{})
 
 	app.repl.StartQuery()
-	app.repl.PendingToolStarted("id1", "Read", "", "", tool.SearchReadKind{})
+	app.repl.PendingToolStarted("id1", "Read", "", "")
 	if app.repl.toolCount != 1 {
 		t.Errorf("toolCount should be 1 after one tool start, got %d", app.repl.toolCount)
 	}
-	app.repl.PendingToolStarted("id2", "Grep", "", "", tool.SearchReadKind{})
+	app.repl.PendingToolStarted("id2", "Grep", "", "")
 	if app.repl.toolCount != 2 {
 		t.Errorf("toolCount should be 2 after two tool starts, got %d", app.repl.toolCount)
 	}
-	app.repl.PendingToolStarted("id3", "Bash", "", "", tool.SearchReadKind{})
+	app.repl.PendingToolStarted("id3", "Bash", "", "")
 	if app.repl.toolCount != 3 {
 		t.Errorf("toolCount should be 3 after three tool starts, got %d", app.repl.toolCount)
 	}
@@ -4897,7 +4940,7 @@ func TestApp_AgentUsageMsg_DoesNotUpdateSetContext(t *testing.T) {
 	t.Parallel()
 	app := newTestApp(&tuiMockProvider{})
 	app.repl.StartQuery()
-	app.repl.PendingToolStarted("call_abc", "Agent", "search", "{}", tool.SearchReadKind{})
+	app.repl.PendingToolStarted("call_abc", "Agent", "search", "{}")
 
 	// Main model sets context
 	app.updateRepl(usageMsg{InputTokens: 500, OutputTokens: 100})
@@ -6023,7 +6066,7 @@ func TestApp_UpdateRepl_SubAgentThinkingDelta_AppendsText(t *testing.T) {
 	t.Parallel()
 	app := newTestApp(&tuiMockProvider{})
 	app.repl.StartQuery()
-	app.repl.PendingToolStarted("call_abc", "Agent", "search", "{}", tool.SearchReadKind{})
+	app.repl.PendingToolStarted("call_abc", "Agent", "search", "{}")
 
 	agent := &types.AgentMeta{ParentToolUseID: "call_abc", AgentType: "Explore"}
 
@@ -6054,7 +6097,7 @@ func TestApp_UpdateRepl_SubAgentThinkingEnd_MarksDone(t *testing.T) {
 	t.Parallel()
 	app := newTestApp(&tuiMockProvider{})
 	app.repl.StartQuery()
-	app.repl.PendingToolStarted("call_abc", "Agent", "search", "{}", tool.SearchReadKind{})
+	app.repl.PendingToolStarted("call_abc", "Agent", "search", "{}")
 
 	agent := &types.AgentMeta{ParentToolUseID: "call_abc", AgentType: "Explore"}
 
@@ -6086,7 +6129,7 @@ func TestApp_UpdateRepl_SubAgentThinkingStartDeltaEnd_ContentPreserved(t *testin
 	// After end, thinking block should still exist (Done=true) with text preserved
 	app := newTestApp(&tuiMockProvider{})
 	app.repl.StartQuery()
-	app.repl.PendingToolStarted("call_abc", "Agent", "search", "{}", tool.SearchReadKind{})
+	app.repl.PendingToolStarted("call_abc", "Agent", "search", "{}")
 
 	agent := &types.AgentMeta{ParentToolUseID: "call_abc", AgentType: "Explore"}
 
@@ -6127,7 +6170,7 @@ func TestApp_UpdateRepl_SubAgentToolFullLifecycle(t *testing.T) {
 	app.repl.AppendTextItem()
 
 	// --- Step 1: Main agent starts an Agent tool ---
-	app.repl.PendingToolStarted("call_agent1", "Agent", "explore", "{}", tool.SearchReadKind{})
+	app.repl.PendingToolStarted("call_agent1", "Agent", "explore", "{}")
 	app.repl.SetAgentContextWindow("call_agent1", 200000)
 
 	agent := &types.AgentMeta{ParentToolUseID: "call_agent1", AgentType: "Explore"}
@@ -6193,7 +6236,7 @@ func TestApp_UpdateRepl_SubAgentToolFullLifecycle(t *testing.T) {
 	}
 
 	// --- Step 5: Main agent tool ends ---
-	app.repl.PendingToolDone("call_agent1", "agent result", false, tool.SearchReadKind{}, 100*time.Millisecond)
+	app.repl.PendingToolDone("call_agent1", "agent result", false, 100*time.Millisecond)
 
 	// --- Step 6: Render and verify nesting ---
 	msgs := app.repl.Messages()
@@ -6222,7 +6265,7 @@ func TestApp_UpdateRepl_SubAgentTextDeltaViaMessageFlow(t *testing.T) {
 	app.repl.StartQuery()
 	app.repl.AppendTextItem()
 
-	app.repl.PendingToolStarted("call_agent1", "Agent", "explore", "{}", tool.SearchReadKind{})
+	app.repl.PendingToolStarted("call_agent1", "Agent", "explore", "{}")
 
 	agent := &types.AgentMeta{ParentToolUseID: "call_agent1", AgentType: "Explore"}
 
@@ -6263,7 +6306,7 @@ func TestApp_UpdateRepl_SubAgentNestedRendering(t *testing.T) {
 	app.repl.AppendTextItem()
 
 	// --- Step 1: Main agent starts an Agent tool ---
-	app.repl.PendingToolStarted("call_agent1", "Agent", "explore", "{}", tool.SearchReadKind{})
+	app.repl.PendingToolStarted("call_agent1", "Agent", "explore", "{}")
 	app.repl.SetAgentContextWindow("call_agent1", 200000)
 
 	agent := &types.AgentMeta{ParentToolUseID: "call_agent1", AgentType: "Explore"}
@@ -6294,7 +6337,7 @@ func TestApp_UpdateRepl_SubAgentNestedRendering(t *testing.T) {
 	})
 
 	// --- Step 5: Main agent tool ends ---
-	app.repl.PendingToolDone("call_agent1", "agent result", false, tool.SearchReadKind{}, 100*time.Millisecond)
+	app.repl.PendingToolDone("call_agent1", "agent result", false, 100*time.Millisecond)
 
 	// --- Step 6: Render and verify indentation ---
 	msgs := app.repl.Messages()
@@ -6383,7 +6426,7 @@ func TestApp_UpdateRepl_SubAgentThinkingPreservedAfterToolStart(t *testing.T) {
 	app := newTestApp(&tuiMockProvider{})
 	app.repl.StartQuery()
 	app.repl.AppendTextItem()
-	app.repl.PendingToolStarted("call_agent1", "Agent", "explore", "{}", tool.SearchReadKind{})
+	app.repl.PendingToolStarted("call_agent1", "Agent", "explore", "{}")
 
 	agent := &types.AgentMeta{ParentToolUseID: "call_agent1", AgentType: "Explore"}
 
@@ -6440,7 +6483,7 @@ func TestApp_UpdateRepl_SubAgentTextIndentation(t *testing.T) {
 	app := newTestApp(&tuiMockProvider{})
 	app.repl.StartQuery()
 	app.repl.AppendTextItem()
-	app.repl.PendingToolStarted("call_agent1", "Agent", "explore", "{}", tool.SearchReadKind{})
+	app.repl.PendingToolStarted("call_agent1", "Agent", "explore", "{}")
 
 	agent := &types.AgentMeta{ParentToolUseID: "call_agent1", AgentType: "Explore"}
 
@@ -6448,7 +6491,7 @@ func TestApp_UpdateRepl_SubAgentTextIndentation(t *testing.T) {
 	app.updateRepl(textDeltaMsg{Text: "Here is my analysis of the codebase.", Agent: agent})
 
 	// End the agent
-	app.repl.PendingToolDone("call_agent1", "", false, tool.SearchReadKind{}, 100*time.Millisecond)
+	app.repl.PendingToolDone("call_agent1", "", false, 100*time.Millisecond)
 
 	// Render and check indentation
 	msgs := app.repl.Messages()
@@ -6473,7 +6516,7 @@ func TestApp_UpdateRepl_SubAgentThinkingStreaming(t *testing.T) {
 	app := newTestApp(&tuiMockProvider{})
 	app.repl.StartQuery()
 	app.repl.AppendTextItem()
-	app.repl.PendingToolStarted("call_agent1", "Agent", "explore", "{}", tool.SearchReadKind{})
+	app.repl.PendingToolStarted("call_agent1", "Agent", "explore", "{}")
 
 	agent := &types.AgentMeta{ParentToolUseID: "call_agent1", AgentType: "Explore"}
 
@@ -6506,7 +6549,7 @@ func TestApp_UpdateRepl_SubAgentThinkingStreamingHasIndent(t *testing.T) {
 	app := newTestApp(&tuiMockProvider{})
 	app.repl.StartQuery()
 	app.repl.AppendTextItem()
-	app.repl.PendingToolStarted("call_agent1", "Agent", "explore", "{}", tool.SearchReadKind{})
+	app.repl.PendingToolStarted("call_agent1", "Agent", "explore", "{}")
 
 	agent := &types.AgentMeta{ParentToolUseID: "call_agent1", AgentType: "Explore"}
 
@@ -6548,14 +6591,14 @@ func TestApp_UpdateRepl_SubAgentTextCollapsedWhenNotExpanded(t *testing.T) {
 	app := newTestApp(&tuiMockProvider{})
 	app.repl.StartQuery()
 	app.repl.AppendTextItem()
-	app.repl.PendingToolStarted("call_agent1", "Agent", "explore", "{}", tool.SearchReadKind{})
+	app.repl.PendingToolStarted("call_agent1", "Agent", "explore", "{}")
 
 	agent := &types.AgentMeta{ParentToolUseID: "call_agent1", AgentType: "Explore"}
 
 	// Send enough text to trigger collapse (5+ lines worth)
 	longText := "Line one of the analysis.\nLine two of the analysis.\nLine three of the analysis.\nLine four of the analysis.\nLine five of the analysis.\nLine six of the analysis."
 	app.updateRepl(textDeltaMsg{Text: longText, Agent: agent})
-	app.repl.PendingToolDone("call_agent1", "", false, tool.SearchReadKind{}, 100*time.Millisecond)
+	app.repl.PendingToolDone("call_agent1", "", false, 100*time.Millisecond)
 
 	msgs := app.repl.Messages()
 	// expand=false → should show collapse hint
@@ -6577,7 +6620,7 @@ func TestApp_UpdateRepl_SubAgentThinkingCollapsedWhenNotExpanded(t *testing.T) {
 	app := newTestApp(&tuiMockProvider{})
 	app.repl.StartQuery()
 	app.repl.AppendTextItem()
-	app.repl.PendingToolStarted("call_agent1", "Agent", "explore", "{}", tool.SearchReadKind{})
+	app.repl.PendingToolStarted("call_agent1", "Agent", "explore", "{}")
 
 	agent := &types.AgentMeta{ParentToolUseID: "call_agent1", AgentType: "Explore"}
 
@@ -6586,7 +6629,7 @@ func TestApp_UpdateRepl_SubAgentThinkingCollapsedWhenNotExpanded(t *testing.T) {
 	longThinking := "Thinking line one.\nThinking line two.\nThinking line three.\nThinking line four.\nThinking line five.\nThinking line six."
 	app.updateRepl(thinkingDeltaMsg{Text: longThinking, Agent: agent})
 	app.updateRepl(thinkingEndMsg{Duration: 500 * time.Millisecond, Agent: agent})
-	app.repl.PendingToolDone("call_agent1", "", false, tool.SearchReadKind{}, 100*time.Millisecond)
+	app.repl.PendingToolDone("call_agent1", "", false, 100*time.Millisecond)
 
 	msgs := app.repl.Messages()
 	// expand=false → thinking content should be collapsed
@@ -6676,7 +6719,7 @@ func TestApp_QueryEndMsg_ForkAgent_MarksParentDone(t *testing.T) {
 	app.spinner.Start()
 
 	parentToolID := "tool-fork-parent-1"
-	app.repl.PendingToolStarted(parentToolID, "Agent", "fork", "{}", tool.SearchReadKind{})
+	app.repl.PendingToolStarted(parentToolID, "Agent", "fork", "{}")
 	app.repl.pendingToolStart[parentToolID] = time.Now().Add(-2 * time.Second) // REAL-TIME: needed for fork agent parent elapsed time
 
 	// Verify parent is NOT done yet
@@ -6726,7 +6769,7 @@ func TestApp_QueryEndMsg_ForkAgent_ErrorMarksParentDone(t *testing.T) {
 	app.spinner.Start()
 
 	parentToolID := "tool-fork-err-1"
-	app.repl.PendingToolStarted(parentToolID, "Agent", "fork", "{}", tool.SearchReadKind{})
+	app.repl.PendingToolStarted(parentToolID, "Agent", "fork", "{}")
 	app.repl.pendingToolStart[parentToolID] = time.Now().Add(-1 * time.Second) // REAL-TIME: needed for fork agent error elapsed time
 
 	tcv := app.repl.findToolView(parentToolID)
@@ -6767,7 +6810,7 @@ func TestApp_QueryEndMsg_MultipleForkAgents_Independent(t *testing.T) {
 
 	// Set up two independent fork agents
 	for _, id := range []string{"tool-fork-a", "tool-fork-b"} {
-		app.repl.PendingToolStarted(id, "Agent", "fork", "{}", tool.SearchReadKind{})
+		app.repl.PendingToolStarted(id, "Agent", "fork", "{}")
 		app.repl.pendingToolStart[id] = time.Now().Add(-1 * time.Second) // REAL-TIME: needed for multiple fork agents elapsed time
 		tcv := app.repl.findToolView(id)
 		app.repl.updateToolBlock(id, tcv)
@@ -6836,7 +6879,7 @@ func TestApp_ToolEndMsg_IsBackground_MarkedDone(t *testing.T) {
 
 	// Main engine calls Agent tool with fork → tool_start
 	toolID := "tool-fork-main"
-	app.repl.PendingToolStarted(toolID, "Agent", "fork agent test", "{}", tool.SearchReadKind{})
+	app.repl.PendingToolStarted(toolID, "Agent", "fork agent test", "{}")
 
 	// tool_end with IsBackground=true (fork agent launched async), Agent=nil (main engine)
 	msg := toolEndMsg{
@@ -8728,101 +8771,6 @@ func TestPopAllQueuedToInput_EngineAlreadyDrained_NoDuplicateText(t *testing.T) 
 	}
 }
 
-// TestApp_UpdateRepl_SubAgentToolSearchRead verifies that sub-agent tool calls
-// (Read, Grep, Glob, Bash search commands) get their SearchRead field set so
-// group collapse works inside sub-agent blocks.
-func TestApp_UpdateRepl_SubAgentToolSearchRead(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct {
-		name     string
-		toolName string
-		isSearch bool
-		isRead   bool
-		isList   bool
-	}{
-		{"Grep_gets_IsSearch", "Grep", true, false, false},
-		{"Read_gets_IsRead", "Read", false, true, false},
-		{"Glob_gets_IsSearch", "Glob", true, false, false},
-	}
-
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			app := newTestApp(&tuiMockProvider{})
-			app.repl.StartQuery()
-			app.repl.AppendTextItem()
-			app.repl.PendingToolStarted("call_agent1", "Agent", "explore", "{}", tool.SearchReadKind{})
-			agent := &types.AgentMeta{ParentToolUseID: "call_agent1", AgentType: "Explore"}
-
-			// Sub-agent starts a tool
-			app.updateRepl(toolStartMsg{
-				ID:       "sub_" + tc.toolName,
-				Name:     tc.toolName,
-				Summary:  "test",
-				Input:    "{}",
-				Agent:    agent,
-				IsSearch: tc.isSearch,
-				IsRead:   tc.isRead,
-				IsList:   tc.isList,
-			})
-
-			tcv := app.repl.pendingTool["call_agent1"]
-			if len(tcv.Blocks) != 1 {
-				t.Fatalf("expected 1 block, got %d", len(tcv.Blocks))
-			}
-			srk := tcv.Blocks[0].ToolCall.SearchRead
-			if srk.IsSearch != tc.isSearch {
-				t.Errorf("IsSearch = %v, want %v", srk.IsSearch, tc.isSearch)
-			}
-			if srk.IsRead != tc.isRead {
-				t.Errorf("IsRead = %v, want %v", srk.IsRead, tc.isRead)
-			}
-			if srk.IsList != tc.isList {
-				t.Errorf("IsList = %v, want %v", srk.IsList, tc.isList)
-			}
-		})
-	}
-}
-
-// TestApp_UpdateRepl_SubAgentToolEndSearchRead verifies that toolEndMsg for
-// sub-agent tools updates the SearchRead field (engine may re-classify at end).
-func TestApp_UpdateRepl_SubAgentToolEndSearchRead(t *testing.T) {
-	t.Parallel()
-
-	app := newTestApp(&tuiMockProvider{})
-	app.repl.StartQuery()
-	app.repl.AppendTextItem()
-	app.repl.PendingToolStarted("call_agent1", "Agent", "explore", "{}", tool.SearchReadKind{})
-	agent := &types.AgentMeta{ParentToolUseID: "call_agent1", AgentType: "Explore"}
-
-	// Sub-agent starts a Bash tool (no srk at start)
-	app.updateRepl(toolStartMsg{
-		ID:      "sub_bash1",
-		Name:    "Bash",
-		Summary: "ls",
-		Input:   `{"command":"ls"}`,
-		Agent:   agent,
-	})
-
-	// Sub-agent tool ends — engine classifies it as IsList
-	app.updateRepl(toolEndMsg{
-		ToolUseID: "sub_bash1",
-		Output:    "file1\nfile2",
-		IsError:   false,
-		Agent:     agent,
-		IsList:    true,
-	})
-
-	tcv := app.repl.pendingTool["call_agent1"]
-	if len(tcv.Blocks) != 1 {
-		t.Fatalf("expected 1 block, got %d", len(tcv.Blocks))
-	}
-	srk := tcv.Blocks[0].ToolCall.SearchRead
-	if !srk.IsList {
-		t.Errorf("IsList = false, want true (toolEndMsg should set SearchRead)")
-	}
-}
-
 // ---------------------------------------------------------------------------
 // attachmentMsg with Agent — sub-agent notification routing
 // ---------------------------------------------------------------------------
@@ -8837,7 +8785,7 @@ func TestAttachmentMsg_Agent_RoutesToParentToolView(t *testing.T) {
 
 	// Set up parent Agent tool view (simulates agent tool started)
 	parentToolID := "call_agent_001"
-	app.repl.PendingToolStarted(parentToolID, "Agent", "running sub-agent", "{}", tool.SearchReadKind{})
+	app.repl.PendingToolStarted(parentToolID, "Agent", "running sub-agent", "{}")
 	app.repl.pendingToolStart[parentToolID] = time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
 
 	// Simulate sub-agent background job completion notification
@@ -8921,7 +8869,7 @@ func TestAttachmentMsg_NestedAgent_RoutesToCorrectParent(t *testing.T) {
 
 	// Root agent tool
 	rootID := "call_root_agent"
-	app.repl.PendingToolStarted(rootID, "Agent", "root", "{}", tool.SearchReadKind{})
+	app.repl.PendingToolStarted(rootID, "Agent", "root", "{}")
 	app.repl.pendingToolStart[rootID] = time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
 
 	// Child agent tool inside root
@@ -9204,9 +9152,6 @@ func TestResume_ThinkingAndToolBlocks(t *testing.T) {
 	if tc.IsError {
 		t.Error("tool should not be IsError")
 	}
-	if !tc.SearchRead.IsRead {
-		t.Error("Read tool should have IsRead=true")
-	}
 	if !strings.Contains(tc.Output, "package main") {
 		t.Errorf("tool output = %q, want file content", tc.Output)
 	}
@@ -9236,14 +9181,11 @@ func TestResume_ToolGroupCollapses(t *testing.T) {
 		if b.Type != BlockTool {
 			t.Errorf("block[%d] = %v, want BlockTool", i, b.Type)
 		}
-		if !b.ToolCall.SearchRead.IsSearch {
-			t.Errorf("block[%d] Grep should have IsSearch=true", i)
-		}
 	}
 	// Verify group collapse works via renderMessagesFull
 	rendered := renderMessagesFull(views, 80, false, "", false, false, 0)
-	// Group summary should show pattern count, not individual tool outputs
-	if !strings.Contains(rendered, "Searched for 2 patterns") {
+	// Group summary counts by name, not individual tool outputs
+	if !strings.Contains(rendered, "2 Grep") {
 		t.Errorf("rendered should show group summary, got:\n%s", rendered)
 	}
 }
@@ -9274,17 +9216,8 @@ func TestResume_TaskGroupCollapses(t *testing.T) {
 			t.Errorf("block[%d] = %v, want BlockTool", i, b.Type)
 		}
 	}
-	for i := range 3 {
-		srk := views[0].Blocks[i].ToolCall.SearchRead
-		if !srk.IsTask {
-			t.Errorf("Task block[%d] should have IsTask=true, got %+v", i, srk)
-		}
-	}
-	if views[0].Blocks[3].ToolCall.SearchRead.IsTask {
-		t.Error("Grep block should have IsTask=false")
-	}
 	rendered := renderMessagesFull(views, 80, false, "", false, false, 0)
-	if !strings.Contains(rendered, "Searched for 1 pattern, managed 3 tasks") {
+	if !strings.Contains(rendered, "3 Task, 1 Grep") {
 		t.Errorf("rendered should show mixed group summary, got:\n%s", rendered)
 	}
 }
@@ -10172,7 +10105,7 @@ func TestApp_SubAgentToolEnd_UsesEngineDuration(t *testing.T) {
 		app.repl.StartQuery()
 		app.repl.AppendTextItem()
 
-		app.repl.PendingToolStarted("call_agent1", "Agent", "executor", "{}", tool.SearchReadKind{})
+		app.repl.PendingToolStarted("call_agent1", "Agent", "executor", "{}")
 		agent := &types.AgentMeta{ParentToolUseID: "call_agent1", AgentType: "Executor"}
 
 		app.updateRepl(toolStartMsg{
@@ -10199,73 +10132,23 @@ func TestApp_SubAgentToolEnd_UsesEngineDuration(t *testing.T) {
 	})
 }
 
-// TestApp_UpdateRepl_TaskMsgsCarryAllFlags drives the live streaming
-// message path with every SearchReadKind flag set and verifies the full
-// struct survives each copy site (tool_start / tool_param_delta / tool_end).
-// Each site is exercised with the flags arriving at THAT message (tool_start
-// with empty input classifies nothing), so a broken copy cannot be masked by
-// an earlier one.
-func TestApp_UpdateRepl_TaskMsgsCarryAllFlags(t *testing.T) {
-	t.Parallel()
-	allFlags := tool.SearchReadKind{IsSearch: true, IsRead: true, IsList: true, IsLsp: true, IsTask: true}
+// TestApp_UpdateRepl_ToolStartLogsIdentity pins the tool_start slog line: the
+// drained log record must carry id/name/summary so post-mortems can follow a
+// tool call through the TUI log.
+func TestApp_UpdateRepl_ToolStartLogsIdentity(t *testing.T) {
+	var buf bytes.Buffer
+	h := slog.NewTextHandler(&buf, &slog.HandlerOptions{})
+	old := slog.Default()
+	slog.SetDefault(slog.New(h))
+	t.Cleanup(func() { slog.SetDefault(old) })
+
 	app := newTestApp(&tuiMockProvider{})
 	app.repl.StartQuery()
-
-	// tool_start classification (repl.go top-level literal).
-	app.updateRepl(toolStartMsg{ID: "t1", Name: "Task", IsSearch: true, IsRead: true, IsList: true, IsLsp: true, IsTask: true})
-	tcv, ok := app.repl.pendingTool["t1"]
-	if !ok {
-		t.Fatal("pendingTool should have entry for t1")
-	}
-	if tcv.SearchRead != allFlags {
-		t.Errorf("tool_start: SearchRead = %+v, want %+v", tcv.SearchRead, allFlags)
-	}
-
-	// tool_param_delta classification: flags first arrive here (empty start).
-	app.updateRepl(toolStartMsg{ID: "t2", Name: "Task"})
-	app.updateRepl(toolParamDeltaMsg{ID: "t2", Delta: `{"action"`, Summary: "create", IsSearch: true, IsRead: true, IsList: true, IsLsp: true, IsTask: true})
-	if tcv = app.repl.pendingTool["t2"]; tcv.SearchRead != allFlags {
-		t.Errorf("param_delta: SearchRead = %+v, want %+v", tcv.SearchRead, allFlags)
-	}
-
-	// tool_end classification: flags first arrive here (empty start).
-	app.updateRepl(toolStartMsg{ID: "t3", Name: "Task"})
-	app.updateRepl(toolEndMsg{ToolUseID: "t3", Output: "Created: #1 Fix login", IsSearch: true, IsRead: true, IsList: true, IsLsp: true, IsTask: true})
-	if tcv = app.repl.FindToolView("t3"); tcv == nil {
-		t.Fatal("tool view for t3 not found after tool_end")
-	} else if tcv.SearchRead != allFlags {
-		t.Errorf("tool_end: SearchRead = %+v, want %+v", tcv.SearchRead, allFlags)
-	}
-}
-
-// TestApp_UpdateRepl_AgentTaskMsgsCarryAllFlags covers the sub-agent
-// branches: tool calls nested under a parent Agent block keep every
-// SearchReadKind flag, with each message site introducing the flags itself.
-func TestApp_UpdateRepl_AgentTaskMsgsCarryAllFlags(t *testing.T) {
-	t.Parallel()
-	allFlags := tool.SearchReadKind{IsSearch: true, IsRead: true, IsList: true, IsLsp: true, IsTask: true}
-	app := newTestApp(&tuiMockProvider{})
-	app.repl.StartQuery()
-	app.repl.PendingToolStarted("call_abc", "Agent", "search", "{}", tool.SearchReadKind{})
-	agent := &types.AgentMeta{ParentToolUseID: "call_abc", AgentType: "Explore"}
-
-	// Sub-agent tool_start carries the flags directly.
-	app.updateRepl(toolStartMsg{ID: "sub-1", Name: "Task", Agent: agent, IsSearch: true, IsRead: true, IsList: true, IsLsp: true, IsTask: true})
-	parent := app.repl.findToolView("call_abc")
-	if parent == nil || len(parent.Blocks) == 0 {
-		t.Fatal("parent Agent tool view missing after sub-agent tool_start")
-	}
-	sub := parent.Blocks[len(parent.Blocks)-1].ToolCall
-	if sub.SearchRead != allFlags {
-		t.Errorf("sub-agent tool_start: SearchRead = %+v, want %+v", sub.SearchRead, allFlags)
-	}
-
-	// Sub-agent tool_end: flags first arrive here (start was unclassified).
-	app.updateRepl(toolStartMsg{ID: "sub-2", Name: "Task", Agent: agent})
-	app.updateRepl(toolEndMsg{ToolUseID: "sub-2", Output: "Created: #1", Agent: agent, IsSearch: true, IsRead: true, IsList: true, IsLsp: true, IsTask: true})
-	parent = app.repl.findToolView("call_abc")
-	sub = parent.Blocks[len(parent.Blocks)-1].ToolCall
-	if sub.SearchRead != allFlags {
-		t.Errorf("sub-agent tool_end: SearchRead = %+v, want %+v", sub.SearchRead, allFlags)
+	app.updateRepl(toolStartMsg{ID: "t9", Name: "Grep", Summary: "pat"})
+	logged := buf.String()
+	for _, want := range []string{`id=t9`, `name=Grep`, `summary=pat`} {
+		if !strings.Contains(logged, want) {
+			t.Errorf("tool_start log missing %s, got:\n%s", want, logged)
+		}
 	}
 }

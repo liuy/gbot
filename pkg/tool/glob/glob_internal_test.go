@@ -578,11 +578,6 @@ func TestPinGlob_ToolMetadata(t *testing.T) {
 	if !strings.Contains(tl.Prompt(), "glob") && !strings.Contains(tl.Prompt(), "file") {
 		t.Errorf("Prompt = %.50q", tl.Prompt())
 	}
-	if sr := tl.(interface {
-		IsSearchOrRead(json.RawMessage) tool.SearchReadKind
-	}).IsSearchOrRead(nil); !sr.IsSearch {
-		t.Errorf("IsSearchOrRead = %+v, want search", sr)
-	}
 }
 
 func TestPinGlob_RenderSingleFile(t *testing.T) {
