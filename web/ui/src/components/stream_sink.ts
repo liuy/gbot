@@ -21,6 +21,7 @@ import {
   appendTextBlock,
   appendToolChildrenContainer,
   appendToolBrief,
+  setToolName,
   setToolSummary,
   setToolOutput,
   writeThinkingText,
@@ -364,6 +365,9 @@ export function createFeedSink(opts: FeedSinkOptions): FeedSinkHandle {
     const b = findBlock(blocks(), toolID)
     if (!b) return
     if (b.state === 'running') {
+      // tool_run may have landed the sub-agent type after tool_start rendered
+      // a bare name (streaming providers): keep the header in step.
+      if (handles.root.dataset.toolName !== b.name) setToolName(handles, b.name)
       setToolSummary(handles, b.summary, b.name)
       // tool_start rendered the block, tool_run delivered the brief after —
       // patch the box in here (before the children expand below reveals it).

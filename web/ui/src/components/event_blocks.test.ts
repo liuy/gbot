@@ -45,6 +45,27 @@ describe('event block store — reducer (moved from jobs_store)', () => {
     expect(store.apply({ type: 'tool_start' })).toBe(false)
     expect(store.blocks()).toHaveLength(0)
   })
+  it('Agent blocks in the feed are named from the tool_use input at tool_start', () => {
+    // Same source as the chat timeline and the server's job region, so an
+    // expanded background job's nested Agent header survives a reconnect.
+    const store = createEventBlockStore()
+    store.apply({ type: 'tool_start', tool_use: { id: 'a1', name: 'Agent', input: { subagent_type: 'Planner' } } })
+    expect(firstBlock(store.blocks()).name).toBe('Agent Planner')
+  })
+  it('tool_run fills a sub-agent type the tool_start input lacked and reports the change', () => {
+    const store = createEventBlockStore()
+    store.apply(toolStart('a1', 'Agent'))
+    expect(firstBlock(store.blocks()).name).toBe('Agent')
+    expect(store.apply({ type: 'tool_run', tool_use: { id: 'a1', name: 'Agent', input: { subagent_type: 'Planner' } } })).toBe(true)
+    expect(firstBlock(store.blocks()).name).toBe('Agent Planner')
+  })
+  it('tool_run with no new name and no new brief leaves the feed unchanged', () => {
+    const store = createEventBlockStore()
+    const input = { subagent_type: 'Planner', prompt: 'p' }
+    store.apply({ type: 'tool_start', tool_use: { id: 'a1', name: 'Agent', input } })
+    expect(store.apply({ type: 'tool_run', tool_use: { id: 'a1', name: 'Agent', input } })).toBe(false)
+    expect(firstBlock(store.blocks()).name).toBe('Agent Planner')
+  })
 
   it('tool_param_delta replaces the tool block summary and flags', () => {
     const store = createEventBlockStore()

@@ -5,7 +5,7 @@
 // pipeline, no parallel rendering code per surface).
 import type { Block } from '../model'
 import type { QueryEvent } from '../types'
-import { extractAgentBrief } from '../utils'
+import { agentToolDisplayName, extractAgentBrief } from '../utils'
 
 type ToolBlock = Extract<Block, { kind: 'tool' }>
 
@@ -46,7 +46,10 @@ export function applyStreamEvent(blocks: Block[], target: Block[] | null, e: Que
       const blk: ToolBlock = {
         kind: 'tool',
         id: tu.id,
-        name: tu.name,
+        // Named from the input like the chat timeline and the server's job
+        // region, so an expanded job's nested Agent header matches after a
+        // reconnect. Streaming providers deliver the type at tool_run.
+        name: agentToolDisplayName(tu.name, tu.input),
         summary: tu.summary ?? '',
         isSearch: !!tu.is_search,
         isRead: !!tu.is_read,
@@ -73,10 +76,18 @@ export function applyStreamEvent(blocks: Block[], target: Block[] | null, e: Que
       if (!e.tool_use) return false
       const b = findBlock(blocks, e.tool_use.id)
       if (!b) return false
+      let changed = false
+      const name = agentToolDisplayName(e.tool_use.name, e.tool_use.input)
+      if (name !== b.name) {
+        b.name = name
+        changed = true
+      }
       const brief = extractAgentBrief(e.tool_use.name, e.tool_use.input)
-      if (!brief || b.brief) return false
-      b.brief = brief
-      return true
+      if (brief && !b.brief) {
+        b.brief = brief
+        changed = true
+      }
+      return changed
     }
     case 'tool_param_delta': {
       if (!e.partial_input) return false

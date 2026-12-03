@@ -33,6 +33,7 @@ import {
   createOutsideClick,
   isImeKeyEvent,
   extractAgentBrief,
+  agentToolDisplayName,
 } from './utils'
 import type { Block } from './model'
 
@@ -1715,5 +1716,31 @@ describe('extractAgentBrief', () => {
     expect(body.every((ch) => ch === 'a' || ch === '🦊')).toBe(true)
     expect(body[body.length - 1]).toBe('🦊')
     expect(got.length).toBe(16383 + 2 + 3)  // 16383 BMP units + 1 astral pair + "..."
+  })
+})
+
+describe('agentToolDisplayName', () => {
+  it('Agent with a real subagent_type is named after it', () => {
+    expect(agentToolDisplayName('Agent', { subagent_type: 'Executor' })).toBe('Agent Executor')
+  })
+  it('non-Agent tool names pass through untouched even with a subagent_type', () => {
+    expect(agentToolDisplayName('Bash', { subagent_type: 'Executor' })).toBe('Bash')
+    expect(agentToolDisplayName('', { subagent_type: 'Executor' })).toBe('')
+  })
+  it('null / non-object / typeless inputs keep the plain name (server parity)', () => {
+    // Mirrors connector.go historyAgentToolName: undecodable input and an
+    // absent type must render exactly what the replayed block renders.
+    expect(agentToolDisplayName('Agent', null)).toBe('Agent')
+    expect(agentToolDisplayName('Agent', undefined)).toBe('Agent')
+    expect(agentToolDisplayName('Agent', 'just a string')).toBe('Agent')
+    expect(agentToolDisplayName('Agent', 42)).toBe('Agent')
+    expect(agentToolDisplayName('Agent', {})).toBe('Agent')
+    expect(agentToolDisplayName('Agent', { prompt: 'x' })).toBe('Agent')
+  })
+  it('empty, non-string and fork types keep the plain name', () => {
+    // "fork" is the runtime type fork spawns resolve to, not a display type.
+    expect(agentToolDisplayName('Agent', { subagent_type: '' })).toBe('Agent')
+    expect(agentToolDisplayName('Agent', { subagent_type: 7 })).toBe('Agent')
+    expect(agentToolDisplayName('Agent', { subagent_type: 'fork' })).toBe('Agent')
   })
 })

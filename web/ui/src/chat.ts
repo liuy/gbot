@@ -5,7 +5,7 @@ import {
   newAssistantMessage,
   newUserMessage,
 } from './model'
-import { classifyTool, extractAgentBrief, isCollapsibleBlock, timeDividerLabel, unwrapQueuedReminder, unwrapEnvelopeDisplay, classifyReminderMessage, cronReminderEnvelope, formatTokenCount, VOICE_MSG_MARKER, stripVoiceMarker, type ReminderRow } from './utils'
+import { agentToolDisplayName, classifyTool, extractAgentBrief, isCollapsibleBlock, timeDividerLabel, unwrapQueuedReminder, unwrapEnvelopeDisplay, classifyReminderMessage, cronReminderEnvelope, formatTokenCount, VOICE_MSG_MARKER, stripVoiceMarker, type ReminderRow } from './utils'
 import { initShareMenu, type ShareSource } from './share_menu'
 import { renderMarkdown } from './markdown'
 import { morphHtml } from './morph'
@@ -32,6 +32,7 @@ import {
   appendToolBlock,
   appendToolChildrenContainer,
   appendProgressBar,
+  setToolName,
   setToolSummary,
   setToolOutput,
   setProgressBarUsage,
@@ -1370,7 +1371,10 @@ export function createChat(initial: { connected: boolean }): ChatHandles {
     const base: ToolBlock = {
       kind: 'tool',
       id: tu.id,
-      name: tu.name,
+      // Non-streaming providers deliver the full input on tool_start, so the
+      // sub-agent type names the block at creation; streaming ones get it at
+      // tool_run (see there).
+      name: agentToolDisplayName(tu.name, tu.input),
       summary: tu.summary ?? '',
       isSearch: !!tu.is_search,
       isRead: !!tu.is_read,
@@ -1395,20 +1399,6 @@ export function createChat(initial: { connected: boolean }): ChatHandles {
     const parent = pendingToolByID.get(parentID)
     if (!parent) return null
     return parent.children
-  }
-
-  function updateAgentToolName(parentID: string, agentType: string) {
-    if (!agentType || agentType === 'fork') return
-    const parent = pendingToolByID.get(parentID)
-    if (!parent || parent.name.includes(agentType)) return
-    parent.name = parent.name + ' ' + agentType
-    const entry = toolEntries.get(parentID)
-    if (entry) {
-      const root = entry.handles.root as HTMLElement
-      root.dataset.toolName = parent.name
-      const nameEl = root.querySelector('.font-mono.text-blue')
-      if (nameEl) nameEl.textContent = parent.name
-    }
   }
 
   function subAgentContainer(parentID: string): HTMLElement | null {
@@ -1822,12 +1812,12 @@ export function createChat(initial: { connected: boolean }): ChatHandles {
 
   function handleEvent(e: QueryEvent) {
     // Background-job events are owned by the jobs feed (single delivery):
-    // the chat timeline shows only the launch card. turn_start stays so the
-    // card keeps its agent-type name. The job's tokens bill to its
-    // completion notification <tokens>, not the mainline totals — the
+    // the chat timeline shows only the launch card, whose name was settled
+    // from the tool_use input at tool_start/tool_run. The job's tokens bill
+    // to its completion notification <tokens>, not the mainline totals — the
     // server-side accumulateStats skips job-tagged usage the same way, so
     // live numbers and the takeover restore match instead of jumping.
-    if (e.agent?.job_id && e.type !== 'turn_start') return
+    if (e.agent?.job_id) return
     switch (e.type) {
       case 'query_start': {
         if (e.agent) return
@@ -1840,10 +1830,9 @@ export function createChat(initial: { connected: boolean }): ChatHandles {
         return
       }
       case 'turn_start': {
-        if (e.agent) {
-          updateAgentToolName(e.agent.parent_tool_use_id, e.agent.agent_type)
-          return
-        }
+        // Sub-agent turn: the parent Agent block was named from the tool_use
+        // input at creation; nothing to enrich here.
+        if (e.agent) return
         // ↑input has no streaming phase to animate — the request is fixed
         // before the first token — so the turn's estimate stands in until
         // that turn's usage event replaces the billed sum.
@@ -2188,7 +2177,7 @@ export function createChat(initial: { connected: boolean }): ChatHandles {
           if (domContainer) {
             const handles = appendToolBlock(
               domContainer,
-              tu.name,
+              block.name,
               undefined,
               isCollapsibleBlock(block),
             )
@@ -2215,12 +2204,12 @@ export function createChat(initial: { connected: boolean }): ChatHandles {
         if (streamContainer) {
           const handles = appendToolBlock(
             streamContainer,
-            tu.name,
+            block.name,
             progressAnchor(),
             isCollapsibleBlock(block),
           )
           if (tu.summary) {
-            setToolSummary(handles, tu.summary, tu.name)
+            setToolSummary(handles, tu.summary, block.name)
           }
           toolEntries.set(tu.id, {
             handles,
@@ -2269,6 +2258,13 @@ export function createChat(initial: { connected: boolean }): ChatHandles {
           ruEntry.pendingBlock.brief = brief
           appendToolBrief(ruEntry.handles, brief)
         }
+        // Same delivery split for the display name: a sub-agent type the
+        // tool_start input lacked lands now, while the handle is still live —
+        // tool_end (immediate for background spawns) has not retired it yet.
+        // Idempotent: an already-named block (non-streaming tool_start) and a
+        // non-Agent tool re-stamp the same string.
+        ruEntry.pendingBlock.name = agentToolDisplayName(e.tool_use.name, e.tool_use.input)
+        setToolName(ruEntry.handles, ruEntry.pendingBlock.name)
         return
       }
       case 'tool_output_delta': {

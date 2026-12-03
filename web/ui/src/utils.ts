@@ -51,6 +51,20 @@ export function extractAgentBrief(name: string, input: unknown): string {
   if (chars.length <= 16384) return prompt
   return chars.slice(0, 16384).join('') + '...'
 }
+// Mirrors pkg/wui connector.go agentTypeFromInput for well-formed input: the
+// Agent block's display name carries the sub-agent type read from the
+// tool_use input, so the live block, the server snapshot and history replay
+// agree from creation. The name must never depend on a later child event: a
+// background spawn's turn_start lands after the parent's tool_end already
+// retired its DOM handle. (Go decodes the whole AgentInput struct, so an
+// input with a malformed sibling field stays plain there; here only
+// subagent_type is read.)
+export function agentToolDisplayName(name: string, input: unknown): string {
+  if (name !== 'Agent' || input === null || typeof input !== 'object') return name
+  const type = (input as { subagent_type?: unknown }).subagent_type
+  if (typeof type !== 'string' || type === '' || type === 'fork') return name
+  return name + ' ' + type
+}
 
 export function formatDuration(seconds: number): string {
   const s = Math.floor(seconds)

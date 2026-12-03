@@ -611,6 +611,20 @@ describe('VoiceController', () => {
     expect(blockStore.blocks()).toHaveLength(2)
   })
 
+  it('tool_run reduces into the block store: a streaming Agent row picks up its type and brief', () => {
+    // Streaming providers deliver the full input at tool_run, not tool_start
+    // (previously dropped — the face's Agent rows stayed bare and briefless).
+    const { controller, conn, blockStore } = setup()
+    controller.open({ autoListen: false })
+    conn.emit({ type: 'event', event: { type: 'tool_start', tool_use: { id: 'a1', name: 'Agent', input: {} } } })
+    expect(blockStore.blocks()[0]).toMatchObject({ kind: 'tool', name: 'Agent' })
+    conn.emit({
+      type: 'event',
+      event: { type: 'tool_run', tool_use: { id: 'a1', name: 'Agent', input: { subagent_type: 'Planner', prompt: 'plan it' } } },
+    })
+    expect(blockStore.blocks()[0]).toMatchObject({ kind: 'tool', name: 'Agent Planner', brief: 'plan it' })
+  })
+
   it('teardown while playing: interrupt, queue abort, mic teardown, no frames, unsubscribe', async () => {
     const { controller, conn, pb, ttsQueue, mic } = setup()
     controller.open({ autoListen: false })

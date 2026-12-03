@@ -512,36 +512,126 @@ func TestOnEngineEvent_AskDroppedForInactiveEngine(t *testing.T) {
 
 // ---- Section 5: updateStreamState nil edge cases ----
 
-// TestUpdateStreamState_AgentTurnStartUpdatesParentName verifies that when a
-// sub-agent sends a TurnStart event, the parent Agent tool block's Name is
-// updated to include the agent type (e.g. "Agent Planner"). Without this the
-// snapshot/historical replay shows just "Agent" while live streaming shows
-// "Agent Planner".
-func TestUpdateStreamState_AgentTurnStartUpdatesParentName(t *testing.T) {
-	var ss streamState
-
-	// Create an Agent tool block.
-	updateStreamState(&ss, types.QueryEvent{
-		Type:    types.EventToolStart,
-		ToolUse: &types.ToolUseEvent{ID: "agent-1", Name: "Agent"},
+// TestUpdateStreamState_AgentBlockNamedFromToolUseInput verifies that an
+// Agent block's display name is derived from the tool_use input at
+// tool_start (non-streaming) or tool_run (streaming), so a snapshot taken
+// before a background launch's late turn_start already reads "Agent Planner"
+// and that turn_start has nothing left to add.
+func TestUpdateStreamState_AgentBlockNamedFromToolUseInput(t *testing.T) {
+	t.Run("non-streaming input names the block at tool_start", func(t *testing.T) {
+		var ss streamState
+		updateStreamState(&ss, types.QueryEvent{
+			Type: types.EventToolStart,
+			ToolUse: &types.ToolUseEvent{
+				ID:    "agent-1",
+				Name:  "Agent",
+				Input: json.RawMessage(`{"subagent_type":"Planner","prompt":"plan it"}`),
+			},
+		})
+		if ss.blocks[0].Name != "Agent Planner" {
+			t.Fatalf("name at tool_start = %q, want %q", ss.blocks[0].Name, "Agent Planner")
+		}
+		// The name must not change what the brief is carved from: the brief
+		// reads the raw tool name, the display name carries the agent type.
+		if ss.blocks[0].Brief != "plan it" {
+			t.Errorf("brief = %q, want %q", ss.blocks[0].Brief, "plan it")
+		}
 	})
 
-	if ss.blocks[0].Name != "Agent" {
-		t.Fatalf("initial name = %q, want Agent", ss.blocks[0].Name)
-	}
-
-	// Sub-agent turn_start — should append agent type to parent name.
-	updateStreamState(&ss, types.QueryEvent{
-		Type: types.EventTurnStart,
-		Agent: &types.AgentMeta{
-			ParentToolUseID: "agent-1",
-			AgentType:       "Planner",
-		},
+	t.Run("streaming input names the block at tool_run", func(t *testing.T) {
+		var ss streamState
+		updateStreamState(&ss, types.QueryEvent{
+			Type:    types.EventToolStart,
+			ToolUse: &types.ToolUseEvent{ID: "agent-1", Name: "Agent"},
+		})
+		if ss.blocks[0].Name != "Agent" {
+			t.Fatalf("name before tool_run = %q, want %q", ss.blocks[0].Name, "Agent")
+		}
+		updateStreamState(&ss, types.QueryEvent{
+			Type: types.EventToolRun,
+			ToolUse: &types.ToolUseEvent{
+				ID:    "agent-1",
+				Name:  "Agent",
+				Input: json.RawMessage(`{"subagent_type":"Planner","prompt":"plan it"}`),
+			},
+		})
+		if ss.blocks[0].Name != "Agent Planner" {
+			t.Errorf("name after tool_run = %q, want %q", ss.blocks[0].Name, "Agent Planner")
+		}
+		if ss.blocks[0].Brief != "plan it" {
+			t.Errorf("brief = %q, want %q", ss.blocks[0].Brief, "plan it")
+		}
 	})
 
-	if ss.blocks[0].Name != "Agent Planner" {
-		t.Errorf("parent name = %q, want 'Agent Planner'", ss.blocks[0].Name)
-	}
+	t.Run("late child turn_start never renames or double-appends", func(t *testing.T) {
+		// A background spawn's turn_start lands after the parent tool_end; the
+		// snapshot name must already be final and stay exactly so.
+		var ss streamState
+		updateStreamState(&ss, types.QueryEvent{
+			Type: types.EventToolStart,
+			ToolUse: &types.ToolUseEvent{
+				ID:    "agent-1",
+				Name:  "Agent",
+				Input: json.RawMessage(`{"subagent_type":"Planner"}`),
+			},
+		})
+		updateStreamState(&ss, types.QueryEvent{
+			Type:  types.EventToolEnd,
+			Agent: nil,
+		})
+		updateStreamState(&ss, types.QueryEvent{
+			Type: types.EventTurnStart,
+			Agent: &types.AgentMeta{
+				ParentToolUseID: "agent-1",
+				AgentType:       "Planner",
+				JobID:           "agent-9",
+			},
+		})
+		if ss.blocks[0].Name != "Agent Planner" {
+			t.Errorf("name after late turn_start = %q, want %q", ss.blocks[0].Name, "Agent Planner")
+		}
+	})
+
+	t.Run("a typeless tool_run never downgrades an already-named block", func(t *testing.T) {
+		var ss streamState
+		updateStreamState(&ss, types.QueryEvent{
+			Type:    types.EventToolStart,
+			ToolUse: &types.ToolUseEvent{ID: "agent-1", Name: "Agent", Input: json.RawMessage(`{"subagent_type":"Planner"}`)},
+		})
+		updateStreamState(&ss, types.QueryEvent{
+			Type:    types.EventToolRun,
+			ToolUse: &types.ToolUseEvent{ID: "agent-1", Name: "Agent", Input: json.RawMessage(`{}`)},
+		})
+		if ss.blocks[0].Name != "Agent Planner" {
+			t.Errorf("name after typeless tool_run = %q, want %q", ss.blocks[0].Name, "Agent Planner")
+		}
+	})
+
+	t.Run("fork and typeless inputs keep the plain name", func(t *testing.T) {
+		for _, input := range []string{`{"fork":true}`, `{"subagent_type":"fork"}`, `{}`, `not json`} {
+			var ss streamState
+			updateStreamState(&ss, types.QueryEvent{
+				Type:    types.EventToolStart,
+				ToolUse: &types.ToolUseEvent{ID: "agent-1", Name: "Agent", Input: json.RawMessage(input)},
+			})
+			if ss.blocks[0].Name != "Agent" {
+				t.Errorf("input %s: name = %q, want %q", input, ss.blocks[0].Name, "Agent")
+			}
+		}
+	})
+
+	t.Run("live names stay raw for non-Agent tools", func(t *testing.T) {
+		// Only history replay reformats MCP names; the browser formats live
+		// names itself, so the snapshot must not pre-format them.
+		var ss streamState
+		updateStreamState(&ss, types.QueryEvent{
+			Type:    types.EventToolStart,
+			ToolUse: &types.ToolUseEvent{ID: "m1", Name: "mcp__github__create_issue", Input: json.RawMessage(`{}`)},
+		})
+		if ss.blocks[0].Name != "mcp__github__create_issue" {
+			t.Errorf("name = %q, want the raw %q", ss.blocks[0].Name, "mcp__github__create_issue")
+		}
+	})
 }
 
 // TestUpdateStreamState_NilToolParamDelta verifies that a ToolParamDelta

@@ -5168,7 +5168,7 @@ describe('queued message history rendering', () => {
     dispatchEvents([
       { type: 'query_start' },
       { type: 'turn_start' },
-      { type: 'tool_start', tool_use: { id: 'agent-1', name: 'Agent' } },
+      { type: 'tool_start', tool_use: { id: 'agent-1', name: 'Agent', input: { subagent_type: 'Explorer' } } },
     ])
     const jobAgent = { parent_tool_use_id: 'agent-1', agent_type: 'Explorer', depth: 1, job_id: 'agent-9' }
     dispatchEvents([
@@ -5180,7 +5180,8 @@ describe('queued message history rendering', () => {
     // no job text in the chat timeline.
     expect(document.querySelector('[data-tool-root][data-tool-name="Bash"]')).toBeNull()
     expect(document.body.textContent).not.toContain('job text')
-    // turn_start is exempt: the launch card keeps the agent-type name.
+    // The launch card carries the agent type from the tool_use input — the
+    // same field the Go side reads for snapshot and history names.
     expect(document.querySelector('[data-tool-root][data-tool-name="Agent Explorer"]')).toBeTruthy()
 
     // Control: the same sequence without a job_id (sync sub-agent) renders
@@ -5196,6 +5197,55 @@ describe('queued message history rendering', () => {
       { type: 'tool_start', agent: syncAgent, tool_use: { id: 'sub-tool-2', name: 'Bash' } },
     ])
     expect(document.querySelector('[data-tool-root][data-tool-name="Bash"]')).toBeTruthy()
+  })
+
+  it('background Agent launch card is named before the child turn_start lands', () => {
+    mount()
+    dispatch({ type: 'connect_status', connected: true })
+    // A background spawn answers tool_end within a second; the child agent's
+    // turn_start arrives much later, after the DOM handle registry has
+    // retired the parent. The card must already read "Agent Executor" by
+    // then — the name comes from the tool_use input, never from the child.
+    dispatchEvents([
+      { type: 'query_start' },
+      { type: 'turn_start' },
+      {
+        type: 'tool_start',
+        tool_use: { id: 'bg-1', name: 'Agent', input: { subagent_type: 'Executor', prompt: 'say hello', run_in_background: true } },
+      },
+      { type: 'tool_end', tool_result: { tool_use_id: 'bg-1', display_output: 'Executor agent "agent-9" launched in background' } },
+    ])
+    expect(document.querySelector('[data-tool-root][data-tool-name="Agent Executor"]')).toBeTruthy()
+    const late = { parent_tool_use_id: 'bg-1', agent_type: 'Executor', depth: 1, job_id: 'agent-9' }
+    dispatchEvents([{ type: 'turn_start', agent: late }])
+    const card = document.querySelector('[data-tool-root][data-tool-name="Agent Executor"]')
+    expect(card).toBeTruthy()
+    // The visible header name, not the body text (the launch output also
+    // mentions "Executor").
+    expect(card?.querySelector('.font-mono.text-blue')?.textContent).toBe('Agent Executor')
+  })
+
+  it('streaming Agent input names the launch card at tool_run', () => {
+    mount()
+    dispatch({ type: 'connect_status', connected: true })
+    // Streaming providers deliver the full input at tool_run, not tool_start.
+    dispatchEvents([
+      { type: 'query_start' },
+      { type: 'turn_start' },
+      { type: 'tool_start', tool_use: { id: 'str-1', name: 'Agent' } },
+    ])
+    expect(document.querySelector('[data-tool-root][data-tool-name="Agent"]')).toBeTruthy()
+    dispatchEvents([
+      {
+        type: 'tool_run',
+        tool_use: { id: 'str-1', name: 'Agent', input: { subagent_type: 'Reviewer', prompt: 'review' } },
+      },
+      { type: 'tool_end', tool_result: { tool_use_id: 'str-1', display_output: '' } },
+    ])
+    const named = document.querySelector('[data-tool-root][data-tool-name="Agent Reviewer"]')
+    expect(named).toBeTruthy()
+    expect(named?.querySelector('.font-mono.text-blue')?.textContent).toBe('Agent Reviewer')
+    expect(document.querySelector('[data-tool-root][data-tool-name="Agent"]')).toBeNull()
   })
 })
 
@@ -9546,7 +9596,9 @@ describe('agent brief fold bar + quote integration', () => {
     dispatchEvents([
       { type: 'tool_end', tool_result: { tool_use_id: 'ag-1', display_output: '已启动 Executor（后台）' } },
     ])
-    const root = toolRootByName('Agent')
+    // tool_run carried subagent_type, so the block is already named after
+    // its agent type — the same event that stamped the brief.
+    const root = toolRootByName('Agent Executor')
     expect(box.classList.contains('hidden')).toBe(true)
     expect(briefQuote().textContent).toContain(BRIEF_PROMPT)
     // User expands via the header chevron: the fold bar reveals, positioned

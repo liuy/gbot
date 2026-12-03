@@ -1204,9 +1204,14 @@ func updateStreamState(ss *streamState, event hub.Event) {
 			return
 		}
 		blk := streamBlock{
-			Kind:      "tool",
-			ID:        event.ToolUse.ID,
-			Name:      event.ToolUse.Name,
+			Kind: "tool",
+			ID:   event.ToolUse.ID,
+			// Raw tool name plus the sub-agent type from the input — the same
+			// source history replay reads (agentTypeFromInput) — so a snapshot
+			// taken before the sub-agent's first turn_start already carries
+			// "Agent Planner". MCP names stay raw here: the browser formats
+			// live names itself.
+			Name:      liveAgentToolName(event.ToolUse.Name, event.ToolUse.Input),
 			Summary:   event.ToolUse.Summary,
 			IsSearch:  event.ToolUse.IsSearch,
 			IsRead:    event.ToolUse.IsRead,
@@ -1220,8 +1225,9 @@ func updateStreamState(ss *streamState, event hub.Event) {
 		}
 		// Non-streaming providers deliver the full input on content_block_start,
 		// so the brief can be carved immediately; streaming ones leave it empty
-		// here and tool_run fills it in.
-		blk.Brief = agentBriefFromInput(blk.Name, event.ToolUse.Input)
+		// here and tool_run fills it in. The raw tool name keys the carve — the
+		// display name above already carries the agent type.
+		blk.Brief = agentBriefFromInput(event.ToolUse.Name, event.ToolUse.Input)
 		*list = append(*list, blk)
 
 	case types.EventToolRun:
@@ -1235,6 +1241,13 @@ func updateStreamState(ss *streamState, event hub.Event) {
 		if brief := agentBriefFromInput(event.ToolUse.Name, event.ToolUse.Input); brief != "" {
 			b.Brief = brief
 		}
+		// Streaming providers deliver the input here: a sub-agent type the
+		// tool_start input lacked lands the display name now, before tool_end
+		// (immediate for background spawns) closes the block. Never downgrades:
+		// a typeless tool_run input leaves an already-named block alone.
+		if t := agentTypeFromInput(event.ToolUse.Name, event.ToolUse.Input); t != "" {
+			b.Name = event.ToolUse.Name + " " + t
+		}
 
 	case types.EventTurnStart:
 		// Top-level turn_start opens the streaming region for
@@ -1246,19 +1259,6 @@ func updateStreamState(ss *streamState, event hub.Event) {
 		// turn_start, so those rows stay history-owned.
 		if event.Agent == nil {
 			ss.queryActive = true
-		}
-		// Sub-agent turn_start: update parent Agent block's name with the
-		// agent type so snapshot/historical replay shows "Agent Planner"
-		// instead of just "Agent". The live streaming path does this in
-		// the frontend via updateAgentToolName; updateStreamState needs to
-		// mirror it for snapshot consistency.
-		if event.Agent != nil && event.Agent.AgentType != "" && event.Agent.AgentType != "fork" {
-			if event.Agent.ParentToolUseID != "" {
-				parent := findBlock(ss.blocks, event.Agent.ParentToolUseID)
-				if parent != nil && !strings.Contains(parent.Name, event.Agent.AgentType) {
-					parent.Name = parent.Name + " " + event.Agent.AgentType
-				}
-			}
 		}
 
 	case types.EventToolParamDelta:
@@ -1522,10 +1522,10 @@ func (c *WUIConnector) onEngineEvent(engineID string, event hub.Event) {
 
 	slot.ssMu.Lock()
 	// Single delivery: events stamped with a background job id belong to the
-	// jobs feed only. turn_start is exempt so the parent Agent block's name
-	// enrichment ("Agent Explore") stays in the snapshot, mirroring the
-	// browser's live updateAgentToolName path.
-	if event.Agent == nil || event.Agent.JobID == "" || event.Type == types.EventTurnStart {
+	// jobs feed only. The launch card's name comes from the tool_use input at
+	// tool_start/tool_run (updateStreamState), so no job-tagged event needs
+	// to reach the chat stream or the snapshot.
+	if event.Agent == nil || event.Agent.JobID == "" {
 		// Construction always installs the "" region; the lazy init only
 		// covers slots built directly by tests that dispatch events.
 		if slot.streams == nil {
@@ -2616,23 +2616,43 @@ func formatToolDisplayName(name string) string {
 	return parts[1] + " - " + parts[2] + " (MCP)"
 }
 
-// historyAgentToolName returns the display name for a history tool_use block,
-// appending the sub-agent type for Agent tools. The live path appends agent
-// type on the client (updateAgentToolName); history replay must recover it
-// from the persisted input since no tool-start event is replayed.
-func historyAgentToolName(name string, input json.RawMessage) string {
-	display := formatToolDisplayName(name)
+// agentTypeFromInput returns the sub-agent type an Agent tool_use names, or
+// "" for other tools, undecodable input, and the runtime "fork" pseudo-type.
+// It is the one source for the "Agent <type>" display name in every path:
+// live tool_start/tool_run (updateStreamState) and history replay alike.
+func agentTypeFromInput(name string, input json.RawMessage) string {
 	if name != "Agent" {
-		return display
+		return ""
 	}
 	var parsed types.AgentInput
 	if err := json.Unmarshal(input, &parsed); err != nil {
-		return display
+		return ""
 	}
 	if parsed.SubagentType == "" || parsed.SubagentType == "fork" {
-		return display
+		return ""
 	}
-	return display + " " + parsed.SubagentType
+	return parsed.SubagentType
+}
+
+// liveAgentToolName is historyAgentToolName without the MCP reformatting:
+// the live stream has always carried raw tool names and the browser formats
+// them itself.
+func liveAgentToolName(name string, input json.RawMessage) string {
+	if t := agentTypeFromInput(name, input); t != "" {
+		return name + " " + t
+	}
+	return name
+}
+
+// historyAgentToolName returns the display name for a history tool_use block:
+// the MCP-formatted tool name plus the sub-agent type for Agent tools,
+// recovered from the persisted input since no tool-start event is replayed.
+func historyAgentToolName(name string, input json.RawMessage) string {
+	display := formatToolDisplayName(name)
+	if t := agentTypeFromInput(name, input); t != "" {
+		return display + " " + t
+	}
+	return display
 }
 
 // agentBriefMaxRunes caps the brief stored in stream snapshots and history:

@@ -101,6 +101,7 @@ export interface ToolDomHandles {
   root: HTMLDivElement
   header: HTMLSpanElement
   dot: HTMLSpanElement
+  nameEl: HTMLSpanElement
   summaryEl: HTMLSpanElement
   durEl: HTMLSpanElement
   body: HTMLDivElement
@@ -445,6 +446,7 @@ export function appendToolBlock(parent: HTMLElement, name: string, before?: Node
     root,
     header,
     dot,
+    nameEl,
     summaryEl,
     durEl,
     body,
@@ -596,6 +598,13 @@ export function appendToolBrief(handles: ToolDomHandles, brief: string): void {
 
   handles.root.insertBefore(el, handles.body)
   handles.briefEl = el
+}
+
+// Keeps the data attribute and the visible header in lockstep: walkers and
+// tests select on [data-tool-name], readers see nameEl.
+export function setToolName(handles: ToolDomHandles, name: string): void {
+  handles.root.dataset.toolName = name
+  handles.nameEl.textContent = name
 }
 
 export function setToolSummary(handles: ToolDomHandles, summary: string, toolName?: string): void {

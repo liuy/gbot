@@ -2032,18 +2032,15 @@ func TestUpdateStreamStateTurnStart(t *testing.T) {
 		t.Errorf("queryActive = false after top-level turn_start, want true")
 	}
 
-	// fork agents keep the plain parent name.
-	ssFork := &streamState{blocks: []streamBlock{{Kind: "tool", ID: "p1", Name: "Agent"}}}
-	updateStreamState(ssFork, types.QueryEvent{Type: types.EventTurnStart, Agent: &types.AgentMeta{ParentToolUseID: "p1", AgentType: "fork"}})
-	if got := ssFork.blocks[0].Name; got != "Agent" {
-		t.Errorf("fork turn_start: parent Name = %q, want %q", got, "Agent")
-	}
-
-	// Real agent types annotate the parent tool name.
-	ssPlan := &streamState{blocks: []streamBlock{{Kind: "tool", ID: "p1", Name: "Agent"}}}
-	updateStreamState(ssPlan, types.QueryEvent{Type: types.EventTurnStart, Agent: &types.AgentMeta{ParentToolUseID: "p1", AgentType: "Planner"}})
-	if got := ssPlan.blocks[0].Name; got != "Agent Planner" {
-		t.Errorf("planner turn_start: parent Name = %q, want %q", got, "Agent Planner")
+	// A sub-agent turn_start never touches the parent's name: the display
+	// name is derived from the tool_use input at tool_start/tool_run, so a
+	// late turn_start (background spawn) has nothing to add — fork or not.
+	for _, agentType := range []string{"fork", "Planner"} {
+		ssSub := &streamState{blocks: []streamBlock{{Kind: "tool", ID: "p1", Name: "Agent"}}}
+		updateStreamState(ssSub, types.QueryEvent{Type: types.EventTurnStart, Agent: &types.AgentMeta{ParentToolUseID: "p1", AgentType: agentType}})
+		if got := ssSub.blocks[0].Name; got != "Agent" {
+			t.Errorf("%s turn_start: parent Name = %q, want %q", agentType, got, "Agent")
+		}
 	}
 }
 

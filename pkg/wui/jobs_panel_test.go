@@ -2195,12 +2195,14 @@ func TestStreams_GrandchildNestsByJobID(t *testing.T) {
 
 // Single delivery: a JobID-tagged event belongs to the jobs feed only — it
 // must not nest into the chat stream. Sync sub-agent events (no JobID) keep
-// nesting, and turn_start keeps updating the parent Agent block's name.
+// nesting; the parent Agent block's name was settled at tool_start.
 func TestOnEngineEvent_ChatSkipsJobEvents(t *testing.T) {
 	c := newTestConnector(t)
-	// Parent Agent tool block in the chat stream (non-agent event).
+	// Parent Agent tool block in the chat stream (non-agent event). Its
+	// display name comes from the tool_use input, so it is final before any
+	// job event arrives.
 	c.Handle(types.QueryEvent{Type: types.EventToolStart,
-		ToolUse: &types.ToolUseEvent{ID: "tu_job", Name: "Agent"}})
+		ToolUse: &types.ToolUseEvent{ID: "tu_job", Name: "Agent", Input: json.RawMessage(`{"subagent_type":"Explore"}`)}})
 	// Background job event: single delivery — must not nest into chat.
 	c.Handle(types.QueryEvent{Type: types.EventTextDelta,
 		Agent: &types.AgentMeta{ParentToolUseID: "tu_job", JobID: "agent-9"}, Text: "bg"})
@@ -2231,14 +2233,16 @@ func TestOnEngineEvent_ChatSkipsJobEvents(t *testing.T) {
 		t.Fatalf("parent children after the sync event = %+v, want [text %q]", parent.Children, "sync")
 	}
 
-	// turn_start exemption: the parent block's name keeps the agent type.
+	// A job-tagged turn_start is skipped like every other job event: the
+	// launch card's name was already settled at tool_start, and the late
+	// event must neither rename nor double-append it.
 	c.Handle(types.QueryEvent{Type: types.EventTurnStart,
 		Agent: &types.AgentMeta{ParentToolUseID: "tu_job", JobID: "agent-9", AgentType: "Explore"}})
 	slot.ssMu.Lock()
 	parent = findBlock(slot.streams[""].blocks, "tu_job")
 	name := parent.Name
 	slot.ssMu.Unlock()
-	if !strings.Contains(name, "Explore") {
-		t.Fatalf("parent block name = %q, want it to contain %q (turn_start is exempt from the skip)", name, "Explore")
+	if name != "Agent Explore" {
+		t.Fatalf("parent block name = %q, want %q exactly (job turn_start is skipped, no double append)", name, "Agent Explore")
 	}
 }

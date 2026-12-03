@@ -224,9 +224,12 @@ export function createVoiceController(deps: VoiceControllerDeps): VoiceControlle
         // or state-machine role.
         blockStore.apply(ev)
         break
+      case 'tool_run':
       case 'tool_output_delta':
-        // Live output into the running row (chat streams it on the root
-        // stream too) — render-only.
+        // tool_run: streaming providers deliver the full input here (sub-agent
+        // type, brief). Output deltas stream live output into the running row
+        // (chat streams it on the root stream too). Both render-only, no TTS
+        // or state-machine role.
         blockStore.apply(ev)
         break
       case 'tool_end':

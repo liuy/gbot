@@ -561,19 +561,23 @@ describe('streamState block tree rendering', () => {
     expect(found).toBe(true)
   })
 
-  it('Agent tool header shows agent type from sub-agent turn_start event', () => {
+  it('Agent tool header shows agent type from the tool_use input; child turn_start is a no-op', () => {
     mount()
     dispatch({
       type: 'event',
       event: {
         type: 'tool_start',
-        tool_use: { id: 'agent1', name: 'Agent', summary: '' },
+        tool_use: { id: 'agent1', name: 'Agent', summary: '', input: { subagent_type: 'Reviewer' } },
       },
     })
 
     const toolNames = document.querySelectorAll('[data-tool-name]')
     expect(toolNames.length).toBe(1)
-    expect(toolNames[0].getAttribute('data-tool-name')).toBe('Agent')
+    // Named at creation from the input — the Go side derives the snapshot
+    // and history names from the same field (agentTypeFromInput) — so a late
+    // child event has nothing to add, which is what keeps background launch
+    // cards correct after their tool_end already retired the DOM handle.
+    expect(toolNames[0].getAttribute('data-tool-name')).toBe('Agent Reviewer')
 
     dispatch({
       type: 'event',
@@ -598,13 +602,13 @@ describe('streamState block tree rendering', () => {
     expect(nameEl.textContent).toBe('Agent Reviewer')
   })
 
-  it('Agent tool header ignores fork agent type', () => {
+  it('Agent tool header: fork pseudo-type in the input keeps the plain name; child turn_start is inert', () => {
     mount()
     dispatch({
       type: 'event',
       event: {
         type: 'tool_start',
-        tool_use: { id: 'agent2', name: 'Agent', summary: '' },
+        tool_use: { id: 'agent2', name: 'Agent', summary: '', input: { subagent_type: 'fork' } },
       },
     })
     dispatch({

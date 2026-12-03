@@ -233,6 +233,22 @@ describe('feed sink — tool patch', () => {
     expect(textOf(root)).not.toContain('should not appear')
   })
 
+  it('patchTool lands a sub-agent type the tool_run delivered onto the header', () => {
+    useHydrationTimers()
+    const src = [toolBlock('a1', 'Agent')]
+    const { sink, feedEl } = makeSink(src)
+    sink.hydrate()
+    const root = feedEl.querySelector('[data-tool-root]') as HTMLElement
+    expect(root.dataset.toolName).toBe('Agent')
+    // tool_run filled the type in the store (streaming providers); the patch
+    // must reach the header itself, not only the summary line.
+    const b = src[0] as ToolBlockT
+    b.name = 'Agent Planner'
+    sink.patchTool('a1')
+    expect(root.dataset.toolName).toBe('Agent Planner')
+    expect(root.querySelector('.font-mono.text-blue')?.textContent).toBe('Agent Planner')
+  })
+
   it('folded feed tool defers patches; finish settles folded and expand renders the final output', () => {
     useHydrationTimers()
     const src = [toolBlock('t1', 'Bash')]
