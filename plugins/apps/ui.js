@@ -21,9 +21,9 @@
 // row shows the provider's icon, fetched same-origin through the daemon's
 // icon mirror, when the module supplies an iconUrl, else a letter block
 // (also the fallback when the image fails to load); every trouble state is
-// one hint row in the same list style — the managed service ones (pulling,
-// starting, no docker, crashed) say what the daemon is doing or what is
-// missing — and the apps page never holds an input.
+// one hint row in the same list style — the managed service ones (missing,
+// pulling, starting, no docker, no compose, crashed) say what the daemon is
+// doing or what is missing — and the apps page never holds an input.
 //
 // Console is an iframe to the managed service's console proxy, an address
 // the card builds from the proxyPort the status frame names and the page's
@@ -176,6 +176,9 @@ function hintRow(text, cls) {
 // ones need the user, so they say what is missing or what went wrong.
 function serviceHint(msg) {
   const state = msg && msg.service ? msg.service.state : ''
+  if (msg && msg.error === 'service_missing') {
+    return { cls: 'text-amber', text: 'Connector binary missing — reinstall gbot (Windows) or run make install' }
+  }
   if (msg && msg.error === 'service_pending') {
     return { cls: 'text-amber', text: state === 'pulling' ? 'Pulling connector image…' : 'Starting connector service…' }
   }
@@ -192,6 +195,7 @@ function serviceHint(msg) {
 function dotState(msg) {
   if (!msg) return null
   if (msg.error === 'gateway_unreachable') return { color: 'red', title: 'Gateway unreachable' }
+  if (msg.error === 'service_missing') return { color: 'amber', title: 'Connector binary missing' }
   if (msg.error === 'service_pending') return { color: 'amber', title: 'Starting connector service' }
   if (msg.error === 'service_unavailable') return { color: 'red', title: 'Connector service unavailable' }
   if (msg.error === 'disconnected') return { color: '', title: 'Disconnected' }

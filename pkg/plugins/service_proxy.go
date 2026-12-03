@@ -12,14 +12,14 @@ import (
 	"time"
 )
 
-// unreachableBody is what the console iframe shows when the container is gone.
+// unreachableBody is what the console iframe shows when the process is gone.
 const unreachableBody = "service not reachable"
 
 // ConsoleProxy is the login-free reverse proxy in front of one service's
 // console. Listening and targeting are separate so the Manager can keep
-// one listener across reconciles: the container is configured with an origin
+// one listener across reconciles: the process is configured with an origin
 // pointing at the proxy port, so re-listening would change the origin and
-// make compose recreate the container.
+// the process would have to be respawned on a new port.
 type ConsoleProxy struct {
 	ln   net.Listener
 	srv  *http.Server
@@ -36,7 +36,7 @@ type ConsoleProxy struct {
 
 // ListenConsoleProxy binds ":<preferredPort>", falling back to an ephemeral
 // port when the preferred one is taken (the origin then changes once and
-// compose recreates the container). It listens on every interface, the same
+// the process is respawned on a new port). It listens on every interface, the same
 // trust model as the web UI: a remote browser reaches the console through the
 // same host it opens the card on.
 func ListenConsoleProxy(preferredPort int) (*ConsoleProxy, error) {
@@ -65,7 +65,7 @@ func ListenConsoleProxy(preferredPort int) (*ConsoleProxy, error) {
 	return p, nil
 }
 
-// consoleTransport clones the default one with a dial timeout: a container that
+// consoleTransport clones the default one with a dial timeout: a process that
 // vanished mid-request must not hang the card's iframe.
 func consoleTransport() *http.Transport {
 	tr := http.DefaultTransport.(*http.Transport).Clone()
@@ -74,7 +74,7 @@ func consoleTransport() *http.Transport {
 }
 
 // SetTarget atomically swaps the upstream; every request reads the current
-// value, so a running proxy follows the container's new host port.
+// value, so a running proxy follows the process's new port.
 func (p *ConsoleProxy) SetTarget(target string) error {
 	u, err := url.Parse(target)
 	if err != nil {
@@ -128,7 +128,7 @@ func (p *ConsoleProxy) gate(next http.Handler) http.Handler {
 	})
 }
 
-// rewrite points the request at the container and makes the console's identity
+// rewrite points the request at the process and makes the console's identity
 // the proxy's: the admin Bearer replaces whatever the browser sent, and the
 // cookies it set are dropped (the proxy is the only client that authenticates).
 // Without a token nothing is forwarded either: a browser-supplied credential
@@ -145,7 +145,7 @@ func (p *ConsoleProxy) rewrite(r *httputil.ProxyRequest) {
 	}
 }
 
-// stripSetCookie keeps the service's session cookies inside the container:
+// stripSetCookie keeps the service's session cookies inside the process:
 // the browser must never hold a credential it could replay elsewhere.
 func stripSetCookie(resp *http.Response) error {
 	resp.Header.Del("Set-Cookie")

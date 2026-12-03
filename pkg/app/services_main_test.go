@@ -3,7 +3,11 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -113,6 +117,78 @@ func TestIsDockerListing(t *testing.T) {
 	}
 }
 
+// The GOCACHE snapshot runs at package init, before any test pins HOME to a
+// scratch dir: go build under the pinned HOME would rebuild the world in a
+// cache that dies with the test.
+var goBuildCache = func() string {
+	out, err := exec.Command("go", "env", "GOCACHE").Output()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(out))
+}()
+
+// buildFakeSvc compiles the fakesvc test double (pkg/plugins/testdata/fakesvc)
+// once per process and returns its path.
+func buildFakeSvc(t *testing.T) string {
+	t.Helper()
+	fakeSvcOnce.Do(func() {
+		dir, err := os.MkdirTemp("", "fakesvc-build-*")
+		if err != nil {
+			fakeSvcErr = err
+			return
+		}
+		src := filepath.Join(dir, "fakesvc")
+		cmd := exec.Command("go", "build", "-o", src, "github.com/liuy/gbot/pkg/plugins/testdata/fakesvc")
+		cmd.Env = os.Environ()
+		if goBuildCache != "" {
+			cmd.Env = append(cmd.Env, "GOCACHE="+goBuildCache)
+		}
+		if out, err := cmd.CombinedOutput(); err != nil {
+			fakeSvcErr = fmt.Errorf("go build fakesvc: %v\n%s", err, out)
+			_ = os.RemoveAll(dir)
+			return
+		}
+		fakeSvcPath = src
+	})
+	if fakeSvcErr != nil {
+		t.Fatalf("build fakesvc: %v", fakeSvcErr)
+	}
+	return fakeSvcPath
+}
+
+var (
+	fakeSvcOnce sync.Once
+	fakeSvcPath string
+	fakeSvcErr  error
+)
+
+// installFakeBinary stages the fakesvc test double where the daemon resolves it
+// (binDir, wired through GBOT_BIN_DIR): hard link, byte copy when the link
+// fails. One binary per name — the runtime never downloads.
+func installFakeBinary(t *testing.T, binDir, name string) {
+	t.Helper()
+	exe := name
+	if runtime.GOOS == "windows" {
+		exe += ".exe"
+	}
+	dst := filepath.Join(binDir, exe)
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		t.Fatalf("mkdir %s: %v", filepath.Dir(dst), err)
+	}
+	src := buildFakeSvc(t)
+	if err := os.Link(src, dst); err == nil {
+		return
+	}
+	data, err := os.ReadFile(src)
+	if err != nil {
+		t.Fatalf("read the fakesvc binary %s: %v", src, err)
+	}
+	if err := os.WriteFile(dst, data, 0o755); err != nil {
+		t.Fatalf("copy fakesvc to %s: %v", dst, err)
+	}
+}
+
 // TestStart_ServicesWiringReachesDockerRunner pins the three places Start
 // hands the same Manager out, each observed as a command on the runner: the
 // startup scan (its own goroutine), the orchestrator's Deps.Services (every
@@ -128,7 +204,6 @@ func TestStart_ServicesWiringReachesDockerRunner(t *testing.T) {
 	startInTempProject(t)
 	const scan = "ps -a --filter label=gbot.plugin"
 	scans := testDockerCLI.count(scan)
-
 	inst, err := Start(Options{NoTUI: true})
 	if err != nil {
 		t.Fatalf("Start: %v", err)
@@ -143,13 +218,11 @@ func TestStart_ServicesWiringReachesDockerRunner(t *testing.T) {
 		t.Fatal("Instance.Services = nil, want the Manager Start wired")
 	}
 	awaitScan(t, scan, scans)
-
 	scans = testDockerCLI.count(scan)
 	if rep := inst.Reloader.Reload(context.Background()); rep == nil || !rep.Applied {
 		t.Fatalf("reload must apply, got %+v", rep)
 	}
 	awaitScan(t, scan, scans)
-
 	// Idle first so the refusal below can only come from Close, not from the
 	// reload's drain still holding the sync slot.
 	awaitIdle(t, inst.Services)
@@ -173,6 +246,51 @@ func awaitScan(t *testing.T, scan string, want int) {
 			t.Fatalf("scan count = %d, want more than %d", testDockerCLI.count(scan), want)
 		}
 		time.Sleep(5 * time.Millisecond) // REAL-TIME
+	}
+}
+
+// TestStart_ServicesWiringReachesManager pins the three places Start hands the
+// same Manager out: the startup reconcile (its own goroutine, observed once
+// the drain idles), the orchestrator's Deps.Services (every reload re-runs it)
+// and the Instance (Cleanup closes it, after which the Manager refuses
+// further work).
+func TestStart_ServicesWiringReachesManager(t *testing.T) {
+	// Dream off: Cleanup joins DreamDone for dreamJoinTimeout, and only the
+	// signal-exit path cancels the dream context — a test would wait the
+	// whole bound for nothing.
+	t.Setenv("HOME", homeWithSettings(t, `,"dream":{"disabled":true},"web":{"proxy":"http://127.0.0.1:2"}`))
+	t.Setenv("GBOT_PPROF_ADDR", "off")
+	t.Setenv("GBOT_WS_ADDR", "127.0.0.1:0")
+	startInTempProject(t)
+	t.Cleanup(func() { plugins.SetWebProxy("") })
+
+	inst, err := Start(Options{NoTUI: true})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if got := plugins.WebProxy(); got != "http://127.0.0.1:2" {
+		t.Fatalf("WebProxy() after Start = %q, want the settings value published before LoadAndInitialize", got)
+	}
+	var cleaned bool
+	t.Cleanup(func() {
+		if !cleaned {
+			inst.Cleanup()
+		}
+	})
+	if inst.Services == nil {
+		t.Fatal("Instance.Services = nil, want the Manager Start wired")
+	}
+	awaitIdle(t, inst.Services)
+
+	if rep := inst.Reloader.Reload(context.Background()); rep == nil || !rep.Applied {
+		t.Fatalf("reload must apply, got %+v", rep)
+	}
+	awaitIdle(t, inst.Services)
+
+	inst.Cleanup()
+	cleaned = true
+	if err := inst.Services.Reconcile(context.Background(), nil); !errors.Is(err, plugins.ErrReconcileInFlight) {
+		t.Errorf("Reconcile after Cleanup = %v, want ErrReconcileInFlight", err)
 	}
 }
 

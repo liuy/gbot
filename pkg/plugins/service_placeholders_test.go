@@ -17,18 +17,21 @@ import (
 // URL and Authorization carry placeholders that only resolve once the
 // secrets exist and state.json records the host port.
 const appsServiceManifestJSON = `{
-  "name":"apps","version":"0.2.0",
+  "name":"apps","version":"0.3.0",
   "services":{
     "oc":{
-      "image":"ghcr.io/oomol-lab/open-connector:v1.11.0",
-      "volume":{"from":"${GBOT_PLUGIN_DATA}/oc-data","to":"/app/data"},
+      "binary":{"name":"open-connector","version":"v1.11.0","url":"https://github.com/oomol-lab/open-connector/releases/download/v1.11.0/open-connector-${OS}-${ARCH}${EXE}","sha256sums":"https://github.com/oomol-lab/open-connector/releases/download/v1.11.0/SHA256SUMS"},
       "env":{
+        "PORT":"${service.oc.hostPort}",
+        "HOST":"127.0.0.1",
+        "OOMOL_CONNECT_DATA_DIR":"${service.oc.dataDir}",
         "OOMOL_CONNECT_ADMIN_TOKEN":"${secret:adminToken}",
         "OOMOL_CONNECT_RUNTIME_TOKEN":"${secret:runtimeToken}",
         "OOMOL_CONNECT_ORIGIN":"${service.oc.proxyOrigin}"
       },
-      "ports":[{"container":3000,"hostIp":"127.0.0.1"}],
-      "console":{"port":3000,"token":"adminToken"},
+      "health":"/health",
+      "dataDir":"oc-data",
+      "console":{"token":"adminToken"},
       "keepData":true
     }
   },
@@ -224,6 +227,18 @@ func TestResolveManifestVars(t *testing.T) {
 	if _, unresolved := resolveManifestVars("${service.gone.hostPort}", PluginDataDir("apps")); !reflect.DeepEqual(unresolved, []string{"${service.gone.hostPort}"}) {
 		t.Errorf("unresolved = %v, want the service-less placeholder listed", unresolved)
 	}
+
+	// dataDir goes through the same regex alternation as the port fields: a
+	// bare serviceVar unit test cannot see a missing one.
+	writeServiceStateFile(t, "apps", "oc", `{"hostPort":34567,"proxyPort":41001,"dataDir":"/d/oc-data"}`)
+	got, unresolved := resolveManifestVars("${service.oc.dataDir}|${service.oc.hostPort}", PluginDataDir("apps"))
+	if got != "/d/oc-data|34567" || unresolved != nil {
+		t.Errorf("dataDir: resolved = %q unresolved = %v, want /d/oc-data|34567 and none", got, unresolved)
+	}
+	writeServiceStateFile(t, "apps", "oc", `{"hostPort":34567,"proxyPort":41001}`)
+	if got, unresolved := resolveManifestVars("${service.oc.dataDir}", PluginDataDir("apps")); got != "${service.oc.dataDir}" || !reflect.DeepEqual(unresolved, []string{"${service.oc.dataDir}"}) {
+		t.Errorf("dataDir absent: resolved = %q unresolved = %v, want the placeholder listed", got, unresolved)
+	}
 }
 
 // A RawMessage that is not valid JSON cannot be re-marshalled. Only an
@@ -255,18 +270,25 @@ func TestParseMcpServers_MarshalFailure(t *testing.T) {
 	}
 }
 
-// The secret value becomes a single-quoted compose.env literal.
+// The secret value reaches the process through its exec env and the proxy's
+// Bearer header: control characters are refused there, quotes are not.
 func TestReadSecret(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	if _, ok := readSecret(PluginDataDir("apps"), "missing"); ok {
 		t.Errorf("missing secret ok = true, want false")
 	}
 	for name, content := range map[string]string{
-		"quote": "R'x", "newline": "R\nx", "carriage": "R\rx", "tab": "R\tx", "blank": "  ",
+		"newline": "R\nx", "carriage": "R\rx", "tab": "R\tx", "nul": "R\x00x", "blank": "  ",
 	} {
 		writeSecret(t, "apps", name, content)
 		if v, ok := readSecret(PluginDataDir("apps"), name); ok {
 			t.Errorf("readSecret(%q) = %q, true; want false", content, v)
+		}
+	}
+	for name, content := range map[string]string{"quote": "R'x", "dquote": `R"x\y`} {
+		writeSecret(t, "apps", name, content)
+		if v, ok := readSecret(PluginDataDir("apps"), name); !ok || v != content {
+			t.Errorf("readSecret(%s) = %q, %v; want %q, true", name, v, ok, content)
 		}
 	}
 	writeSecret(t, "apps", "trailing", "R\n")
@@ -326,7 +348,7 @@ func TestGenerateSecret(t *testing.T) {
 
 // A plugin with a broken hooks.json must survive the tolerant pieces
 // path (it boots with nil hooks at startup); dropping it would let the
-// Manager treat its containers as orphans. The strict path still fails.
+// Manager treat it as uninstalled and stop its process. The strict path still fails.
 func TestLoadPluginPiecesTolerant_KeepsPluginWithBrokenHooks(t *testing.T) {
 	dir := t.TempDir()
 	writePluginFixture(t, dir, "good", map[string]string{
@@ -400,12 +422,12 @@ func TestReadServiceState(t *testing.T) {
 	if _, ok := errors.AsType[*json.SyntaxError](err); !ok {
 		t.Errorf("error %v must keep the syntax error reachable via errors.As", err)
 	}
-	writeServiceStateFile(t, "apps", "oc", `{"hostPort":34567,"proxyPort":41001,"image":"img","keepData":true,"volumeFrom":"/v","updatedAt":"T"}`)
+	writeServiceStateFile(t, "apps", "oc", `{"hostPort":34567,"proxyPort":41001,"dataDir":"/d/oc-data","updatedAt":"T"}`)
 	st, err := readServiceState(PluginDataDir("apps"), "oc")
 	if err != nil {
 		t.Fatalf("readServiceState: %v", err)
 	}
-	if want := (serviceStateFile{HostPort: 34567, ProxyPort: 41001, Image: "img", KeepData: true, VolumeFrom: "/v", UpdatedAt: "T"}); st != want {
+	if want := (serviceStateFile{HostPort: 34567, ProxyPort: 41001, DataDir: "/d/oc-data", UpdatedAt: "T"}); st != want {
 		t.Errorf("state = %+v, want %+v", st, want)
 	}
 }
@@ -453,7 +475,7 @@ func TestLoadPluginPiecesTolerant_ConfigUnreadable(t *testing.T) {
 }
 
 // A discovery failure is an error, never an empty list: the caller
-// would otherwise sweep every managed container as an orphan.
+// would otherwise stop every tracked plugin as gone.
 func TestLoadPluginPiecesTolerant_DiscoverError(t *testing.T) {
 	blocker := filepath.Join(t.TempDir(), "notadir")
 	if err := os.WriteFile(blocker, []byte("x"), 0o644); err != nil {
@@ -472,7 +494,7 @@ func TestLoadPluginPiecesTolerant_DiscoverError(t *testing.T) {
 }
 
 // The tolerant source applies the same disabled gate: the Manager must not
-// see a disabled plugin's pieces, or its containers would be kept alive.
+// see a disabled plugin's pieces, or its process would be kept running.
 func TestLoadPluginPiecesTolerant_DefaultDirAndDisabled(t *testing.T) {
 	dir := t.TempDir()
 	for _, name := range []string{"on", "off"} {

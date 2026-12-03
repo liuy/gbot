@@ -99,7 +99,7 @@ func TestWatchUpgradeExit_LeavesStoreOpenForAttachedChild(t *testing.T) {
 	handedOver.Store(false)
 	t.Cleanup(func() { handedOver.Store(false) })
 
-	go watchUpgradeExit(upg, &http.Server{}, nil, nil, nil, store, nil)
+	go watchUpgradeExit(upg, &http.Server{}, nil, nil, nil, store, nil, nil)
 	close(upg.exitCh)
 
 	select {
@@ -168,7 +168,7 @@ func TestWatchUpgradeExit_ExitsAfterDrain_LeavesStoreOpen(t *testing.T) {
 
 	exited := interceptExit(t)
 	upg := &exitUpgrader{exitCh: make(chan struct{})}
-	go watchUpgradeExit(upg, srv, nil, nil, nil, store, nil)
+	go watchUpgradeExit(upg, srv, nil, nil, nil, store, nil, nil)
 	close(upg.exitCh)
 
 	select {
@@ -220,7 +220,7 @@ func TestWatchUpgradeExit_DreamJoinIsBounded(t *testing.T) {
 	upg := &exitUpgrader{exitCh: make(chan struct{})}
 	dreamDone := make(chan struct{}) // never closed: dream tick "in flight"
 
-	go watchUpgradeExit(upg, &http.Server{}, nil, nil, dreamDone, store, nil)
+	go watchUpgradeExit(upg, &http.Server{}, nil, nil, dreamDone, store, nil, nil)
 	close(upg.exitCh)
 
 	select {
@@ -253,7 +253,7 @@ func TestWatchUpgradeExit_JoinsDreamBeforeExit(t *testing.T) {
 	dreamCtx, dreamCancel := context.WithCancel(context.Background())
 	t.Cleanup(dreamCancel)
 
-	go watchUpgradeExit(upg, &http.Server{}, nil, dreamCancel, dreamDone, store, nil)
+	go watchUpgradeExit(upg, &http.Server{}, nil, dreamCancel, dreamDone, store, nil, nil)
 	close(upg.exitCh)
 
 	select {
@@ -369,7 +369,7 @@ func TestWatchUpgradeExit_ClosesBrowserWithUpgradeFrame(t *testing.T) {
 	}
 
 	upg := &exitUpgrader{exitCh: make(chan struct{})}
-	go watchUpgradeExit(upg, srv, wc, nil, nil, store, nil)
+	go watchUpgradeExit(upg, srv, wc, nil, nil, store, nil, nil)
 	close(upg.exitCh)
 
 	for {
@@ -420,7 +420,7 @@ func TestWatchUpgradeExit_ClosesUndrainedConnectionsOnShutdownTimeout(t *testing
 	<-requestIn
 
 	upg := &exitUpgrader{exitCh: make(chan struct{})}
-	go watchUpgradeExit(upg, srv, nil, nil, nil, store, nil)
+	go watchUpgradeExit(upg, srv, nil, nil, nil, store, nil, nil)
 	close(upg.exitCh)
 
 	// The exit lands only after the drain deadline (drainTimeout).

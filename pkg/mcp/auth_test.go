@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -4759,10 +4760,11 @@ func TestRevokeServerTokens_NonHTTPSMetadataURL(t *testing.T) {
 // --- revokeToken: 401 then Bearer retry succeeds (line 962-978) ---
 
 func TestRevokeToken_BearerRetrySuccess(t *testing.T) {
-	callCount := 0
+	// Atomic because a timed-out first request retried under load overlaps
+	// the handler copies; the counter is the only shared state.
+	var callCount atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		callCount++
-		if callCount == 1 {
+		if callCount.Add(1) == 1 {
 			// First call returns 401 to trigger Bearer retry
 			w.WriteHeader(http.StatusUnauthorized)
 			return
@@ -4779,8 +4781,8 @@ func TestRevokeToken_BearerRetrySuccess(t *testing.T) {
 	if err != nil {
 		t.Fatalf("revokeToken() = %v, want nil on successful retry", err)
 	}
-	if callCount != 2 {
-		t.Errorf("callCount = %d, want 2", callCount)
+	if n := callCount.Load(); n != 2 {
+		t.Errorf("callCount = %d, want 2", n)
 	}
 }
 

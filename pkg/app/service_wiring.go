@@ -49,11 +49,11 @@ type serviceFrame struct {
 	ToolsNewEnginesOnly bool                 `json:"toolsNewEnginesOnly,omitempty"`
 }
 
-// wireServices connects the compose Manager to the protocol runners and the
+// wireServices connects the service Manager to the protocol runners and the
 // env holder. Every state change is pushed to the module of the same plugin;
 // ready and stopped first sync MCP so the ready frame already says whether
 // only new engines will see the tools. Nothing here blocks startup: the
-// startup scan is reconcileAllFromDisk, run on its own goroutine. opts
+// startup reconcile is reconcileAllFromDisk, run on its own goroutine. opts
 // carries the Manager's data roots (tests pin theirs; production leaves them
 // empty for the constructor's one-time HOME lookup).
 func wireServices(runner plugins.CommandRunner, holder *reload.EnvHolder, runners []*plugins.ProtocolRunner, workingDir string, opts plugins.ManagerOpts) *plugins.Manager {
@@ -166,14 +166,16 @@ func buildConfigs(env *reload.Env, workingDir string, servers map[string]mcp.Sco
 	return cfgs
 }
 
-// reconcileAllFromDisk is the startup scan. The tolerant pieces source keeps a
-// plugin with broken config/hooks in the list so the sweep cannot mistake it
-// for uninstalled; a discovery failure must not enqueue anything, since empty
-// pieces would make every managed container look orphaned.
+// reconcileAllFromDisk is the startup reconcile. The tolerant pieces source keeps a
+// plugin with broken config/hooks in the list so stopTrackedNotIn cannot mistake it
+// for uninstalled and stop its process; a discovery failure must not enqueue
+// anything, since empty pieces would make every tracked plugin look gone — at
+// startup that is none, but the function's contract must not depend on when it
+// runs.
 func reconcileAllFromDisk(mgr *plugins.Manager) {
 	pieces, err := plugins.LoadPluginPiecesTolerant("")
 	if err != nil {
-		slog.Warn("plugins: orphan scan skipped", "error", err)
+		slog.Warn("plugins: startup reconcile skipped", "error", err)
 		return
 	}
 	mgr.ReconcileAllAsync(pieces)

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -15,6 +16,10 @@ import (
 var (
 	secretRefRe  = regexp.MustCompile(`\$\{secret:([A-Za-z0-9_-]+)\}`)
 	serviceRefRe = regexp.MustCompile(`\$\{service\.([A-Za-z0-9_-]+)\.([A-Za-z0-9_-]+)\}`)
+	anyRefRe     = regexp.MustCompile(`\$\{([^}]*)\}`)
+	// binaryNameRe bounds the two path components a binary contributes to
+	// its cache path.
+	binaryNameRe = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
 )
 
 // SecretRefs lists every ${secret:name} the manifest references, sorted and
@@ -51,7 +56,6 @@ func (m *PluginManifest) SecretRefs() []string {
 // instead of reaching the Manager. Only lexical checks: no file is touched.
 func (m *PluginManifest) validate(pluginRoot string) error {
 	dataDir := PluginDataDir(filepath.Base(pluginRoot))
-
 	declared := map[string]bool{}
 	declaredSecrets := map[string]bool{}
 	for id, spec := range m.Services {
@@ -70,45 +74,87 @@ func (m *PluginManifest) validate(pluginRoot string) error {
 		if spec == nil {
 			return fmt.Errorf("service %s: empty declaration", id)
 		}
-		if spec.Image == "" {
-			return fmt.Errorf("service %s: image is required", id)
-		}
-		if err := validateServicePorts(id, spec); err != nil {
-			return err
+		// Exactly one kind per service: a binary runs as a local process, an
+		// image runs under docker compose.
+		switch {
+		case spec.Binary != nil && spec.Image != "":
+			return fmt.Errorf("service %s: binary and image are mutually exclusive", id)
+		case spec.Binary != nil:
+			// Volume/ports are image-shape fields; a binary declaration with
+			// them is dead config the daemon would silently ignore.
+			if spec.Volume != nil || len(spec.Ports) > 0 {
+				return fmt.Errorf("service %s: volume and ports belong to the image shape, not a binary", id)
+			}
+			if err := validateBinary(id, spec.Binary); err != nil {
+				return err
+			}
+			health := spec.Health
+			if !strings.HasPrefix(health, "/") || strings.Contains(health, "://") {
+				return fmt.Errorf("service %s: health must be a path starting with /, got %q", id, health)
+			}
+			if d := spec.DataDir; d != "" {
+				if filepath.IsAbs(d) || filepath.Clean(d) != d || d == "." || d == ".." ||
+					strings.HasPrefix(d, ".."+string(filepath.Separator)) || strings.Contains(d, "${") {
+					return fmt.Errorf("service %s: dataDir must be a clean relative path, got %q", id, d)
+				}
+			}
+		case spec.Image != "":
+			if err := validateServicePorts(id, spec); err != nil {
+				return err
+			}
+			if spec.Volume != nil {
+				from := substitutePluginVars(spec.Volume.From, pluginRoot, dataDir, CacheDir(), WebProxy())
+				if !filepath.IsAbs(from) {
+					return fmt.Errorf("service %s: volume.from must be an absolute path, got %q", id, spec.Volume.From)
+				}
+				if !cleanWithin(dataDir, from) {
+					return fmt.Errorf("service %s: volume.from must be inside %s", id, dataDir)
+				}
+				if !filepath.IsAbs(spec.Volume.To) {
+					return fmt.Errorf("service %s: volume.to must be an absolute path, got %q", id, spec.Volume.To)
+				}
+			}
+		default:
+			return fmt.Errorf("service %s: binary or image is required", id)
 		}
 		for _, key := range slices.Sorted(maps.Keys(spec.Env)) {
 			v := spec.Env[key]
+			if key == "" {
+				return fmt.Errorf("service %s: env key must not be empty", id)
+			}
 			// The value becomes a single-quoted compose.env line.
-			if strings.ContainsAny(v, "'\n\r") {
+			if spec.Image != "" && strings.ContainsAny(v, "'\n\r") {
 				return fmt.Errorf("service %s: env %s must be a single line without quotes", id, key)
 			}
 			for _, match := range serviceRefRe.FindAllStringSubmatch(v, -1) {
 				if match[1] != id {
 					return fmt.Errorf("service %s: env %s may only reference its own service, got %s", id, key, match[0])
 				}
+				if spec.Image != "" {
+					switch match[2] {
+					case "proxyOrigin", "proxyPort":
+					case "hostPort":
+						return fmt.Errorf("service %s: env %s cannot use %s: the host port is unknown until the container is up", id, key, match[0])
+					default:
+						return fmt.Errorf("service %s: env %s: unknown placeholder %s", id, key, match[0])
+					}
+					continue
+				}
 				switch match[2] {
-				case "proxyOrigin", "proxyPort":
-				case "hostPort":
-					return fmt.Errorf("service %s: env %s cannot use %s: the host port is unknown until the container is up", id, key, match[0])
+				case "proxyOrigin", "proxyPort", "hostPort":
+				case "dataDir":
+					// A static fact of the manifest: refused here rather than
+					// resolving to an empty string at spawn time.
+					if spec.DataDir == "" {
+						return fmt.Errorf("service %s: env %s: %s needs a dataDir declaration", id, key, match[0])
+					}
 				default:
 					return fmt.Errorf("service %s: env %s: unknown placeholder %s", id, key, match[0])
 				}
 			}
 		}
-		if spec.Volume != nil {
-			from := substitutePluginVars(spec.Volume.From, pluginRoot, dataDir, CacheDir())
-			if !filepath.IsAbs(from) {
-				return fmt.Errorf("service %s: volume.from must be an absolute path, got %q", id, spec.Volume.From)
-			}
-			if !cleanWithin(dataDir, from) {
-				return fmt.Errorf("service %s: volume.from must be inside %s", id, dataDir)
-			}
-			if !filepath.IsAbs(spec.Volume.To) {
-				return fmt.Errorf("service %s: volume.to must be an absolute path, got %q", id, spec.Volume.To)
-			}
-		}
 		if spec.Console != nil {
-			if spec.Console.Port != spec.Ports[0].Container {
+			if spec.Image != "" && spec.Console.Port != spec.Ports[0].Container {
 				return fmt.Errorf("service %s: console.port %d must equal ports[0].container %d", id, spec.Console.Port, spec.Ports[0].Container)
 			}
 			if !declaredSecrets[spec.Console.Token] {
@@ -138,6 +184,40 @@ func (m *PluginManifest) validate(pluginRoot string) error {
 	return check(m.McpServers)
 }
 
+func validateBinary(id string, b *ServiceBinary) error {
+	if b == nil {
+		return fmt.Errorf("service %s: binary is required", id)
+	}
+	if !binaryNameRe.MatchString(b.Name) {
+		return fmt.Errorf("service %s: binary.name must be a file name, got %q", id, b.Name)
+	}
+	if !binaryNameRe.MatchString(b.Version) {
+		return fmt.Errorf("service %s: binary.version must be a file name, got %q", id, b.Version)
+	}
+	for _, field := range []struct{ key, raw string }{{"url", b.URL}, {"sha256sums", b.SHA256Sums}} {
+		u, err := url.Parse(field.raw)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			return fmt.Errorf("service %s: binary.%s must be an http(s) URL", id, field.key)
+		}
+	}
+	// The platform tokens are expanded at download time; nothing else may
+	// stay unresolved in a URL.
+	for _, match := range anyRefRe.FindAllStringSubmatch(b.URL, -1) {
+		switch match[1] {
+		case "OS", "ARCH", "EXE":
+		default:
+			return fmt.Errorf("service %s: binary.url: unknown placeholder %s", id, match[0])
+		}
+	}
+	return nil
+}
+
+// cleanWithin reports whether p (after cleaning) is a strict descendant of dir.
+// Lexical only, no I/O, so it is safe at load time.
+func cleanWithin(dir, p string) bool {
+	return strings.HasPrefix(filepath.Clean(p), filepath.Clean(dir)+string(filepath.Separator))
+}
+
 func validateServicePorts(id string, spec *ServiceSpec) error {
 	if len(spec.Ports) == 0 {
 		return fmt.Errorf("service %s: ports[0] is required (the managed endpoint)", id)
@@ -160,12 +240,6 @@ func validateServicePorts(id string, spec *ServiceSpec) error {
 		}
 	}
 	return nil
-}
-
-// cleanWithin reports whether p (after cleaning) is a strict descendant of dir.
-// Lexical only, no I/O, so it is safe at load time.
-func cleanWithin(dir, p string) bool {
-	return strings.HasPrefix(filepath.Clean(p), filepath.Clean(dir)+string(filepath.Separator))
 }
 
 // resolveWithin is cleanWithin over the real directory tree: both dir and the

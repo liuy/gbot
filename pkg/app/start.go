@@ -63,10 +63,14 @@ func buildModelThinking(cfg *config.Config) map[string]llm.Effort {
 // gate, then exit through the osExit seam. Extracted so the seam loads and
 // the gate are unit-testable — the goroutine itself only adds the signal
 // wait; verified live by the manual kill -TERM/kill -9 post-install smoke.
-func handleDaemonSignal(supervisedClose, mcpExitClose, dreamCancelSlot *atomic.Value, pidCleanup func()) {
+func handleDaemonSignal(supervisedClose, mcpExitClose, servicesExitClose, dreamCancelSlot *atomic.Value, pidCleanup func()) {
 	mcpClose := func() {}
 	if f, ok := mcpExitClose.Load().(func()); ok && f != nil {
 		mcpClose = f
+	}
+	stopServices := func() {}
+	if f, ok := servicesExitClose.Load().(func()); ok && f != nil {
+		stopServices = f
 	}
 	closeWS := func() {
 		if f, ok := supervisedClose.Load().(func()); ok && f != nil {
@@ -77,7 +81,7 @@ func handleDaemonSignal(supervisedClose, mcpExitClose, dreamCancelSlot *atomic.V
 	if f, ok := dreamCancelSlot.Load().(context.CancelFunc); ok && f != nil {
 		dreamCancel = f
 	}
-	signalExitActions(dreamCancel, closeWS, mcpClose)
+	signalExitActions(dreamCancel, closeWS, stopServices, mcpClose)
 	if !handedOver.Load() && !steppedDown.Load() {
 		pidCleanup()
 	}
@@ -86,16 +90,20 @@ func handleDaemonSignal(supervisedClose, mcpExitClose, dreamCancelSlot *atomic.V
 
 // signalExitActions runs the daemon's pre-exit steps on SIGINT/SIGTERM, in
 // order: dream cancel (stops new ticks), the supervised WS close (1012 close
-// frame to the browser), then the MCP registry close (stdio server process
-// tree teardown — the most destructive step last, when nothing else needs
-// the subprocesses). All slots nil-guarded: before the late wires exist the
-// corresponding step is a no-op.
-func signalExitActions(dreamCancel context.CancelFunc, closeWS, mcpClose func()) {
+// frame to the browser), the managed service processes (after the HTTP drain
+// because in-flight requests may still use the console proxy), then the MCP
+// registry close (stdio server process tree teardown — the most destructive
+// step last, when nothing else needs the subprocesses). All slots nil-guarded:
+// before the late wires exist the corresponding step is a no-op.
+func signalExitActions(dreamCancel context.CancelFunc, closeWS, stopServices, mcpClose func()) {
 	if dreamCancel != nil {
 		dreamCancel()
 	}
 	if closeWS != nil {
 		closeWS()
+	}
+	if stopServices != nil {
+		stopServices()
 	}
 	if mcpClose != nil {
 		mcpClose()
@@ -143,7 +151,11 @@ func Start(opts Options) (*Instance, error) {
 	// through this seam. os.Exit skips Instance.Cleanup, so without this a
 	// SIGTERM/SIGINT exit leaks every stdio server process tree.
 	var mcpExitClose atomic.Value // func()
-	// Late-wired like the two above, and for a sharper reason: dreamCancel is
+	// Late-wired like the two above: the service Manager exists once the
+	// services are wired, and os.Exit skips Instance.Cleanup, so without this
+	// a SIGTERM/SIGINT exit leaves every managed service process running.
+	var servicesExitClose atomic.Value // func()
+	// Late-wired like the three above, and for a sharper reason: dreamCancel is
 	// assigned ~500 lines into the boot while this goroutine is already live.
 	// Capturing the plain var lets a boot-time SIGINT read a func value the
 	// boot is still writing and cancel a half-constructed cancelCtx; the slot
@@ -151,7 +163,7 @@ func Start(opts Options) (*Instance, error) {
 	var dreamCancelSlot atomic.Value // context.CancelFunc
 	go func() {
 		<-sigCh
-		handleDaemonSignal(&supervisedClose, &mcpExitClose, &dreamCancelSlot, pidCleanup)
+		handleDaemonSignal(&supervisedClose, &mcpExitClose, &servicesExitClose, &dreamCancelSlot, pidCleanup)
 	}()
 
 	logLevel := slog.LevelInfo
@@ -173,6 +185,10 @@ func Start(opts Options) (*Instance, error) {
 	if cfgWarn != nil {
 		slog.Warn("config: settings load failed, using defaults", "reason", cfgWarn.Reason)
 	}
+	// Before LoadAndInitialize and the startup scan parse any manifest: the
+	// browser plugin's ${GBOT_PROXY} resolves from this value (cfg.Web may be
+	// nil; a nil map read is "").
+	plugins.SetWebProxy(cfg.Web[config.WebProxyKey])
 
 	StartPprofServer(cfg.PprofAddr, upg)
 
@@ -588,6 +604,8 @@ func Start(opts Options) (*Instance, error) {
 	// late MCP registration swaps into it) and must precede the orchestrator,
 	// whose reload re-reconciles after every apply.
 	svcMgr := wireServices(serviceRunner(), holder, protocolRunners, workingDir, plugins.ManagerOpts{})
+	// Same seam as mcpExitClose below: the signal path's os.Exit skips Cleanup.
+	servicesExitClose.Store(svcMgr.Close)
 
 	// Orchestrator after the skills/hooks/agent wiring and the manager: its
 	// baseline snapshot reads the just-wired state. LSPReg/ShortStore match
@@ -607,8 +625,8 @@ func Start(opts Options) (*Instance, error) {
 		ShortStore: store,
 		Sources:    srcTracker,
 	})
-	// The orphan scan and first reconcile can wait on docker for minutes;
-	// the daemon must be interactive before that.
+	// The startup reconcile spawns services whose binaries the install
+	// already placed; the daemon must be interactive first.
 	go reconcileAllFromDisk(svcMgr)
 	var sessionID string
 	if store != nil {
@@ -860,7 +878,7 @@ func Start(opts Options) (*Instance, error) {
 			if err := upg.Ready(); err != nil {
 				return nil, fmt.Errorf("upgrade ready: %w", err)
 			}
-			go watchUpgradeExit(upg, srv, wc, dreamCancel, dreamDone, store, mcpCloseFromHolder(holder))
+			go watchUpgradeExit(upg, srv, wc, dreamCancel, dreamDone, store, svcMgr.Close, mcpCloseFromHolder(holder))
 		}
 	}
 

@@ -189,7 +189,7 @@ export async function fetchReloadContent(id: string): Promise<ReloadContent> {
 }
 
 export interface PluginItem { name: string; description: string }
-export interface PluginService { id: string; image: string; state: string; hostPort?: number }
+export interface PluginService { id: string; binary: string; version: string; image?: string; state: string; hostPort?: number }
 export interface SettingsPlugin {
   name: string; displayName: string; version: string; description: string; enabled: boolean
   skills: PluginItem[]; agents: PluginItem[]; hooks: PluginItem[]; replHelpers: string[]; services: PluginService[]
@@ -2404,6 +2404,7 @@ export function createSettingsPage(
   type PluginSectionId = (typeof PLUGIN_SEC)[number]['id'] // 'skills' | 'agents' | 'hooks' | 'repl' | 'services'
   const SVC_KEY: Record<string, { key: StaticKey; glyph: string; cls: string }> = {
     ready: { key: 'pluginSvcRunning', glyph: '●', cls: 'text-green' },
+    missing: { key: 'pluginSvcMissing', glyph: '○', cls: 'text-t3' },
     pulling: { key: 'pluginSvcStarting', glyph: '○', cls: 'text-t3' },
     starting: { key: 'pluginSvcStarting', glyph: '○', cls: 'text-t3' },
   }
@@ -2428,7 +2429,11 @@ export function createSettingsPage(
       const svc = SVC_KEY[s.state] ?? SVC_FALLBACK
       const state = createElement('span', 'inline ' + svc.cls)
       state.append(svc.glyph + ' ', createNode('span', L(svc.key)))
-      const tail = ' · ' + s.image + (s.hostPort ? ' · 127.0.0.1:' + s.hostPort : '')
+      // A container service names its image ref (with its own :tag); a
+      // process service shows binary and version as two slots, separated by
+      // a plain space.
+      const who = s.image || (s.binary + (s.version ? ' ' + s.version : ''))
+      const tail = ' · ' + who + (s.hostPort ? ' · 127.0.0.1:' + s.hostPort : '')
       return itemEl(s.id, createNode('span', {}, state, tail))
     })
   }

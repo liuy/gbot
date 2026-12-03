@@ -20,6 +20,7 @@ func TestSubstitutePluginVars(t *testing.T) {
 		pluginRoot string
 		pluginData string
 		cacheDir   string
+		proxy      string
 		want       string
 	}{
 		{
@@ -55,6 +56,26 @@ func TestSubstitutePluginVars(t *testing.T) {
 			want:       "/p:/d:/c",
 		},
 		{
+			name:  "replace proxy var",
+			input: "${GBOT_PROXY}",
+			proxy: "http://172.17.0.1:10809",
+			want:  "http://172.17.0.1:10809",
+		},
+		{
+			name:  "unset proxy var becomes empty",
+			input: "${GBOT_PROXY}",
+			want:  "",
+		},
+		{
+			name:       "replace all four vars",
+			input:      "${GBOT_PLUGIN_ROOT}:${GBOT_PLUGIN_DATA}:${GBOT_CACHE_DIR}:${GBOT_PROXY}",
+			pluginRoot: "/p",
+			pluginData: "/d",
+			cacheDir:   "/c",
+			proxy:      "http://h:1",
+			want:       "/p:/d:/c:http://h:1",
+		},
+		{
 			name:       "no vars",
 			input:      "static/path",
 			pluginRoot: "/root",
@@ -82,7 +103,7 @@ func TestSubstitutePluginVars(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := substitutePluginVars(tt.input, tt.pluginRoot, tt.pluginData, tt.cacheDir)
+			got := substitutePluginVars(tt.input, tt.pluginRoot, tt.pluginData, tt.cacheDir, tt.proxy)
 			if got != tt.want {
 				t.Errorf("substitutePluginVars(%q) = %q, want %q", tt.input, got, tt.want)
 			}
@@ -95,9 +116,12 @@ func TestSubstitutePluginVars(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestPluginEnvVars(t *testing.T) {
+	SetWebProxy("http://127.0.0.1:10809")
+	t.Cleanup(func() { SetWebProxy("") })
+
 	vars := pluginEnvVars("/home/user/.gbot/plugins/omc", "omc")
-	if len(vars) != 3 {
-		t.Fatalf("expected 3 env vars, got %d", len(vars))
+	if len(vars) != 4 {
+		t.Fatalf("expected 4 env vars, got %d", len(vars))
 	}
 	if vars[0] != "GBOT_PLUGIN_ROOT=/home/user/.gbot/plugins/omc" {
 		t.Errorf("vars[0] = %q, want GBOT_PLUGIN_ROOT=...", vars[0])
@@ -111,6 +135,9 @@ func TestPluginEnvVars(t *testing.T) {
 	}
 	if vars[2] != "GBOT_CACHE_DIR="+filepath.Join(home, ".gbot", "cache") {
 		t.Errorf("vars[2] = %q, want GBOT_CACHE_DIR=<home>/.gbot/cache", vars[2])
+	}
+	if vars[3] != "GBOT_PROXY=http://127.0.0.1:10809" {
+		t.Errorf("vars[3] = %q, want GBOT_PROXY=http://127.0.0.1:10809", vars[3])
 	}
 }
 

@@ -224,6 +224,7 @@ export const dict: Dict = {
   pluginSecRepl: 'REPL',
   pluginSecServices: '服務',
   pluginSvcRunning: '執行中',
+  pluginSvcMissing: '缺失',
   pluginSvcStarting: '啟動中',
   pluginSvcUnavailable: '無法使用',
   jobsSectionTitle: '後台',

@@ -382,7 +382,7 @@ func (r *ProtocolRunner) registerGlobals(vm *goja.Runtime, config map[string]any
 	// serviceState(id) → the managed service's last reported state as a
 	// plain object (json tag names), or null when unwired or unknown. The
 	// module re-reads it on every status instead of a load-time snapshot:
-	// the port and token only exist once the container is up. Set cannot
+	// the port and token only exist once the process is up. Set cannot
 	// fail on the fresh host object (same as config above).
 	_ = hostObj.Set("serviceState", func(call goja.FunctionCall) goja.Value {
 		return r.serviceState(call.Argument(0).String())

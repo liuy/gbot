@@ -97,7 +97,7 @@ func TestInventoryOf_RealPlugins(t *testing.T) {
 			t.Errorf("inv[%d].DisplayName = %q, want %q", i, inv[i].DisplayName, want)
 		}
 	}
-	for i, want := range []string{"0.2.0", "0.4.0", "0.1.0"} {
+	for i, want := range []string{"0.3.0", "0.5.0", "0.1.0"} {
 		if inv[i].Version != want {
 			t.Errorf("inv[%d].Version = %q, want %q", i, inv[i].Version, want)
 		}
@@ -129,7 +129,7 @@ func TestInventoryOf_RealPlugins(t *testing.T) {
 	if want := []string{"search", "guide", "run", "list", "browse", "connections"}; !reflect.DeepEqual(apps.ReplHelpers, want) {
 		t.Errorf("apps.ReplHelpers = %v, want %v", apps.ReplHelpers, want)
 	}
-	if want := []InventoryService{{ID: "oc", Image: "ghcr.io/oomol-lab/open-connector:v1.11.0"}}; !reflect.DeepEqual(apps.Services, want) {
+	if want := []InventoryService{{ID: "oc", Binary: "open-connector", Version: "v1.11.0"}}; !reflect.DeepEqual(apps.Services, want) {
 		t.Errorf("apps.Services = %+v, want %+v", apps.Services, want)
 	}
 
@@ -266,5 +266,24 @@ func TestInventoryOf_NilManifestAndEmptyList(t *testing.T) {
 	}
 	if len(one.Skills)+len(one.Agents)+len(one.Hooks)+len(one.ReplHelpers)+len(one.Services) != 0 {
 		t.Errorf("inventory = %+v, want every section empty", one)
+	}
+}
+
+// The container shape reaches the inventory as an image ref, with the binary
+// fields empty.
+func TestInventoryOf_ContainerService(t *testing.T) {
+	list := []*ResolvedPlugin{{Name: "cont", RootPath: filepath.Join(t.TempDir(), "cont"), Manifest: &PluginManifest{
+		Name:    "cont",
+		Version: "1.0.0",
+		Services: map[string]*ServiceSpec{
+			"oc": {Image: "ghcr.io/oomol-lab/open-connector:v1.11.0"},
+		},
+	}}}
+	inv := InventoryOf(list)
+	if len(inv) != 1 || len(inv[0].Services) != 1 {
+		t.Fatalf("inv = %+v, want one plugin with one service", inv)
+	}
+	if got := inv[0].Services[0]; got != (InventoryService{ID: "oc", Image: "ghcr.io/oomol-lab/open-connector:v1.11.0"}) {
+		t.Errorf("service = %+v, want the image ref with empty binary/version", got)
 	}
 }

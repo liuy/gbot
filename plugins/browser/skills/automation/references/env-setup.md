@@ -38,6 +38,10 @@ browser_navigate to the target site → log in (manual or automated)
 
 ## Dependencies
 
-- node/npx on PATH (first `npx @playwright/mcp` fetch pulls the package)
-- Browser binary: playwright downloads chromium automatically on first run;
-  or use the system Chrome (modes 1/2)
+- node on PATH (Linux/mac: system node; Windows: the installer's bundled Node in the install dir's `bin/`)
+- `@playwright/mcp` is vendored in `node_modules/` from the lockfile (`make plugins-deps`)
+- Windows drives the system Edge (`PLAYWRIGHT_MCP_BROWSER=msedge`, the `platforms.windows` override in plugin.json), Linux/mac the Playwright-managed Chromium (`node node_modules/@playwright/mcp/cli.js install-browser` once)
+
+## Proxy
+
+The browser uses gbot's proxy setting (Settings → Web → PROXY, `web.proxy`); plugin.json passes it to playwright-mcp as `PLAYWRIGHT_MCP_PROXY_SERVER` through the `${GBOT_PROXY}` plugin var — empty means a direct connection, and a settings change applies on the next reload.

@@ -143,7 +143,7 @@ func parseMcpServers(pluginName, pluginRoot string, m *PluginManifest, strict bo
 			slog.Warn("plugins: re-marshal server config", "plugin", pluginName, "server", serverName, "error", err)
 			continue
 		}
-		expanded := substitutePluginVars(string(raw), jsonLiteral(pluginRoot), jsonLiteral(pluginData), jsonLiteral(CacheDir()))
+		expanded := substitutePluginVars(string(raw), jsonLiteral(pluginRoot), jsonLiteral(pluginData), jsonLiteral(CacheDir()), jsonLiteral(WebProxy()))
 		resolved, unresolved := resolveManifestVars(expanded, pluginData)
 		if len(unresolved) > 0 {
 			slog.Warn("plugins: mcp server waits for service/secret", "plugin", pluginName, "server", serverName, "placeholders", unresolved)
@@ -196,7 +196,7 @@ func dropEmptyHeaders(cfg mcp.McpServerConfig) {
 	}
 }
 
-var manifestVarRe = regexp.MustCompile(`\$\{(secret:([A-Za-z0-9_-]+)|service\.([A-Za-z0-9_-]+)\.(hostPort|proxyPort|proxyOrigin))\}`)
+var manifestVarRe = regexp.MustCompile(`\$\{(secret:([A-Za-z0-9_-]+)|service\.([A-Za-z0-9_-]+)\.(hostPort|proxyPort|proxyOrigin|dataDir))\}`)
 
 // jsonLiteral escapes a value for splicing into JSON string-literal text.
 // json.Marshal is the escaper: strconv.Quote emits \xNN, which JSON rejects.
@@ -208,8 +208,10 @@ func jsonLiteral(s string) string {
 
 // resolveManifestVars fills ${secret:*} and ${service.*} reading disk only
 // (secret files, state.json); loading never generates anything. A ${service.*}
-// whose container is not up yet stays unresolved and the server is skipped.
-// Anything else that looks like ${VAR} is left for mcp.ExpandConfigEnv.
+// whose service is not up yet stays unresolved and the server is skipped.
+// Anything else that looks like ${VAR} is left for mcp.ExpandConfigEnv, which
+// only settings.json servers pass through — a plugin var must be one of the
+// four substitutePluginVars handles.
 func resolveManifestVars(raw, dataDir string) (string, []string) {
 	var unresolved []string
 	out := manifestVarRe.ReplaceAllStringFunc(raw, func(ph string) string {
@@ -236,7 +238,7 @@ func resolveManifestVars(raw, dataDir string) (string, []string) {
 
 // serviceVar reads one field of the service's persisted state. A missing or
 // unreadable state.json yields the zero value, which no field accepts (ports
-// are positive), so the read error needs no separate branch.
+// are positive, dataDir non-empty), so the read error needs no separate branch.
 func serviceVar(dataDir, id, field string) (string, bool) {
 	st, _ := readServiceState(dataDir, id)
 	switch field {
@@ -252,11 +254,15 @@ func serviceVar(dataDir, id, field string) (string, bool) {
 		if st.ProxyPort > 0 {
 			return "http://127.0.0.1:" + strconv.Itoa(st.ProxyPort), true
 		}
+	case "dataDir":
+		if st.DataDir != "" {
+			return st.DataDir, true
+		}
 	}
 	return "", false
 }
 
-// injectPluginEnv adds GBOT_PLUGIN_ROOT/DATA to the MCP server's environment.
+// injectPluginEnv adds GBOT_PLUGIN_ROOT/DATA/PROXY to the MCP server's environment.
 func injectPluginEnv(cfg mcp.McpServerConfig, pluginRoot, pluginData string) {
 	switch c := cfg.(type) {
 	case *mcp.StdioConfig:
@@ -265,6 +271,7 @@ func injectPluginEnv(cfg mcp.McpServerConfig, pluginRoot, pluginData string) {
 		}
 		c.Env[EnvVarPluginRoot] = pluginRoot
 		c.Env[EnvVarPluginData] = pluginData
+		c.Env[EnvVarProxy] = WebProxy()
 	}
 }
 

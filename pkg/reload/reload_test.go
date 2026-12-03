@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -878,6 +877,58 @@ func TestPinReload_FirstServerBuildsRegistry(t *testing.T) {
 	}
 }
 
+// Phase 0 publishes settings web.proxy before Phase 1 parses any manifest, so
+// the plugin's ${GBOT_PROXY} resolves to the value this reload carries — and a
+// later reload without the setting re-registers the server with "" because the
+// config hash covers Env.
+func TestReload_PublishesWebProxyBeforePluginsLoad(t *testing.T) {
+	env := newReloadTestEnv(t, strings.Replace(settingsA, `,"model":`, `,"web":{"proxy":"http://127.0.0.1:1"},"model":`, 1))
+	t.Cleanup(func() { plugins.SetWebProxy("") })
+	env.writePlugin(t, "plug", map[string]string{
+		"plugin.json": `{"name":"plug","version":"1.0.0","mcpServers":{"srv":{"command":"node","args":["${GBOT_PLUGIN_ROOT}/s.js"],"env":{"PLAYWRIGHT_MCP_PROXY_SERVER":"${GBOT_PROXY}"}}}}`,
+	})
+	o := env.orchestrator()
+
+	rep := o.Reload(context.Background())
+	if !rep.Applied {
+		t.Fatalf("first reload must apply, got %+v", rep)
+	}
+	if got := plugins.WebProxy(); got != "http://127.0.0.1:1" {
+		t.Fatalf("WebProxy() = %q, want the Phase-0 value", got)
+	}
+	srv, ok := env.holder.Load().McpReg.GetConfigs()["plugin:plug:srv"]
+	if !ok {
+		t.Fatal("registry has no plugin:plug:srv after the first reload")
+	}
+	cfg, ok := srv.Config.(*mcp.StdioConfig)
+	if !ok {
+		t.Fatalf("plugin:plug:srv config = %T, want *mcp.StdioConfig", srv.Config)
+	}
+	if got := cfg.Env["PLAYWRIGHT_MCP_PROXY_SERVER"]; got != "http://127.0.0.1:1" {
+		t.Errorf("PLAYWRIGHT_MCP_PROXY_SERVER = %q, want the Phase-0 value", got)
+	}
+
+	writeSettingsFile(t, env.home, settingsA)
+	rep = o.Reload(context.Background())
+	if !rep.Applied {
+		t.Fatalf("second reload must apply, got %+v", rep)
+	}
+	if got := plugins.WebProxy(); got != "" {
+		t.Errorf("WebProxy() = %q, want empty once the setting is gone", got)
+	}
+	srv, ok = env.holder.Load().McpReg.GetConfigs()["plugin:plug:srv"]
+	if !ok {
+		t.Fatal("registry lost plugin:plug:srv on the second reload")
+	}
+	cfg, ok = srv.Config.(*mcp.StdioConfig)
+	if !ok {
+		t.Fatalf("plugin:plug:srv config = %T, want *mcp.StdioConfig", srv.Config)
+	}
+	if got := cfg.Env["PLAYWRIGHT_MCP_PROXY_SERVER"]; got != "" {
+		t.Errorf("PLAYWRIGHT_MCP_PROXY_SERVER = %q, want empty once the setting is gone", got)
+	}
+}
+
 // The second reload with no changes reports no MCP row and unchanged counts.
 func TestPinReload_SecondCycleUnchanged(t *testing.T) {
 	env := newReloadTestEnv(t, pinSettings)
@@ -1292,45 +1343,7 @@ func TestPinReload_McpRowLifecycle(t *testing.T) {
 // Managed plugin services (Deps.Services) and the Phase 2 swap race
 // ---------------------------------------------------------------------------
 
-// recordingRunner accepts every docker command with empty output and records
-// it; enough for the Manager to run its first pass (which ends crashed on the
-// empty `compose ps`, a terminal state the tests wait for).
-type recordingRunner struct {
-	mu    sync.Mutex
-	calls []string
-}
-
-func (r *recordingRunner) Run(_ context.Context, name string, args ...string) (string, string, error) {
-	r.mu.Lock()
-	r.calls = append(r.calls, name+" "+strings.Join(args, " "))
-	r.mu.Unlock()
-	return "", "", nil
-}
-
-func (r *recordingRunner) has(sub string) bool {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	for _, c := range r.calls {
-		if strings.Contains(c, sub) {
-			return true
-		}
-	}
-	return false
-}
-
-func (r *recordingRunner) count(sub string) int {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	n := 0
-	for _, c := range r.calls {
-		if strings.Contains(c, sub) {
-			n++
-		}
-	}
-	return n
-}
-
-const servicesPluginJSON = `{"name":"svcplug","version":"1.0.0","services":{"oc":{"image":"img:1","ports":[{"container":3000,"hostIp":"127.0.0.1"}]}}}`
+const servicesPluginJSON = `{"name":"svcplug","version":"1.0.0","services":{"oc":{"binary":{"name":"svc","version":"1","url":"http://127.0.0.1:1/svc","sha256sums":"http://127.0.0.1:1/SHA256SUMS"},"health":"/health"}}}`
 
 func findServicesRows(rep *Report, plugin string) []*FileEntry {
 	suffix := filepath.Join("plugins", plugin, "plugin.json") + " · services"
@@ -1356,23 +1369,30 @@ func requireServicesRows(t *testing.T, rep *Report, plugin string, n int) {
 	}
 }
 
+// noDockerRunner refuses every command: the reload tests' plugins declare
+// binary services, so the only docker call the drain can make is the orphan
+// scan, and that one must skip cleanly without a daemon.
+type noDockerRunner struct{}
+
+func (noDockerRunner) Run(context.Context, string, ...string) (string, string, error) {
+	return "", "", errors.New("no docker in this test")
+}
+
 // Every reload asks the Manager to reconcile in the background: each plugin
 // that declares services gets exactly one row saying so (also one removed
-// since the baseline, because that reconcile is what stops its containers),
-// a plugin without services gets none, and the Manager's first command is
-// the orphan scan.
+// since the baseline, because that reconcile is what stops its processes),
+// a plugin without services gets none, and the Manager's first pass ends
+// missing on the unstaged binary (the daemon never downloads).
 func TestReload_ServicesRowAndBackgroundReconcile(t *testing.T) {
 	env := newReloadTestEnv(t, pinSettings)
 	keep := strings.Replace(servicesPluginJSON, `"name":"svcplug"`, `"name":"keepplug"`, 1)
 	env.writePlugin(t, "svcplug", map[string]string{"plugin.json": servicesPluginJSON})
 	env.writePlugin(t, "keepplug", map[string]string{"plugin.json": keep})
 	env.writePlugin(t, "plain", map[string]string{"plugin.json": `{"name":"plain","version":"1.0.0"}`})
-	runner := &recordingRunner{}
 	// The drain outlives t.Setenv's HOME restore: pin the roots to the test
 	// home so a late reconcile cannot write into the real HOME.
-	mgr := plugins.NewServiceManager(runner, plugins.ManagerOpts{
-		DataDir:  filepath.Join(env.home, ".gbot", "plugins", "data"),
-		CacheDir: filepath.Join(env.home, ".gbot", "cache"),
+	mgr := plugins.NewServiceManager(noDockerRunner{}, plugins.ManagerOpts{
+		DataDir: filepath.Join(env.home, ".gbot", "plugins", "data"),
 	})
 	t.Cleanup(mgr.Close)
 	o := NewOrchestrator(Deps{WorkingDir: env.work, ProjectDir: env.work, PluginsDir: env.plugins,
@@ -1387,7 +1407,7 @@ func TestReload_ServicesRowAndBackgroundReconcile(t *testing.T) {
 	requireServicesRows(t, rep, "plain", 0)
 	deadline := time.Now().Add(3 * time.Second) // REAL-TIME: the drain has no completion signal
 	for {                                       // REAL-TIME: polling deadline
-		if st, ok := mgr.State("svcplug", "oc"); ok && st.State == "crashed" {
+		if st, ok := mgr.State("svcplug", "oc"); ok && st.State == "missing" {
 			break
 		}
 		if time.Now().After(deadline) { // REAL-TIME
@@ -1395,12 +1415,9 @@ func TestReload_ServicesRowAndBackgroundReconcile(t *testing.T) {
 		}
 		time.Sleep(5 * time.Millisecond) // REAL-TIME
 	}
-	if !runner.has("ps -a --filter label=gbot.plugin") {
-		t.Error("Manager was not asked to reconcile (no orphan scan)")
-	}
 
 	// Both a services plugin and a plain one disappear: the first keeps its
-	// row (that reconcile stops its containers), the second never had one.
+	// row (that reconcile stops its processes), the second never had one.
 	for _, name := range []string{"svcplug", "plain"} {
 		if err := os.RemoveAll(filepath.Join(env.plugins, name)); err != nil {
 			t.Fatal(err)
@@ -1413,13 +1430,10 @@ func TestReload_ServicesRowAndBackgroundReconcile(t *testing.T) {
 	requireServicesRows(t, rep, "keepplug", 1)
 	requireServicesRows(t, rep, "svcplug", 1)
 	requireServicesRows(t, rep, "plain", 0)
-	// No write may outlive the test's TempDirs: the second drain stops the
-	// removed plugin (its down -v; the stopped state itself is unobservable,
-	// stopTrackedNotIn drops the managed entry) and keepplug's second pass
-	// ends at its "ps --all" (third overall), so both seen means nothing that
-	// writes is still pending.
-	deadline = time.Now().Add(3 * time.Second)                                         // REAL-TIME: the drain has no completion signal
-	for runner.count(" down -v") != 1 || runner.count("ps --all --format json") != 3 { // REAL-TIME: polling deadline
+	// The nil-piece probe takes the sync slot only once the drain is idle:
+	// nothing that writes is still pending after it returns nil.
+	deadline = time.Now().Add(3 * time.Second)            // REAL-TIME: the drain has no completion signal
+	for mgr.Reconcile(context.Background(), nil) != nil { // REAL-TIME: polling deadline
 		if time.Now().After(deadline) { // REAL-TIME
 			t.Fatal("the second reload's reconcile never converged")
 		}
@@ -1430,7 +1444,7 @@ func TestReload_ServicesRowAndBackgroundReconcile(t *testing.T) {
 // A plugin whose .disabled marker lands between reloads is dropped at Phase 1
 // (LoadPluginPieces' gate) exactly like a removed one: Phase 2 rebuilds the
 // live set without it, and the Manager — handed the same pieces — stops and
-// forgets its containers through stopTrackedNotIn. The difference from
+// forgets its processes through stopTrackedNotIn. The difference from
 // removal is that the dir is still there: discovery still lists it, so
 // removing the marker is the whole re-enable.
 func TestReload_DisabledPluginDroppedLikeARemovedOne(t *testing.T) {
@@ -1440,12 +1454,10 @@ func TestReload_DisabledPluginDroppedLikeARemovedOne(t *testing.T) {
 		"plugin.json":         manifest,
 		"skills/pin/SKILL.md": "---\nname: pin\ndescription: d\n---\nbody\n",
 	})
-	runner := &recordingRunner{}
 	// The drain outlives t.Setenv's HOME restore: pin the roots to the test
 	// home so a late reconcile cannot write into the real HOME.
-	mgr := plugins.NewServiceManager(runner, plugins.ManagerOpts{
-		DataDir:  filepath.Join(env.home, ".gbot", "plugins", "data"),
-		CacheDir: filepath.Join(env.home, ".gbot", "cache"),
+	mgr := plugins.NewServiceManager(noDockerRunner{}, plugins.ManagerOpts{
+		DataDir: filepath.Join(env.home, ".gbot", "plugins", "data"),
 	})
 	t.Cleanup(mgr.Close)
 	o := NewOrchestrator(Deps{WorkingDir: env.work, ProjectDir: env.work, PluginsDir: env.plugins,
@@ -1479,7 +1491,7 @@ func TestReload_DisabledPluginDroppedLikeARemovedOne(t *testing.T) {
 	if !skillLive() {
 		t.Fatal("the enabled plugin's skill is not live")
 	}
-	awaitState(func(st plugins.ServiceState, _ bool) bool { return st.State == "crashed" }, "the plugin's first pass")
+	awaitState(func(st plugins.ServiceState, _ bool) bool { return st.State == "missing" }, "the plugin's first pass")
 
 	marker := plugins.DisabledMarkerPath(env.plugins, "svcplug")
 	if err := os.MkdirAll(filepath.Dir(marker), 0o755); err != nil {
@@ -1493,15 +1505,12 @@ func TestReload_DisabledPluginDroppedLikeARemovedOne(t *testing.T) {
 		t.Fatalf("reload with the marker failed: %+v", rep)
 	}
 	// Gone from the pieces, so the diff treats it like a removed plugin and
-	// promises the reconcile that stops its containers.
+	// promises the reconcile that stops its processes.
 	requireServicesRows(t, rep, "svcplug", 1)
 	if skillLive() {
 		t.Error("the disabled plugin's skill is still live after the reload")
 	}
 	awaitState(func(_ plugins.ServiceState, ok bool) bool { return !ok }, "stopTrackedNotIn forgetting the disabled plugin")
-	if runner.count(" down -v") != 1 {
-		t.Errorf("down -v commands = %d, want exactly 1 (the disabled plugin's containers)", runner.count(" down -v"))
-	}
 
 	if err := os.Remove(marker); err != nil {
 		t.Fatal(err)
@@ -1545,7 +1554,7 @@ func TestReload_NoServicesRowsWithoutManager(t *testing.T) {
 // present or removed alike, instead of a nil dereference.
 func TestReload_ServicesRowsTolerateNilManifest(t *testing.T) {
 	env := newReloadTestEnv(t, pinSettings)
-	mgr := plugins.NewServiceManager(&recordingRunner{}, plugins.ManagerOpts{})
+	mgr := plugins.NewServiceManager(noDockerRunner{}, plugins.ManagerOpts{})
 	t.Cleanup(mgr.Close)
 	o := NewOrchestrator(Deps{WorkingDir: env.work, ProjectDir: env.work, PluginsDir: env.plugins,
 		EngineMgr: env.engineMgr, Hooks: env.hookSys, SkillReg: env.skillReg, Env: env.holder, Services: mgr})

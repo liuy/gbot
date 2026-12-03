@@ -249,6 +249,7 @@ export const dict = {
   pluginSecRepl: 'REPL',
   pluginSecServices: 'Services',
   pluginSvcRunning: 'Running',
+  pluginSvcMissing: 'Missing',
   pluginSvcStarting: 'Starting',
   pluginSvcUnavailable: 'Unavailable',
   jobsSectionTitle: 'Background',

@@ -6,14 +6,17 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/liuy/gbot/pkg/mcp"
 	"github.com/liuy/gbot/pkg/utils"
@@ -24,6 +27,7 @@ const (
 	labelService = "gbot.service"
 	labelProject = "com.docker.compose.project"
 
+	stateMissing   = "missing"
 	stateNoDocker  = "no-docker"
 	stateNoCompose = "no-compose"
 	statePulling   = "pulling"
@@ -36,6 +40,16 @@ const (
 	upWaitTimeout        = "300"
 )
 
+// Timers are package vars so tests can shorten them. The health client's
+// deadline is per GET: a busy-but-healthy process answering in 3s must not be
+// killed by a 2s deadline, which is why a timeout is not respawn evidence.
+var (
+	serviceStartTimeout  = 120 * time.Second
+	serviceHealthPoll    = 250 * time.Millisecond
+	serviceHealthTimeout = 2 * time.Second
+	serviceStopGrace     = 5 * time.Second
+)
+
 // ServiceState is what the protocol host (host.serviceState) and the card see
 // for one managed service.
 type ServiceState struct {
@@ -44,8 +58,8 @@ type ServiceState struct {
 	HostPort  int    `json:"hostPort,omitempty"`
 	ProxyPort int    `json:"proxyPort,omitempty"`
 	Error     string `json:"error,omitempty"`
-	// Env is the resolved compose.env content; only the ready frame carries
-	// it and only the protocol module reads it (it strips it before the card).
+	// Env is the resolved env the process runs with; only the ready frame
+	// carries it and only the protocol module reads it (it strips it before the card).
 	Env map[string]string `json:"env,omitempty"`
 }
 
@@ -54,6 +68,7 @@ type serviceRuntime struct {
 	state   ServiceState
 	proxy   *ConsoleProxy
 	serving bool
+	proc    *serviceProc
 }
 
 type pluginRuntime struct {
@@ -83,12 +98,15 @@ type ManagerOpts struct {
 
 var ErrReconcileInFlight = errors.New("plugins: service reconcile already in progress")
 
-// Manager reconciles declared services with docker compose. Lock rule: m.mu
-// guards the managed tree, rt.state/pieces/proxy/serving, pending/running/
-// drainCancel/closed and nothing else. Docker calls, disk I/O, proxy methods
-// and onState run with mu released, because host.serviceState -> State()
-// runs on the goja loop and must never wait on a docker pull. Only the
-// goroutine holding `running` writes rt fields, always under mu.
+// Manager reconciles declared services: a binary spec as a local process, an
+// image spec with docker compose. Lock rule: m.mu guards the managed tree,
+// rt.state/pieces/proxy/serving/proc, pending/running/drainCancel/closed and
+// nothing else. Docker calls, process spawns, health probes, downloads, disk
+// I/O, proxy methods and onState run with mu released, because
+// host.serviceState -> State() runs on the goja loop and must never wait on a
+// download or a docker pull. Only the goroutine holding `running` writes rt
+// fields, always under mu — except the exit goroutine of a service's process,
+// which clears svc.proc and emits under mu: the one writer outside the drain.
 type Manager struct {
 	mu       sync.Mutex
 	runner   CommandRunner
@@ -231,9 +249,9 @@ func (m *Manager) endSync() {
 // ---------------------------------------------------------------------------
 
 // ReconcileAllAsync queues one all-job (sweep + stopTrackedNotIn + every
-// piece); the whole job runs inside the drain. One slot, not a queue: a job
-// still waiting is replaced, because a later all-job's snapshot supersedes
-// the earlier one's (a nil snapshot included).
+// piece); the whole job runs inside the drain. One slot, not a queue: a job still waiting
+// is replaced, because a later all-job's snapshot supersedes the earlier one's
+// (a nil snapshot included).
 func (m *Manager) ReconcileAllAsync(pieces []*PluginPieces) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -331,8 +349,9 @@ func (m *Manager) McpServers(plugin string) map[string]mcp.ScopedMcpServerConfig
 	return p.ResolveMcpServers()
 }
 
-// Close cancels the drain (in-flight docker commands fail with ctx), closes
-// every proxy listener and drops queued jobs. Containers are left running.
+// Close cancels the drain (an in-flight download, health wait or docker
+// command fails with ctx), stops every tracked process, closes every proxy
+// listener and drops queued jobs. Containers are left running; data stays.
 // Idempotent.
 func (m *Manager) Close() {
 	m.mu.Lock()
@@ -345,12 +364,17 @@ func (m *Manager) Close() {
 	m.drainCancel = nil
 	m.pending = nil
 	var proxies []*ConsoleProxy
+	var procs []*serviceProc
 	for _, rt := range m.managed {
 		for _, svc := range rt.services {
 			if svc.proxy != nil {
 				proxies = append(proxies, svc.proxy)
 				svc.proxy = nil
 				svc.serving = false
+			}
+			if svc.proc != nil {
+				procs = append(procs, svc.proc)
+				svc.proc = nil
 			}
 		}
 	}
@@ -360,6 +384,9 @@ func (m *Manager) Close() {
 	}
 	for _, p := range proxies {
 		_ = p.Close()
+	}
+	for _, p := range procs {
+		stopProc(p, serviceStopGrace)
 	}
 }
 
@@ -427,13 +454,25 @@ func (m *Manager) reconcileOne(ctx context.Context, p *PluginPieces) error {
 	if err := m.preparePlugin(ctx, plugin, p, ids); err != nil {
 		return err
 	}
-	if _, stderr, err := m.runner.Run(ctx, "docker", "info", "--format", "{{.ServerVersion}}"); err != nil {
-		m.emitAll(ctx, plugin, ids, ServiceState{State: stateNoDocker, Error: cmdFailure(stderr, err).Error()})
-		return nil
+
+	// Docker is required only by the plugin's container-shaped services: the
+	// probes run when any is declared, and a missing daemon or compose fails
+	// exactly those, never the plugin's process services.
+	var containerIDs []string
+	for _, id := range ids {
+		if p.Manifest.Services[id].Image != "" {
+			containerIDs = append(containerIDs, id)
+		}
 	}
-	if _, stderr, err := m.runner.Run(ctx, "docker", "compose", "version", "--short"); err != nil {
-		m.emitAll(ctx, plugin, ids, ServiceState{State: stateNoCompose, Error: cmdFailure(stderr, err).Error()})
-		return nil
+	if len(containerIDs) > 0 {
+		if _, stderr, err := m.runner.Run(ctx, "docker", "info", "--format", "{{.ServerVersion}}"); err != nil {
+			m.emitAll(ctx, plugin, containerIDs, ServiceState{State: stateNoDocker, Error: cmdFailure(stderr, err).Error()})
+			return nil
+		}
+		if _, stderr, err := m.runner.Run(ctx, "docker", "compose", "version", "--short"); err != nil {
+			m.emitAll(ctx, plugin, containerIDs, ServiceState{State: stateNoCompose, Error: cmdFailure(stderr, err).Error()})
+			return nil
+		}
 	}
 
 	var firstErr error
@@ -447,8 +486,9 @@ func (m *Manager) reconcileOne(ctx context.Context, p *PluginPieces) error {
 
 // preparePlugin prepares the plugin as a whole before any service: directories
 // first (generateSecret is O_EXCL and never creates them), then the secrets,
-// then the bind-mount sources. A failure here is a local misconfiguration, so
-// it is reported before any docker command runs.
+// then the data dirs (binary) and bind-mount sources (image). A failure here
+// is a local misconfiguration, so it is reported before anything is downloaded,
+// spawned or pulled.
 func (m *Manager) preparePlugin(ctx context.Context, plugin string, p *PluginPieces, ids []string) error {
 	dataDir := m.dataDir(plugin)
 	err := errors.Join(
@@ -466,13 +506,49 @@ func (m *Manager) preparePlugin(ctx context.Context, plugin string, p *PluginPie
 		if err != nil {
 			break
 		}
-		err = m.prepareVolume(plugin, p, id)
+		spec := p.Manifest.Services[id]
+		if spec.Binary != nil {
+			_, err = m.prepareDataDir(plugin, id, spec)
+		} else {
+			err = m.prepareVolume(plugin, p, id)
+		}
 	}
 	if err != nil {
 		m.emitAll(ctx, plugin, ids, ServiceState{State: stateCrashed, Error: err.Error()})
 		return fmt.Errorf("plugins: service %s: %w", plugin, err)
 	}
 	return nil
+}
+
+// dataDirPath is the service's data dir under the plugin data dir, ""
+// when the manifest declares none.
+func (m *Manager) dataDirPath(plugin, id string, spec *ServiceSpec) string {
+	if spec == nil || spec.DataDir == "" {
+		return ""
+	}
+	return filepath.Join(m.dataDir(plugin), spec.DataDir)
+}
+
+// prepareDataDir checks the data dir is inside the plugin data dir before
+// creating it: a symlinked ancestor would otherwise let the creation land
+// outside (the manifest check is lexical only). The final component may not
+// be a symlink even when it points inside.
+func (m *Manager) prepareDataDir(plugin, id string, spec *ServiceSpec) (string, error) {
+	dir := m.dataDirPath(plugin, id, spec)
+	if dir == "" {
+		return "", nil
+	}
+	dataDir := m.dataDir(plugin)
+	if _, ok := resolveWithin(dataDir, dir); !ok {
+		return "", fmt.Errorf("service %s: dataDir must be inside %s", id, dataDir)
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", fmt.Errorf("service %s: create dataDir: %w", id, err)
+	}
+	if fi, err := os.Lstat(dir); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+		return "", fmt.Errorf("service %s: dataDir must not be a symbolic link", id)
+	}
+	return dir, nil
 }
 
 // volumeSource resolves one service's bind-mount source path against the
@@ -482,7 +558,7 @@ func (m *Manager) volumeSource(plugin string, p *PluginPieces, id string) string
 	if spec == nil || spec.Volume == nil {
 		return ""
 	}
-	return substitutePluginVars(spec.Volume.From, p.RootPath, m.dataDir(plugin), m.cacheDir())
+	return substitutePluginVars(spec.Volume.From, p.RootPath, m.dataDir(plugin), m.cacheDir(), WebProxy())
 }
 
 // prepareVolume checks the bind-mount source is inside the plugin data dir
@@ -507,17 +583,185 @@ func (m *Manager) prepareVolume(plugin string, p *PluginPieces, id string) error
 	return nil
 }
 
-// reconcileService brings one service up to ready. Local preparation errors
-// are returned (the row reads crashed); docker failures become the crashed
-// terminal state and are returned for the caller's log.
+// freeLoopbackPort reserves an ephemeral port and releases it again: the
+// service binds it a moment later; a lost race ends as a crashed exit.
+func freeLoopbackPort() (int, error) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return 0, fmt.Errorf("plugins: reserve loopback port: %w", err)
+	}
+	port := ln.Addr().(*net.TCPAddr).Port
+	if err := ln.Close(); err != nil {
+		return 0, fmt.Errorf("plugins: release loopback port: %w", err)
+	}
+	return port, nil
+}
+
+var serviceHealthClient = &http.Client{Timeout: serviceHealthTimeout}
+
+// probeResult is what one health GET established about the process.
+type probeResult int
+
+const (
+	probeErr probeResult = iota // transport failure: timeout, refused, reset
+	probeOK                     // HTTP 200
+	probeBad                    // any other status
+)
+
+// probeHealth answers OK only on 200. A non-200 is the process's own verdict
+// (respawn evidence on the hot path); a transport failure is not: a process
+// that closes its listener is left alone until it exits or the next stop.
+func probeHealth(port int, path string) (probeResult, error) {
+	resp, err := serviceHealthClient.Get(fmt.Sprintf("http://127.0.0.1:%d%s", port, path))
+	if err != nil {
+		return probeErr, err
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return probeBad, nil
+	}
+	return probeOK, nil
+}
+
+// reconcileService routes one service by its declared kind: a binary spec
+// runs as a local process, an image spec is brought up with docker compose.
 func (m *Manager) reconcileService(ctx context.Context, p *PluginPieces, id string) error {
+	if p.Manifest.Services[id].Binary != nil {
+		return m.reconcileProcService(ctx, p, id)
+	}
+	return m.reconcileComposeService(ctx, p, id)
+}
+
+// reconcileProcService is ensureRunning: a live process that answers the
+// health probe stays; anything else is stopped and spawned again. Errors are
+// reported as the crashed terminal state and returned for the caller's log.
+func (m *Manager) reconcileProcService(ctx context.Context, p *PluginPieces, id string) error {
+	plugin := p.Name
+	spec := p.Manifest.Services[id]
+	svc := m.row(plugin, id)
+	dataDirPath := m.dataDirPath(plugin, id, spec)
+
+	m.mu.Lock()
+	proc := svc.proc
+	proxyPort := 0
+	if svc.proxy != nil {
+		proxyPort = svc.proxy.Port
+	}
+	m.mu.Unlock()
+	if proc != nil && proc.alive() {
+		result, probeFailure := probeHealth(proc.port, spec.Health)
+		switch result {
+		case probeOK:
+			env, err := resolveServiceEnv(m.dataDir(plugin), id, spec, proc.port, proxyPort, dataDirPath)
+			if err != nil {
+				// A running healthy process with an unreadable secret is a config
+				// error the user must see; the process itself is left alone.
+				m.emit(ctx, plugin, svc, ServiceState{ID: id, State: stateCrashed, Error: err.Error()})
+				return err
+			}
+			return m.finishReady(ctx, plugin, id, spec, svc, proc.port, proxyPort, dataDirPath, "", env)
+		case probeErr:
+			slog.Warn("plugins: service health probe failed; process left alone", "plugin", plugin, "service", id, "error", probeFailure)
+			return nil
+		case probeBad:
+			// The process's own verdict: respawn below.
+		}
+	}
+	m.stopRow(ctx, plugin, id, svc)
+
+	// The binary comes from disk or not at all: the installer (Windows,
+	// GBOT_BIN_DIR) or make install (~/.gbot/bin) fetches it, never the
+	// daemon. The check sits before the proxy creation so a missing binary
+	// leaves no listener to clean up.
+	binPath := spec.Binary.Path(runtime.GOOS)
+	if _, err := os.Stat(binPath); err != nil {
+		err := fmt.Errorf("%s is missing; reinstall gbot (Windows) or run make install", binPath)
+		m.emit(ctx, plugin, svc, ServiceState{ID: id, State: stateMissing, Error: err.Error()})
+		return err
+	}
+
+	// Reuse the listener across reconciles so the origin stays put (OAuth
+	// callback URLs are registered against it).
+	prev, _ := readServiceState(m.dataDir(plugin), id)
+	proxyPort = 0
+	var created *ConsoleProxy
+	if spec.Console != nil {
+		m.mu.Lock()
+		proxy := svc.proxy
+		m.mu.Unlock()
+		if proxy != nil {
+			proxyPort = proxy.Port
+		} else {
+			proxy, err := m.listenFn(prev.ProxyPort)
+			if err != nil {
+				return m.crash(ctx, plugin, svc, nil, fmt.Errorf("service %s: %w", id, err))
+			}
+			proxyPort = proxy.Port
+			created = proxy
+			m.mu.Lock()
+			svc.proxy = proxy
+			svc.serving = false
+			m.mu.Unlock()
+		}
+	}
+
+	m.emit(ctx, plugin, svc, ServiceState{ID: id, State: stateStarting})
+	port, err := freeLoopbackPort()
+	if err != nil {
+		return m.crash(ctx, plugin, svc, created, fmt.Errorf("service %s: %w", id, err))
+	}
+	env, err := resolveServiceEnv(m.dataDir(plugin), id, spec, port, proxyPort, dataDirPath)
+	if err != nil {
+		return m.crash(ctx, plugin, svc, created, fmt.Errorf("service %s: %w", id, err))
+	}
+	proc, log, err := m.spawnService(plugin, id, svc, binPath, spec.Binary.Args, port, env)
+	if err != nil {
+		return m.crash(ctx, plugin, svc, created, fmt.Errorf("service %s: %w", id, err))
+	}
+	if proc == nil {
+		return nil
+	}
+
+	deadline := time.Now().Add(serviceStartTimeout)
+	for {
+		if result, _ := probeHealth(port, spec.Health); result == probeOK {
+			return m.finishReady(ctx, plugin, id, spec, svc, port, proxyPort, dataDirPath, "", env)
+		}
+		if !proc.alive() {
+			return m.crash(ctx, plugin, svc, created, fmt.Errorf("exited: %s; %s", proc.exitStatus(), log.Tail()))
+		}
+		if !time.Now().Before(deadline) {
+			// The tail is read before the stop: the stop itself writes to the
+			// log (the helper's SIGTERM handler prints, Windows prints
+			// nothing), and the card's error must not depend on the platform.
+			tail := log.Tail()
+			m.stopRow(ctx, plugin, id, svc)
+			return m.crash(ctx, plugin, svc, created, fmt.Errorf("not healthy after %s: %s", serviceStartTimeout, tail))
+		}
+		// A cancelled ctx returns and nothing else: the drain's only canceller
+		// is Close(), which has already taken svc.proc under mu and stops
+		// every process itself; on the sync path a live tracked process stays
+		// in `starting` for the next reconcile's hot path.
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(serviceHealthPoll):
+		}
+	}
+}
+
+// reconcileComposeService brings one service up to ready under docker compose.
+// Local preparation errors are returned (the row reads crashed); docker
+// failures become the crashed terminal state and are returned for the caller's
+// log.
+func (m *Manager) reconcileComposeService(ctx context.Context, p *PluginPieces, id string) error {
 	plugin := p.Name
 	spec := p.Manifest.Services[id]
 	dataDir := m.dataDir(plugin)
 	svcDir := filepath.Join(dataDir, "services", id)
 	composePath := filepath.Join(svcDir, "compose.yml")
 	project := m.project(plugin)
-	row := m.row(plugin, id)
+	svc := m.row(plugin, id)
 
 	volumeFrom := m.volumeSource(plugin, p, id)
 	composeYAML, err := renderCompose(project, plugin, id, spec, dataDir, m.opts.UID, m.opts.GID)
@@ -525,7 +769,7 @@ func (m *Manager) reconcileService(ctx context.Context, p *PluginPieces, id stri
 		err = writeIfChanged(composePath, composeYAML, 0o600)
 	}
 	if err != nil {
-		return m.crash(ctx, plugin, row, nil, fmt.Errorf("service %s: %w", id, err))
+		return m.crash(ctx, plugin, svc, nil, fmt.Errorf("service %s: %w", id, err))
 	}
 
 	// Reuse the listener across reconciles so the origin stays put.
@@ -534,42 +778,42 @@ func (m *Manager) reconcileService(ctx context.Context, p *PluginPieces, id stri
 	var created *ConsoleProxy
 	if spec.Console != nil {
 		m.mu.Lock()
-		proxy := row.proxy
+		proxy := svc.proxy
 		m.mu.Unlock()
 		if proxy != nil {
 			proxyPort = proxy.Port
 		} else {
 			proxy, err = m.listenFn(prev.ProxyPort)
 			if err != nil {
-				return m.crash(ctx, plugin, row, nil, fmt.Errorf("service %s: %w", id, err))
+				return m.crash(ctx, plugin, svc, nil, fmt.Errorf("service %s: %w", id, err))
 			}
 			proxyPort = proxy.Port
 			created = proxy
 			m.mu.Lock()
-			row.proxy = proxy
-			row.serving = false
+			svc.proxy = proxy
+			svc.serving = false
 			m.mu.Unlock()
 		}
 	}
 
-	env, err := resolveServiceEnv(m.dataDir(plugin), id, spec, proxyPort)
+	env, err := resolveServiceEnv(m.dataDir(plugin), id, spec, 0, proxyPort, m.dataDirPath(plugin, id, spec))
 	if err == nil {
 		err = writeIfChanged(filepath.Join(svcDir, "compose.env"), renderEnvFile(spec, env), 0o600)
 	}
 	if err != nil {
-		return m.crash(ctx, plugin, row, created, fmt.Errorf("service %s: %w", id, err))
+		return m.crash(ctx, plugin, svc, created, fmt.Errorf("service %s: %w", id, err))
 	}
 
 	compose := []string{"compose", "-p", project, "-f", composePath}
 	if _, _, err := m.runner.Run(ctx, "docker", "image", "inspect", spec.Image); err != nil {
-		m.emit(ctx, plugin, row, ServiceState{ID: id, State: statePulling})
+		m.emit(ctx, plugin, svc, ServiceState{ID: id, State: statePulling})
 		if _, stderr, err := m.runner.Run(ctx, "docker", append(slices.Clone(compose), "pull")...); err != nil {
-			return m.crash(ctx, plugin, row, created, cmdFailure(stderr, err))
+			return m.crash(ctx, plugin, svc, created, cmdFailure(stderr, err))
 		}
 	}
-	m.emit(ctx, plugin, row, ServiceState{ID: id, State: stateStarting})
+	m.emit(ctx, plugin, svc, ServiceState{ID: id, State: stateStarting})
 	if _, stderr, err := m.runner.Run(ctx, "docker", append(slices.Clone(compose), "up", "-d", "--wait", "--wait-timeout", upWaitTimeout)...); err != nil {
-		return m.crash(ctx, plugin, row, created, cmdFailure(stderr, err))
+		return m.crash(ctx, plugin, svc, created, cmdFailure(stderr, err))
 	}
 
 	stdout, stderr, err := m.runner.Run(ctx, "docker", append(slices.Clone(compose), "ps", "--all", "--format", "json")...)
@@ -584,7 +828,7 @@ func (m *Manager) reconcileService(ctx context.Context, p *PluginPieces, id stri
 			case entry.State == "running" && entry.Health == "healthy":
 				hostPort, portErr := pickHostPort(entry, spec.Ports[0].Container)
 				if portErr == nil {
-					return m.finishReady(ctx, plugin, id, spec, row, proxyPort, hostPort, volumeFrom, env)
+					return m.finishReady(ctx, plugin, id, spec, svc, hostPort, proxyPort, m.dataDirPath(plugin, id, spec), volumeFrom, env)
 				}
 				err = portErr
 			case entry.State == "running" && entry.Health == "unhealthy":
@@ -598,29 +842,100 @@ func (m *Manager) reconcileService(ctx context.Context, p *PluginPieces, id stri
 			}
 		}
 	}
-	return m.crash(ctx, plugin, row, created, cmdFailure(stderr, err))
+	return m.crash(ctx, plugin, svc, created, cmdFailure(stderr, err))
+}
+
+// spawnService starts the binary with its args and env and records it on the
+// row; the process's exit is reported from its own goroutine.
+func (m *Manager) spawnService(plugin, id string, svc *serviceRuntime, binPath string, args []string, port int, env map[string]string) (*serviceProc, *cappedLog, error) {
+	svcDir := filepath.Join(m.dataDir(plugin), "services", id)
+	log, err := openCappedLog(filepath.Join(svcDir, "service.log"))
+	if err != nil {
+		return nil, nil, err
+	}
+	proc, err := startServiceProc(binPath, args, envMapToSlice(env), svcDir, log)
+	if err != nil {
+		_ = log.Close()
+		return nil, nil, err
+	}
+	proc.port = port
+	m.mu.Lock()
+	svc.proc = proc
+	closed := m.closed
+	m.mu.Unlock()
+	if closed {
+		// Close collected the rows before this one landed; nothing else will
+		// stop it. Nothing to report either: every listener is already gone.
+		stopProc(proc, serviceStopGrace)
+		return nil, nil, nil
+	}
+	go func() {
+		<-proc.done
+		m.onProcExit(plugin, id, proc)
+	}()
+	return proc, log, nil
+}
+
+// onProcExit is the Wait-side half: a process that dies on its own reports
+// crashed with the log tail, unless it was already detached from the row (a
+// stop, a respawn, Close) — then it is someone else's news.
+func (m *Manager) onProcExit(plugin, id string, proc *serviceProc) {
+	m.mu.Lock()
+	rt := m.managed[plugin]
+	if rt == nil {
+		m.mu.Unlock()
+		return
+	}
+	svc := rt.services[id]
+	if svc == nil || svc.proc != proc {
+		m.mu.Unlock()
+		return
+	}
+	svc.proc = nil
+	m.mu.Unlock()
+	m.emit(context.Background(), plugin, svc, ServiceState{ID: id, State: stateCrashed, Error: "exited: " + proc.exitStatus() + "; " + proc.log.Tail()})
+}
+
+// envMapToSlice renders env as KEY=value lines, sorted for a stable log.
+func envMapToSlice(env map[string]string) []string {
+	out := make([]string, 0, len(env))
+	for _, key := range slices.Sorted(maps.Keys(env)) {
+		out = append(out, key+"="+env[key])
+	}
+	return out
+}
+
+// stopRow detaches the row's process under mu and stops it outside mu. A row
+// without one is routine, not an edge: Stop keeps the rows, and a service that
+// crashed before its spawn never had a process.
+func (m *Manager) stopRow(_ context.Context, plugin, id string, svc *serviceRuntime) {
+	m.mu.Lock()
+	proc := svc.proc
+	svc.proc = nil
+	m.mu.Unlock()
+	if proc != nil {
+		stopProc(proc, serviceStopGrace)
+	}
 }
 
 // finishReady is the tail of a ready reconcile: persist state, point the proxy
-// at the container, start serving once, report ready with the resolved env.
-func (m *Manager) finishReady(ctx context.Context, plugin, id string, spec *ServiceSpec, row *serviceRuntime, proxyPort, hostPort int, volumeFrom string, env map[string]string) error {
-	if err := writeServiceState(m.dataDir(plugin), id, serviceStateFile{
-		HostPort: hostPort, ProxyPort: proxyPort, Image: spec.Image, KeepData: spec.KeepData, VolumeFrom: volumeFrom,
-	}); err != nil {
-		return m.crash(ctx, plugin, row, nil, err)
+// at the service, start serving once, report ready with the resolved env.
+func (m *Manager) finishReady(ctx context.Context, plugin, id string, spec *ServiceSpec, svc *serviceRuntime, port, proxyPort int, dataDirPath, volumeFrom string, env map[string]string) error {
+	if err := writeServiceState(m.dataDir(plugin), id, serviceStateFile{HostPort: port, ProxyPort: proxyPort, DataDir: dataDirPath, Image: spec.Image, KeepData: spec.KeepData, VolumeFrom: volumeFrom}); err != nil {
+		return m.crash(ctx, plugin, svc, nil, err)
 	}
 	start := false
 	m.mu.Lock()
-	proxy := row.proxy
-	if proxy != nil && !row.serving {
-		row.serving = true
+	proxy := svc.proxy
+	if proxy != nil && !svc.serving {
+		svc.serving = true
 		start = true
 	}
 	m.mu.Unlock()
 	if proxy != nil {
 		if spec.Console != nil {
-			if err := proxy.SetTarget("http://127.0.0.1:" + strconv.Itoa(hostPort)); err != nil {
-				return m.crash(ctx, plugin, row, nil, err)
+			if err := proxy.SetTarget("http://127.0.0.1:" + strconv.Itoa(port)); err != nil {
+				return m.crash(ctx, plugin, svc, nil, err)
 			}
 			if token, ok := readSecret(m.dataDir(plugin), spec.Console.Token); ok {
 				proxy.SetToken(token)
@@ -634,51 +949,62 @@ func (m *Manager) finishReady(ctx context.Context, plugin, id string, spec *Serv
 			}()
 		}
 	}
-	m.emit(ctx, plugin, row, ServiceState{ID: id, State: stateReady, HostPort: hostPort, ProxyPort: proxyPort, Env: env})
+	m.emit(ctx, plugin, svc, ServiceState{ID: id, State: stateReady, HostPort: port, ProxyPort: proxyPort, Env: env})
 	return nil
 }
 
 // crash reports the terminal state for a failed step. A listener created in
 // this pass is closed so its port does not leak; one reused from an earlier
-// pass keeps serving the previous container.
-func (m *Manager) crash(ctx context.Context, plugin string, row *serviceRuntime, created *ConsoleProxy, err error) error {
+// pass keeps serving the previous process.
+func (m *Manager) crash(ctx context.Context, plugin string, svc *serviceRuntime, created *ConsoleProxy, err error) error {
 	if created != nil {
 		_ = created.Close()
 		m.mu.Lock()
-		if row.proxy == created {
-			row.proxy = nil
-			row.serving = false
+		if svc.proxy == created {
+			svc.proxy = nil
+			svc.serving = false
 		}
 		m.mu.Unlock()
 	}
-	m.emit(ctx, plugin, row, ServiceState{ID: row.state.ID, State: stateCrashed, Error: err.Error()})
+	m.emit(ctx, plugin, svc, ServiceState{ID: svc.state.ID, State: stateCrashed, Error: err.Error()})
 	return err
 }
 
-// resolveServiceEnv resolves the placeholders in the service's env: secrets
-// from disk, the service's own proxy coordinates from this pass. Anything
-// else was rejected by manifest validation.
-func resolveServiceEnv(dataDir, id string, spec *ServiceSpec, proxyPort int) (map[string]string, error) {
+// resolveServiceEnv fills the placeholders in the service's env: secrets from
+// disk, the service's own coordinates (the port picked for this spawn, the
+// proxy port from the reused listener, the data dir). Anything else failed
+// validation.
+func resolveServiceEnv(secretsDir, id string, spec *ServiceSpec, port, proxyPort int, dataDir string) (map[string]string, error) {
 	out := make(map[string]string, len(spec.Env))
 	for key, value := range spec.Env {
 		var unresolved error
 		resolved := manifestVarRe.ReplaceAllStringFunc(value, func(ph string) string {
 			m := manifestVarRe.FindStringSubmatch(ph)
-			if m[2] != "" {
-				if secret, ok := readSecret(dataDir, m[2]); ok {
+			if m[2] != "" { // ${secret:name}
+				if secret, ok := readSecret(secretsDir, m[2]); ok {
 					return secret
 				}
 				unresolved = fmt.Errorf("secret %s is not readable", m[2])
 				return ph
 			}
-			if proxyPort <= 0 {
-				unresolved = fmt.Errorf("%s needs a console proxy", ph)
-				return ph
-			}
-			if m[4] == "proxyPort" {
+			switch m[4] { // ${service.<id>.<field>}; m[3] == id was validated
+			case "hostPort":
+				return strconv.Itoa(port) // always positive: a fresh pick or a live process's port
+			case "proxyPort":
+				if proxyPort <= 0 {
+					unresolved = fmt.Errorf("%s needs a console proxy", ph)
+					return ph
+				}
 				return strconv.Itoa(proxyPort)
+			case "proxyOrigin":
+				if proxyPort <= 0 {
+					unresolved = fmt.Errorf("%s needs a console proxy", ph)
+					return ph
+				}
+				return "http://127.0.0.1:" + strconv.Itoa(proxyPort)
+			default: // "dataDir": non-empty whenever referenced (validate refuses the other case)
+				return dataDir
 			}
-			return "http://127.0.0.1:" + strconv.Itoa(proxyPort)
 		})
 		if unresolved != nil {
 			return nil, fmt.Errorf("service %s: env %s: %v", id, key, unresolved)
@@ -713,7 +1039,7 @@ func writeIfChanged(path string, data []byte, perm os.FileMode) error {
 }
 
 // ---------------------------------------------------------------------------
-// Stop and orphan recovery
+// Stop
 // ---------------------------------------------------------------------------
 
 // stopPlugin brings a tracked plugin's services down and closes their
@@ -729,28 +1055,44 @@ func (m *Manager) stopPlugin(ctx context.Context, plugin string) {
 	type svcStop struct {
 		id         string
 		keepData   bool
+		dataDir    string
 		volumeFrom string
 		proxy      *ConsoleProxy
+		proc       *serviceProc
 	}
 	stops := make([]svcStop, 0, len(rt.services))
 	for _, id := range slices.Sorted(maps.Keys(rt.services)) {
 		svc := rt.services[id]
-		stop := svcStop{id: id, keepData: true, proxy: svc.proxy}
-		if spec := svc.spec; spec != nil && rt.pieces != nil && rt.pieces.Manifest != nil {
+		stop := svcStop{id: id, keepData: true, proxy: svc.proxy, proc: svc.proc}
+		if spec := svc.spec; spec != nil && spec.Binary != nil {
+			// Process row: the row holds the latest declaration.
+			stop.keepData = spec.KeepData
+			stop.dataDir = m.dataDirPath(plugin, id, spec)
+		} else if spec := svc.spec; spec != nil && rt.pieces != nil && rt.pieces.Manifest != nil {
+			// Container row with the declaration still in hand.
 			stop.keepData = spec.KeepData
 			if spec.Volume != nil {
-				stop.volumeFrom = substitutePluginVars(spec.Volume.From, rt.pieces.RootPath, m.dataDir(plugin), m.cacheDir())
+				stop.volumeFrom = substitutePluginVars(spec.Volume.From, rt.pieces.RootPath, m.dataDir(plugin), m.cacheDir(), WebProxy())
 			}
 		} else if st, ok := m.healedState(plugin, id); ok {
+			// The declaration is gone: state.json is the only witness left
+			// for keepData and the bind-mount source.
 			stop.keepData = st.KeepData
 			stop.volumeFrom = st.VolumeFrom
 		}
+		svc.proc = nil
 		stops = append(stops, stop)
 	}
 	m.mu.Unlock()
 
 	for _, stop := range stops {
 		m.downService(ctx, plugin, stop.id, stop.keepData)
+		if stop.proc != nil {
+			stopProc(stop.proc, serviceStopGrace)
+		}
+		if !stop.keepData && stop.dataDir != "" {
+			m.removeDataDir(plugin, stop.dataDir)
+		}
 		if !stop.keepData && stop.volumeFrom != "" {
 			m.removeVolume(plugin, stop.volumeFrom)
 		}
@@ -801,6 +1143,21 @@ func (m *Manager) removeVolume(plugin, volumeFrom string) {
 	}
 	if err := os.RemoveAll(resolved); err != nil {
 		slog.Warn("plugins: remove volume", "plugin", plugin, "path", resolved, "error", err)
+	}
+}
+
+// removeDataDir deletes the service's data dir only when it still resolves
+// inside the plugin data dir (a symlink may have been planted since the
+// reconcile that created it).
+func (m *Manager) removeDataDir(plugin, dir string) {
+	dataDir := m.dataDir(plugin)
+	resolved, ok := resolveWithin(dataDir, dir)
+	if !ok {
+		slog.Warn("plugins: dataDir must be inside the plugin data dir, not removing", "plugin", plugin, "path", dir, "error", fmt.Errorf("dataDir must be inside %s", dataDir))
+		return
+	}
+	if err := os.RemoveAll(resolved); err != nil {
+		slog.Warn("plugins: remove dataDir", "plugin", plugin, "path", resolved, "error", err)
 	}
 }
 
@@ -917,8 +1274,11 @@ func (m *Manager) removeMatching(ctx context.Context, plugin, what string, query
 }
 
 // stopTrackedNotIn stops plugins the Manager tracks that are absent from
-// pieces (disabled or deleted) and forgets them. An unloadable plugin dir
-// keeps its containers (same judgment as the sweep).
+// pieces (disabled or deleted) and forgets them. An unloadable plugin that
+// declared containers keeps them (same judgment as the sweep — its containers
+// are not ours to stop); a process-only plugin is stopped regardless, because
+// a daemon-spawned child must not outlive its manager and stopping never
+// deletes data beyond what keepData allows.
 func (m *Manager) stopTrackedNotIn(ctx context.Context, pieces []*PluginPieces) {
 	in := map[string]bool{}
 	for _, p := range pieces {
@@ -934,6 +1294,13 @@ func (m *Manager) stopTrackedNotIn(ctx context.Context, pieces []*PluginPieces) 
 	m.mu.Unlock()
 	for _, name := range gone {
 		if unloadable, err := m.pluginUnloadable(name); unloadable {
+			if !m.declaresContainers(name) {
+				m.stopPlugin(ctx, name)
+				m.mu.Lock()
+				delete(m.managed, name)
+				m.mu.Unlock()
+				continue
+			}
 			slog.Warn("plugins: plugin present but unloadable, leaving its containers alone", "plugin", name, "error", err)
 			continue
 		}
@@ -942,4 +1309,21 @@ func (m *Manager) stopTrackedNotIn(ctx context.Context, pieces []*PluginPieces) 
 		delete(m.managed, name)
 		m.mu.Unlock()
 	}
+}
+
+// declaresContainers reports whether any tracked service of the plugin is
+// container-shaped: the sweep's unloadable judgment governs those only.
+func (m *Manager) declaresContainers(plugin string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	rt := m.managed[plugin]
+	if rt == nil {
+		return false
+	}
+	for _, svc := range rt.services {
+		if svc.spec != nil && svc.spec.Image != "" {
+			return true
+		}
+	}
+	return false
 }

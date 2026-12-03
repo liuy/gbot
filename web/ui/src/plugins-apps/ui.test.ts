@@ -176,8 +176,10 @@ const NOAUTH = [{ service: 'hackernews', name: 'Hacker News' }]
 
 const READY_STATUS = mng(READY, { connected: CONNECTED, noauth: NOAUTH })
 const UNREACHABLE = mng(READY, { error: 'gateway_unreachable' })
+const MISSING = mng({ id: 'oc', state: 'missing' }, { error: 'service_missing' })
 const PULLING = mng({ id: 'oc', state: 'pulling' }, { error: 'service_pending' })
 const NO_DOCKER = mng({ id: 'oc', state: 'no-docker' }, { error: 'service_unavailable' })
+const CRASHED = mng({ id: 'oc', state: 'crashed', error: 'exit 1' }, { error: 'service_unavailable' })
 
 const GH_ICON = 'https://static.oomol.com/logo/third-party/github.svg'
 const HN_ICON = 'https://static.oomol.com/logo/third-party/hackernews.svg'
@@ -187,7 +189,7 @@ const GH_ICON_SRC = '/plugins/icon?src=https%3A%2F%2Fstatic.oomol.com%2Flogo%2Ft
 const HN_ICON_SRC = '/plugins/icon?src=https%3A%2F%2Fstatic.oomol.com%2Flogo%2Fthird-party%2Fhackernews.svg'
 
 // Every state the apps page can render, one frame each.
-const HINT_STATES = [UNREACHABLE, PULLING, NO_DOCKER, READY_STATUS]
+const HINT_STATES = [UNREACHABLE, MISSING, PULLING, NO_DOCKER, READY_STATUS]
 
 // jsdom's location.hostname is localhost: the card maps that to the
 // loopback literal. A remote page is simulated with vi.stubGlobal (undone by
@@ -265,10 +267,16 @@ describe('apps card ui', () => {
       await feed(m, UNREACHABLE)
       expect(m.ctx.dot.style.background).toBe('var(--color-red)')
       expect(m.ctx.dot.title).toBe('Gateway unreachable')
+      await feed(m, MISSING)
+      expect(m.ctx.dot.style.background).toBe('var(--color-amber)')
+      expect(m.ctx.dot.title).toBe('Connector binary missing')
       await feed(m, PULLING)
       expect(m.ctx.dot.style.background).toBe('var(--color-amber)')
       expect(m.ctx.dot.title).toBe('Starting connector service')
       await feed(m, NO_DOCKER)
+      expect(m.ctx.dot.style.background).toBe('var(--color-red)')
+      expect(m.ctx.dot.title).toBe('Connector service unavailable')
+      await feed(m, CRASHED)
       expect(m.ctx.dot.style.background).toBe('var(--color-red)')
       expect(m.ctx.dot.title).toBe('Connector service unavailable')
       await feed(m, mng(READY, { connected: [], noauth: [] }))
@@ -279,8 +287,10 @@ describe('apps card ui', () => {
     })
     it('an unrecognised frame never paints the dot green', async () => {
       const m = await mountCard()
-      await feed(m, PULLING)
+      await feed(m, MISSING)
       expect(m.ctx.dot.style.background).toBe('var(--color-amber)')
+      await feed(m, PULLING)
+      expect(m.ctx.dot.title).toBe('Starting connector service')
       await feed(m, mng(READY))
       expect(m.ctx.dot.style.background).toBe('var(--color-amber)')
       expect(m.ctx.dot.title).toBe('Starting connector service')
@@ -440,6 +450,7 @@ describe('apps card ui', () => {
     // the daemon is doing; unavailable ones are red and say what is wrong
     // or what to do instead. One row, no list, in every case.
     it.each([
+      [mng({ id: 'oc', state: 'missing' }, { error: 'service_missing' }), 'Connector binary missing — reinstall gbot (Windows) or run make install', 'text-amber'],
       [mng({ id: 'oc', state: 'pulling' }, { error: 'service_pending' }), 'Pulling connector image…', 'text-amber'],
       [mng({ id: 'oc', state: 'starting' }, { error: 'service_pending' }), 'Starting connector service…', 'text-amber'],
       [mng({ id: 'oc', state: 'stopped' }, { error: 'service_pending' }), 'Starting connector service…', 'text-amber'],
@@ -788,7 +799,7 @@ describe('apps card ui', () => {
         if (c instanceof HTMLElement) c.click()
       }
       expect(m.channel.sendLog).toHaveLength(1)
-      for (const frame of [PULLING, mng({ id: 'oc', state: 'crashed', error: 'exit 1' }, { error: 'service_unavailable' }), READY_STATUS]) {
+      for (const frame of [MISSING, PULLING, mng({ id: 'oc', state: 'crashed', error: 'exit 1' }, { error: 'service_unavailable' }), READY_STATUS]) {
         await feed(m, frame)
         for (const row of Array.from(m.appsBody.children) as HTMLElement[]) {
           expect(row.className).not.toContain('cursor-pointer')
@@ -849,10 +860,14 @@ describe('apps card ui', () => {
 
     it('while the managed service is pending the console page shows its state in place of a frame', async () => {
       const m = await mountCard()
-      await feed(m, PULLING)
+      await feed(m, MISSING)
       expect(m.iframe.getAttribute('src')).toBe(null)
       expect(m.frameWrap.children).toHaveLength(2)
       expect(m.frameWrap.children[1]).toBe(m.ph)
+      expect(m.phText.textContent).toBe('Connector binary missing — reinstall gbot (Windows) or run make install')
+      // Missing is not progress: no spinner, the same as unavailable.
+      expect(m.phSpin.classList.contains('hidden')).toBe(true)
+      await feed(m, PULLING)
       expect(m.phText.textContent).toBe('Pulling connector image…')
       expect(m.phSpin.classList.contains('hidden')).toBe(false)
       await feed(m, mng({ id: 'oc', state: 'starting' }, { error: 'service_pending' }))

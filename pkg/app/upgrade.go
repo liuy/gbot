@@ -159,8 +159,10 @@ var dreamJoinTimeout = 3 * time.Second
 // mcpClose tears down the MCP registry's process trees: this parent's
 // os.Exit skips Instance.Cleanup, so without it the handover orphans every
 // stdio server tree (the child builds its own registry; this one's children
-// are no one's to reap).
-func watchUpgradeExit(upg Upgrader, srv *http.Server, wc *wui.WUIConnector, dreamCancel context.CancelFunc, dreamDone <-chan struct{}, store *short.Store, mcpClose func()) {
+// are no one's to reap). servicesClose stops the managed service processes
+// for the same reason: the child builds its own Manager, and this one's
+// children — an Open Connector holding its data dir — would be no one's to stop.
+func watchUpgradeExit(upg Upgrader, srv *http.Server, wc *wui.WUIConnector, dreamCancel context.CancelFunc, dreamDone <-chan struct{}, store *short.Store, servicesClose, mcpClose func()) {
 	<-upg.Exit()
 	handedOver.Store(true)
 	if dreamCancel != nil {
@@ -187,6 +189,11 @@ func watchUpgradeExit(upg Upgrader, srv *http.Server, wc *wui.WUIConnector, drea
 		_ = srv.Close()
 	}
 	cancel()
+	// Services close after the HTTP drain: in-flight requests may still use
+	// the console proxy or the service's MCP server.
+	if servicesClose != nil {
+		servicesClose()
+	}
 	// Registry close after the HTTP drain: teardown kills the stdio server
 	// trees, and in-flight requests that depended on MCP tools must have
 	// finished first.

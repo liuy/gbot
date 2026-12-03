@@ -68,3 +68,14 @@ local.properties
 go-mutesting-*.json
 .stryker-tmp
 web/ui/reports/
+
+# Mutant-run leakage: a broken HOME/roots resolution under mutation lands
+# these cwd-relative test artifacts here; they are never fixtures.
+pkg/plugins/apps/
+pkg/plugins/bin/
+
+# built test double of the managed service binary
+/fakesvc
+
+# mutate run debris (regenerated per run)
+/go-mutesting-agentic.json

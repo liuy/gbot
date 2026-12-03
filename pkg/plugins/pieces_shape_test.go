@@ -13,18 +13,22 @@ import (
 )
 
 // TestMain pins HOME to a scratch directory for the whole package: the
-// loaders stat PluginDataDir on every scan, so a test that forgets to
-// isolate HOME must never touch a real ~/.gbot/plugins/data. Tests may
-// still t.Setenv("HOME", …) on top for their own fixtures.
+// loaders stat PluginDataDir on every scan, so a test that forgets to isolate
+// HOME must never touch a real ~/.gbot/plugins/data. USERPROFILE is pinned
+// beside it: os.UserHomeDir reads that name on Windows (os/file.go), so the
+// same guarantee holds on the Windows harness. Tests may still
+// t.Setenv("HOME", …) on top for their own fixtures.
 func TestMain(m *testing.M) {
 	dir, err := os.MkdirTemp("", "plugins-test-home-*")
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "plugins test home:", err)
 		os.Exit(1)
 	}
-	if err := os.Setenv("HOME", dir); err != nil {
-		fmt.Fprintln(os.Stderr, "plugins test home:", err)
-		os.Exit(1)
+	for _, name := range []string{"HOME", "USERPROFILE"} {
+		if err := os.Setenv(name, dir); err != nil {
+			fmt.Fprintln(os.Stderr, "plugins test home:", err)
+			os.Exit(1)
+		}
 	}
 	code := m.Run()
 	// Cleanup happens before Exit — defers would be skipped by os.Exit.
@@ -61,6 +65,7 @@ func TestLoadPluginPieces_PieceShape(t *testing.T) {
 		EnvVarPluginRoot + "=" + root,
 		EnvVarPluginData + "=" + PluginDataDir("plug"),
 		EnvVarCacheDir + "=" + CacheDir(),
+		EnvVarProxy + "=" + WebProxy(),
 	}
 	if len(p.EnvVars) != len(wantEnv) {
 		t.Fatalf("EnvVars = %v, want %v", p.EnvVars, wantEnv)

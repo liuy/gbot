@@ -182,6 +182,26 @@ var requiredScenarios = []RequiredScenario{
 		NamePattern: `AdminRestart|RequestRestart`,
 		Description: "admin restart endpoint + shared gated entry: busy 409 with live activity list, idle 202, GET state",
 	},
+
+	// --- plugins/services (managed local processes) ---
+	{
+		Feature:     "plugins/services",
+		Package:     "pkg/plugins",
+		NamePattern: `TestServiceLifecycle_ColdStart_HotPath_Recovery`,
+		Description: "Managed service cold start → hot path → crash recovery with a real staged binary",
+	},
+	{
+		Feature:     "plugins/services",
+		Package:     "pkg/plugins",
+		NamePattern: `TestServiceLifecycle_RestartFromDisk`,
+		Description: "Managed service restarts from persisted state (new Manager, same disk)",
+	},
+	{
+		Feature:     "plugins/services",
+		Package:     "pkg/plugins",
+		NamePattern: `TestServiceLifecycle_Failures`,
+		Description: "Managed service failure states: exit, hang, unhealthy, missing binary, bad secret",
+	},
 }
 
 // findTestInPkg searches all _test.go files in a directory for a test function

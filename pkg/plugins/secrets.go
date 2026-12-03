@@ -18,9 +18,9 @@ func secretPath(dataDir, name string) string {
 }
 
 // readSecret returns the secret file's content. false for a missing file, an
-// empty value, or any quote/control character: the value lands in a
-// single-quoted compose.env line, where one `'` closes the literal and lets
-// the rest of the value inject another line.
+// empty value, or any control character: the value reaches the process
+// through its exec env and the console proxy's Bearer header, where a control
+// character could inject a header line.
 func readSecret(dataDir, name string) (string, bool) {
 	data, err := os.ReadFile(secretPath(dataDir, name))
 	if err != nil {
@@ -35,7 +35,7 @@ func validSecret(value string) bool {
 		return false
 	}
 	for _, r := range value {
-		if r == '\'' || unicode.IsControl(r) {
+		if unicode.IsControl(r) {
 			return false
 		}
 	}
@@ -73,7 +73,7 @@ func generateSecret(path string) (string, error) {
 
 // ensureSecrets materializes every secret the manifest references before the
 // first reconcile needs them: missing or blank files get a
-// generated value, a user file with a quote or control character is an error
+// generated value, a user file with a control character is an error
 // and is left untouched. The secrets directory must already exist.
 func ensureSecrets(dataDir string, refs []string) error {
 	for _, name := range refs {
@@ -90,7 +90,7 @@ func ensureSecrets(dataDir string, refs []string) error {
 			case value == "":
 				err = utils.AtomicWriteFile(path, []byte(newSecretValue()), 0o600)
 			case !validSecret(value):
-				err = fmt.Errorf("plugins: secret %s: must be a single line without quotes", name)
+				err = fmt.Errorf("plugins: secret %s: must be a single line without control characters", name)
 			}
 		}
 		if err != nil {

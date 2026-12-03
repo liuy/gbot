@@ -14,12 +14,16 @@ import (
 // serviceStateFile is the state.json a reconcile writes. KeepData and
 // VolumeFrom are persisted because once the plugin directory is gone this
 // file is the only thing that can say whether, and which, data to remove.
+// DataDir is persisted beside the ports because the harness and the
+// placeholder loader read it; teardown takes keepData from the spec the
+// Manager already holds.
 type serviceStateFile struct {
 	HostPort   int    `json:"hostPort"`
 	ProxyPort  int    `json:"proxyPort"`
-	Image      string `json:"image"`
+	DataDir    string `json:"dataDir,omitempty"`
+	Image      string `json:"image,omitempty"`
 	KeepData   bool   `json:"keepData"`
-	VolumeFrom string `json:"volumeFrom"`
+	VolumeFrom string `json:"volumeFrom,omitempty"`
 	UpdatedAt  string `json:"updatedAt"`
 }
 

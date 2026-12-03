@@ -17,10 +17,13 @@ type InventoryItem struct {
 	Description string `json:"description"`
 }
 
-// InventoryService is one managed-container declaration.
+// InventoryService is one managed-service declaration: a binary (with its
+// version) or an image.
 type InventoryService struct {
-	ID    string `json:"id"`
-	Image string `json:"image"`
+	ID      string `json:"id"`
+	Binary  string `json:"binary"`
+	Version string `json:"version"`
+	Image   string `json:"image"`
 }
 
 // PluginInventory is the display-only "what the plugin gives the model" list
@@ -91,7 +94,14 @@ func inventoryOne(p *ResolvedPlugin) PluginInventory {
 		inv.ReplHelpers = append(inv.ReplHelpers, replHelperNames(rs.Source)...)
 	}
 	for _, id := range slices.Sorted(maps.Keys(p.Manifest.Services)) {
-		inv.Services = append(inv.Services, InventoryService{ID: id, Image: p.Manifest.Services[id].Image})
+		spec := p.Manifest.Services[id]
+		svc := InventoryService{ID: id}
+		if spec.Binary != nil {
+			svc.Binary, svc.Version = spec.Binary.Name, spec.Binary.Version
+		} else {
+			svc.Image = spec.Image
+		}
+		inv.Services = append(inv.Services, svc)
 	}
 	return inv
 }

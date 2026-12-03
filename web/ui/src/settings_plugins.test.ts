@@ -36,14 +36,15 @@ const PILOT_DESC = 'Browser long-task subagent — for background/parallel brows
 const HOOK_DESC = 'Close the tabs a task opened on Stop, keep the base tab'
 const APPS_HELPERS = ['search', 'guide', 'run', 'list', 'browse', 'connections']
 const BROWSER_HELPERS = ['setMode', 'mode', 'snapshot', 'goto', 'find', 'click', 'type', 'select', 'waitText', 'waitGone', 'evaluate', 'shot', 'tabBaseline', 'tabCleanup', 'vshot', 'vclick']
-const OC_IMAGE = 'ghcr.io/oomol-lab/open-connector:v1.11.0'
+const OC_BINARY = 'open-connector'
+const OC_VERSION = 'v1.11.0'
 
 const PLUGINS: SettingsPlugin[] = [
   {
     name: 'apps', displayName: 'Apps', version: '0.2.0', description: APPS_DESC, enabled: true,
     skills: [{ name: 'automation', description: APPS_SKILL_DESC }], agents: [], hooks: [],
     replHelpers: APPS_HELPERS,
-    services: [{ id: 'oc', image: OC_IMAGE, state: 'ready', hostPort: 34567 }],
+    services: [{ id: 'oc', binary: OC_BINARY, version: OC_VERSION, state: 'ready', hostPort: 34567 }],
   },
   {
     name: 'browser', displayName: 'Browser', version: '0.4.0', description: BROWSER_DESC, enabled: true,
@@ -456,7 +457,7 @@ describe('plugins section', () => {
     expect(item.children[0].className).toBe(ITEM_DESC)
   })
 
-  it('a ready service shows ● Running in green with image and loopback port', async () => {
+  it('a ready service shows ● Running in green with binary, version and loopback port', async () => {
     const page = await openPage(makeFetchHandler())
     expand(page, 'apps')
     openSection(page, 'apps:services')
@@ -468,12 +469,12 @@ describe('plugins section', () => {
     expect(state.className).toBe('inline text-green')
     expect(state.textContent).toBe('● Running')
     expect(q(state, '[data-i18n="pluginSvcRunning"]').textContent).toBe('Running')
-    expect(desc.textContent).toBe('● Running · ' + OC_IMAGE + ' · 127.0.0.1:34567')
+    expect(desc.textContent).toBe('● Running · open-connector v1.11.0 · 127.0.0.1:34567')
   })
 
-  it('non-ready services show ○ Starting / ○ Unavailable in t3 without a port', async () => {
+  it('non-ready services show ○ Missing / ○ Unavailable in t3 without a port', async () => {
     const withService = (svc: Partial<SettingsPlugin['services'][number]>): SettingsPlugin[] =>
-      structuredClone(PLUGINS).map((p) => (p.name === 'apps' ? { ...p, services: [{ id: 'oc', image: OC_IMAGE, state: 'ready', hostPort: 34567, ...svc }] } : p))
+      structuredClone(PLUGINS).map((p) => (p.name === 'apps' ? { ...p, services: [{ id: 'oc', binary: OC_BINARY, version: OC_VERSION, state: 'ready', hostPort: 34567, ...svc }] } : p))
     const serviceText = async (plugins: SettingsPlugin[]) => {
       const page = await openPage(makeFetchHandler({ plugins }))
       expand(page, 'apps')
@@ -483,27 +484,52 @@ describe('plugins section', () => {
       return { state: q(desc, '.inline'), desc }
     }
 
-    const pulling = await serviceText(withService({ state: 'pulling', hostPort: undefined }))
-    expect(pulling.state.className).toBe('inline text-t3')
-    expect(pulling.state.textContent).toBe('○ Starting')
-    expect(q(pulling.state, '[data-i18n="pluginSvcStarting"]').textContent).toBe('Starting')
-    expect(pulling.desc.textContent).toBe('○ Starting · ' + OC_IMAGE)
+    const missing = await serviceText(withService({ state: 'missing', hostPort: undefined }))
+    expect(missing.state.className).toBe('inline text-t3')
+    expect(missing.state.textContent).toBe('○ Missing')
+    expect(q(missing.state, '[data-i18n="pluginSvcMissing"]').textContent).toBe('Missing')
+    expect(missing.desc.textContent).toBe('○ Missing · open-connector v1.11.0')
 
     // hostPort is "ready only" on the wire (plugins_settings.go), so the
-    // non-ready variants carry none — the tail must stop at the image.
+    // non-ready variants carry none — the tail must stop at the version.
     const crashed = await serviceText(withService({ state: 'crashed', hostPort: undefined }))
     expect(crashed.state.className).toBe('inline text-t3')
     expect(crashed.state.textContent).toBe('○ Unavailable')
     expect(q(crashed.state, '[data-i18n="pluginSvcUnavailable"]').textContent).toBe('Unavailable')
-    expect(crashed.desc.textContent).toBe('○ Unavailable · ' + OC_IMAGE)
+    expect(crashed.desc.textContent).toBe('○ Unavailable · open-connector v1.11.0')
 
     const untracked = await serviceText(withService({ state: '', hostPort: undefined }))
     expect(untracked.state.textContent).toBe('○ Unavailable')
-    expect(untracked.desc.textContent).toBe('○ Unavailable · ' + OC_IMAGE)
+    expect(untracked.desc.textContent).toBe('○ Unavailable · open-connector v1.11.0')
 
     const noPort = await serviceText(withService({ hostPort: undefined }))
     expect(noPort.state.textContent).toBe('● Running')
-    expect(noPort.desc.textContent).toBe('● Running · ' + OC_IMAGE)
+    expect(noPort.desc.textContent).toBe('● Running · open-connector v1.11.0')
+
+    // No version: the tail is the binary alone, no dangling separator.
+    const noVersion = await serviceText(withService({ version: '', hostPort: undefined }))
+    expect(noVersion.desc.textContent).toBe('● Running · open-connector')
+    // A container service names its image ref instead of binary/version, and
+    // pulling reads as the same starting state the daemon pushes through.
+    const pulling = await serviceText(withService({ state: 'pulling', hostPort: undefined }))
+    expect(pulling.state.className).toBe('inline text-t3')
+    expect(pulling.state.textContent).toBe('○ Starting')
+    expect(q(pulling.state, '[data-i18n="pluginSvcStarting"]').textContent).toBe('Starting')
+    expect(pulling.desc.textContent).toBe('○ Starting · open-connector v1.11.0')
+  })
+  it('an image service shows the image ref in place of binary and version', async () => {
+    const OC_IMAGE = 'ghcr.io/oomol-lab/open-connector:v1.11.0'
+    const plugins = structuredClone(PLUGINS).map((p) =>
+      p.name === 'apps' ? { ...p, services: [{ id: 'oc', binary: '', version: '', image: OC_IMAGE, state: 'ready', hostPort: 34567 }] } : p,
+    )
+    const page = await openPage(makeFetchHandler({ plugins }))
+    expand(page, 'apps')
+    openSection(page, 'apps:services')
+    const item = itemsOf(page, 'apps:services').children[0] as HTMLElement
+    const desc = item.children[1] as HTMLElement
+    const state = q(desc, '.inline')
+    expect(state.textContent).toBe('● Running')
+    expect(desc.textContent).toBe('● Running · ' + OC_IMAGE + ' · 127.0.0.1:34567')
   })
 
   it('re-render preserves open rows and open sections', async () => {

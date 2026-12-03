@@ -1,4 +1,4 @@
-.PHONY: web-novnc web-xterm web-deps web-mv all build build-debug build-android build-all build-windows build-windows-gui wails-build debug test lint mutate flaky check clean agent-start agent-stop install install-plugin app-check web-build web-test web-check web-lint web-weak package package-windows package-android
+.PHONY: web-novnc web-xterm web-deps web-mv all build build-debug build-android build-all build-windows build-windows-gui wails-build debug test lint mutate flaky check clean agent-start agent-stop install install-plugin plugins-deps app-check web-build web-test web-check web-lint web-weak package package-windows package-android
 
 BINARY := gbot
 ifeq ($(OS),Windows_NT)
@@ -114,6 +114,15 @@ endif
 # thresholds default to -1, so --ignore-msi-with-no-mutations would suppress
 # nothing).
 #
+# test/mutesting-blacklist.txt carries the MD5 of survivors that no test may
+# kill: production magnitudes of the package-var timers (tests shorten them by
+# design, so the value itself is untestable), semantically equivalent mutants
+# (a deferred Unlock turned into an immediate one is benign single-goroutine),
+# and unreachable error paths (loopback :0 cannot fail to listen). The
+# checksums are the [checksum: ...] field of the escaped lines; each entry's
+# class is recorded beside it in the file that listed it, never here — the
+# blacklist file itself is checksums only (the tool rejects other content).
+#
 # The recipe must stay ONE \-continued command: `exit 0` in its own recipe line
 # ends only that line's shell and make runs the next line anyway, which would drop
 # the skip guards straight into go-mutesting.
@@ -153,8 +162,9 @@ else
 	  echo "      make mutate FORCE=1 to run them anyway"; \
 	  exit 0; \
 	fi; \
-	GOCACHE=$$(mktemp -d /tmp/mutate-cache.XXXXXX); export GOCACHE; trap 'rm -rf "$$GOCACHE"' EXIT; \
+	GOCACHE=$$(mktemp -d "$${TMPDIR:-/tmp}/mutate-cache.XXXXXX"); export GOCACHE; trap 'rm -rf "$$GOCACHE"' EXIT; \
 	go-mutesting --config test/mutesting.yaml --git-diff-lines --git-diff-base='$(MUTATE_BASE)' \
+	  --blacklist test/mutesting-blacklist.txt \
 	  --workers $(MUTATE_WORKERS) --quiet --logger-agentic-json \
 	  --timeout-coefficient=3 $(PKG)
 endif
@@ -236,9 +246,26 @@ agent-start: build
 agent-stop:
 	./gbot-agent stop
 
+# plugins-deps installs the browser plugin's vendored MCP server from its
+# lockfile (npm ci never rewrites it); same stamp rule as web-deps. The tree
+# carries no platform binaries, so it is what the Windows installer ships.
+plugins-deps:
+	@cd plugins/browser && stamp=$$(cat package-lock.json package.json | md5sum | cut -d" " -f1); \
+	if [ "$$(cat node_modules/.gbot-deps-stamp 2>/dev/null)" != "$$stamp" ] || \
+	   [ ! -f node_modules/@playwright/mcp/cli.js ]; then \
+	  echo "plugins-deps: npm ci --omit=dev"; \
+	  npm ci --omit=dev --ignore-scripts --prefer-offline && echo "$$stamp" > node_modules/.gbot-deps-stamp; \
+	fi
+
 # Mirrored, not overlaid: a renamed or removed plugin file must not linger in
 # the installed copy (plugin data lives under plugins/data, never here).
-install-plugin:
+#
+# The pinned connector binary is fetched here — by this shell, never by the
+# daemon (the runtime only resolves <binDir>/<name>). Idempotent: a sidecar
+# records the installed version, so re-runs skip the ~250 MB download unless
+# plugins/apps/plugin.json pinned a different one; the download lands via
+# temp+rename so a partial fetch never clobbers a working binary.
+install-plugin: plugins-deps
 	@mkdir -p $(GBOT_HOME)/plugins
 	@rm -rf $(GBOT_HOME)/plugins/browser
 	@cp -r plugins/browser $(GBOT_HOME)/plugins/browser
@@ -249,6 +276,33 @@ install-plugin:
 	@rm -rf $(GBOT_HOME)/plugins/terminal
 	@cp -r plugins/terminal $(GBOT_HOME)/plugins/terminal
 	@echo "Installed terminal plugin to $(GBOT_HOME)/plugins/terminal"
+	@if command -v python3 >/dev/null 2>&1; then \
+	  mkdir -p $(GBOT_HOME)/bin; \
+	  oc_version=$$(python3 -c "import json;print(json.load(open('plugins/apps/plugin.json'))['services']['oc']['binary']['version'])"); \
+	  oc_name=$$(python3 -c "import json;print(json.load(open('plugins/apps/plugin.json'))['services']['oc']['binary']['name'])"); \
+	  bin="$(GBOT_HOME)/bin/$$oc_name"; sidecar="$(GBOT_HOME)/bin/$$oc_name.version"; \
+	  if [ "$$(cat $$sidecar 2>/dev/null)" = "$$oc_version" ] && [ -e "$$bin" ]; then \
+	    echo "Connector $$oc_version already installed at $$bin"; \
+	  else \
+	    goarch=$$(go env GOARCH); \
+	    case $$goarch in amd64) asset_arch=x64;; 386) asset_arch=x86;; *) asset_arch=$$goarch;; esac; \
+	    host_os=$$(go env GOOS); \
+	    host_exe=""; [ "$$host_os" = "windows" ] && host_exe=".exe"; \
+	    url=$$(python3 -c "import json;print(json.load(open('plugins/apps/plugin.json'))['services']['oc']['binary']['url'])" | sed -e "s/\$${OS}/$$host_os/g" -e "s/\$${ARCH}/$$asset_arch/g" -e "s/\$${EXE}/$$host_exe/g"); \
+	    sums=$$(python3 -c "import json;print(json.load(open('plugins/apps/plugin.json'))['services']['oc']['binary']['sha256sums'])"); \
+	    tmp=$$(mktemp -d); \
+	    echo "Fetching connector $$oc_version from $$url"; \
+	    curl -fL --retry 3 -o "$$tmp/asset" "$$url" || { rm -rf "$$tmp"; exit 1; }; \
+	    curl -fL --retry 3 -o "$$tmp/SHA256SUMS" "$$sums" || { rm -rf "$$tmp"; exit 1; }; \
+	    awk -v n="$$(basename "$$url")" -v f="$$tmp/asset" '{sub(/^\*/,"",$$2)} $$2==n{print $$1"  "f}' "$$tmp/SHA256SUMS" | sha256sum -c --quiet - || { echo "connector checksum mismatch" >&2; rm -rf "$$tmp"; exit 1; }; \
+	    cp "$$tmp/asset" "$$bin.tmp" && chmod 0755 "$$bin.tmp" && mv "$$bin.tmp" "$$bin"; \
+	    echo "$$oc_version" > "$$sidecar.tmp" && mv "$$sidecar.tmp" "$$sidecar"; \
+	    rm -rf "$$tmp"; \
+	    echo "Installed connector $$oc_version to $$bin"; \
+	  fi; \
+	else \
+	  echo "WARNING: python3 not found; the connector binary was not fetched (the service reports missing until it is installed)." >&2; \
+	fi
 
 install: build install-plugin
 	@mkdir -p $(GBOT_HOME)/bin $(GBOT_HOME)/agents $(GBOT_HOME)/skills

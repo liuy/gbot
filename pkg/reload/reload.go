@@ -103,7 +103,7 @@ type Deps struct {
 	Hooks      *hooks.Hooks
 	SkillReg   *skills.Registry
 	Env        *EnvHolder
-	// Services reconciles the plugins' declared containers after every apply
+	// Services reconciles the plugins' declared processes after every apply
 	// (disabled/removed plugins are stopped there); nil skips it.
 	Services *plugins.Manager
 	// LSPReg/ShortStore are the process-lifetime singletons Start built.
@@ -223,6 +223,10 @@ func (o *Orchestrator) Reload(ctx context.Context) *Report {
 	if err != nil {
 		return o.abort(rep, 0, err, FileEntry{Path: displaySettingsPath(), Status: StatusFailed, ErrLine: err.Error()})
 	}
+	// Before Phase 1 parses manifests: ${GBOT_PROXY} resolves from this value,
+	// and a changed one re-registers the browser server in Phase 3 because
+	// the config hash covers Env.
+	plugins.SetWebProxy(cfg.Web[config.WebProxyKey])
 	var settingsHooks hooks.HooksConfig
 	if len(cfg.Hooks) > 0 {
 		if err := json.Unmarshal(cfg.Hooks, &settingsHooks); err != nil {
@@ -612,7 +616,7 @@ func (o *Orchestrator) appendDiffRows(rep *Report, userRaw, projRaw []byte, piec
 		}
 	}
 	// A plugin that declared services and is gone now still gets its row: the
-	// background reconcile is what stops its containers.
+	// background reconcile is what stops its processes.
 	current := map[string]bool{}
 	for _, p := range pieces {
 		current[p.Name] = true

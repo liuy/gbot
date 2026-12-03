@@ -16,13 +16,16 @@ import (
 type ServiceStateFn func(plugin, id string) (plugins.ServiceState, bool)
 
 // pluginServiceWire is one managed service on the settings wire. State is the
-// Manager's enum passed through verbatim (ready|pulling|starting|stopped|
-// crashed|no-docker|no-compose, "" when untracked); the wui owns the words.
+// Manager's enum passed through verbatim (missing|pulling|starting|ready|
+// stopped|crashed|no-docker|no-compose, "" when untracked); the wui owns the
+// words. Binary/Version describe a process service, Image a container one.
 type pluginServiceWire struct {
 	ID       string `json:"id"`
+	Binary   string `json:"binary"`
+	Version  string `json:"version"`
 	Image    string `json:"image"`
 	State    string `json:"state"`
-	HostPort int    `json:"hostPort,omitempty"` // ready only: the 127.0.0.1 published port
+	HostPort int    `json:"hostPort,omitempty"` // ready only: the 127.0.0.1 endpoint port
 }
 
 // pluginSettingsWire is one plugin on the settings wire; the slice fields are
@@ -42,7 +45,7 @@ type pluginSettingsWire struct {
 
 // RegisterPluginSettingsRoutes mounts the settings page's plugin inventory:
 //
-//	GET /api/settings/plugins        → {"plugins":[{…, enabled, services:[{id, image, state, hostPort?}]}]}
+//	GET /api/settings/plugins        → {"plugins":[{…, enabled, services:[{id, binary, version, image, state, hostPort?}]}]}
 //	PUT /api/settings/plugins/{name} → {"ok":true} (body {"enabled": bool})
 //
 // The GET re-scans the plugin dir per request (same seam as /api/plugins) so a
@@ -72,7 +75,7 @@ func servePluginSettings(stateFn ServiceStateFn) http.HandlerFunc {
 				Services: make([]pluginServiceWire, 0, len(p.Services)),
 			}
 			for _, s := range p.Services {
-				sw := pluginServiceWire{ID: s.ID, Image: s.Image}
+				sw := pluginServiceWire{ID: s.ID, Binary: s.Binary, Version: s.Version, Image: s.Image}
 				if stateFn != nil {
 					if st, ok := stateFn(p.Name, s.ID); ok {
 						sw.State, sw.HostPort = st.State, st.HostPort

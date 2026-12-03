@@ -232,12 +232,12 @@ func TestCleanup_ClosesREPLSessions(t *testing.T) {
 	}
 }
 
-// Cleanup closes the service Manager first: its console listener is released
-// and the drain refuses further work, while the containers keep running.
+// Cleanup closes the service Manager first: its console listener is released,
+// the drain refuses further work and the process is stopped.
 func TestCleanup_ClosesServices(t *testing.T) {
-	e := newServicesEnv(t, &reload.Env{Cfg: &config.Config{}})
+	e := newServicesEnv(t, &reload.Env{Cfg: &config.Config{}}, "")
 	e.reconcile(t)
-	e.serviceFrames(t, 3)
+	e.serviceFrames(t, 2)
 	st, ok := e.mgr.State("apps", "oc")
 	if !ok || st.State != "ready" || st.ProxyPort == 0 {
 		t.Fatalf("State = %+v, %v; want ready with a proxy port", st, ok)
@@ -254,6 +254,12 @@ func TestCleanup_ClosesServices(t *testing.T) {
 		t.Fatalf("proxy port %d must be free after Cleanup: %v", st.ProxyPort, err)
 	} else {
 		_ = ln.Close()
+	}
+	// Close returns only once the process is reaped, so its listener is
+	// already gone: a connect must be refused, not time out.
+	if c, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", st.HostPort), time.Second); err == nil {
+		_ = c.Close()
+		t.Errorf("the service still listens on %d after Cleanup", st.HostPort)
 	}
 	if err := e.mgr.Reconcile(context.Background(), e.pieces(t)); !errors.Is(err, plugins.ErrReconcileInFlight) {
 		t.Errorf("Reconcile after Cleanup = %v, want ErrReconcileInFlight", err)

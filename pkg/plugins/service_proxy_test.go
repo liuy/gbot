@@ -186,7 +186,7 @@ func TestConsoleProxy_StripsSetCookieKeepsOtherHeaders(t *testing.T) {
 }
 
 // Every path is the console's: the proxy forwards the SPA shell, its assets and
-// its API alike, and the visible Host must reach the container because the
+// its API alike, and the visible Host must reach the process because the
 // console SPA is same-origin behind the proxy. /v1/x and /health were on a
 // former deny list: they go through like the rest, so a path gate cannot
 // come back unnoticed.
@@ -342,55 +342,41 @@ func waitPortFree(t *testing.T, port int) {
 }
 
 // ---------------------------------------------------------------------------
-// Manager level: Close stops a serving proxy without a Warn
+// Manager level: the proxy in front of a real process, and Close
 // ---------------------------------------------------------------------------
 
-// The Manager wires the ready container into the proxy: the host port read
-// from `compose ps` becomes the target and the console token secret becomes
-// the Bearer, which replaces whatever the browser sent.
+// The Manager wires the ready process into the proxy: the port it picked for
+// the process becomes the target and the console token secret becomes the
+// Bearer, which replaces whatever the browser sent. The helper is the
+// upstream, so it reports the rewritten header itself.
 func TestServiceProxyWiring_TargetAndToken(t *testing.T) {
-	fake := newFakeRunner()
-	mgr, _, lis := newManager(t, fake)
-	up, seen := newUpstream(t, nil)
-	upPort := up.Listener.Addr().(*net.TCPAddr).Port
-	fake.reply("ps --all --format json", strings.Replace(psReadyLine, `"PublishedPort":34567`, `"PublishedPort":`+strconv.Itoa(upPort), 1)+"\n", nil)
+	mgr, _, lis, piece, statePath := newServiceFixture(t, "")
 	writeSecret(t, "apps", "adminToken", "admin-from-file\n")
-	if err := mgr.Reconcile(context.Background(), pieceFromManifest(t, "apps", "", nil)); err != nil {
+	if err := mgr.Reconcile(context.Background(), piece); err != nil {
 		t.Fatalf("Reconcile: %v", err)
 	}
 	ready := requireReady(t, mgr)
-	if ready.HostPort != upPort || ready.ProxyPort != lis.lastPort() {
-		t.Fatalf("ready = %+v, want host port %d and the listener's port", ready, upPort)
+	_, port, _ := helperState(t, statePath)
+	if ready.HostPort != port || ready.ProxyPort != lis.lastPort() {
+		t.Fatalf("ready = %+v, want the helper's port %d and the listener's port", ready, port)
 	}
-	resp, body := proxyGet(t, ready.ProxyPort, "/api/connections", map[string]string{"Authorization": "Bearer evil"})
-	if resp.StatusCode != http.StatusOK || body != "ok" {
-		t.Fatalf("GET via the proxy = %d %q, want the upstream's 200 ok", resp.StatusCode, body)
-	}
-	got := seen.requests()
-	if len(got) != 1 {
-		t.Fatalf("upstream saw %d requests, want 1", len(got))
-	}
-	admin := strings.TrimSpace(string(readBytes(t, secretPath(PluginDataDir("apps"), "adminToken"))))
-	if admin != "admin-from-file" {
-		t.Fatalf("adminToken = %q, want the value written above", admin)
-	}
-	if got[0].auth != "Bearer "+admin {
-		t.Errorf("upstream Authorization = %q, want %q replacing the client's", got[0].auth, "Bearer "+admin)
+	resp, body := proxyGet(t, ready.ProxyPort, "/echo-auth", map[string]string{"Authorization": "Bearer evil"})
+	if resp.StatusCode != http.StatusOK || body != "Bearer admin-from-file" {
+		t.Errorf("GET /echo-auth via the proxy = %d %q, want 200 Bearer admin-from-file (the client's header replaced)", resp.StatusCode, body)
 	}
 }
 
 func TestServiceCloseStopsServingProxyQuietly(t *testing.T) {
-	fake := newFakeRunner()
-	mgr, _, _ := newManager(t, fake)
-	if err := mgr.Reconcile(context.Background(), pieceFromManifest(t, "apps", "", nil)); err != nil {
+	mgr, _, _, piece, _ := newServiceFixture(t, "")
+	if err := mgr.Reconcile(context.Background(), piece); err != nil {
 		t.Fatalf("Reconcile: %v", err)
 	}
 	ready := requireReady(t, mgr)
 
-	// The listener is live: the container behind it is not, so the proxy answers.
+	// The listener is live and so is the process behind it.
 	resp, body := proxyGet(t, ready.ProxyPort, "/", nil)
-	if resp.StatusCode != http.StatusBadGateway || !strings.Contains(body, "service not reachable") {
-		t.Fatalf("GET / = %d %q, want the live proxy's 502", resp.StatusCode, body)
+	if resp.StatusCode != http.StatusOK || body != "ok" {
+		t.Fatalf("GET / = %d %q, want the live proxy's 200 ok", resp.StatusCode, body)
 	}
 
 	buf := captureSlog(t)

@@ -1,13 +1,9 @@
 {
   "name": "gbot-browser-plugin",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
-  "type": "module",
-  "description": "gbot browser plugin: CDP bridge service (transport channel <-> chromium) + renderer source build",
-  "scripts": {
-    "test": "node --test ."
-  },
+  "description": "gbot browser plugin: vendored @playwright/mcp (installed by `make plugins-deps` from the lockfile)",
   "dependencies": {
-    "ws": "^8.18.0"
+    "@playwright/mcp": "0.0.83"
   }
 }

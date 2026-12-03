@@ -66,7 +66,7 @@ const CONNECTIONS_BODY = JSON.stringify([
 ])
 
 // The generated admin token the managed gateway was started with: it lives
-// in the service's env (and in compose.env), never in a frame or a log line.
+// in the service's env (and in the process env), never in a frame or a log line.
 const MANAGED_TOKEN = 'q7Z-managed-admin-token-0000='
 // What the host answers for the ready managed service: the Manager's shape
 // (json tag names; env only on the ready state).
@@ -226,11 +226,13 @@ describe('apps protocol bridge', () => {
     // error says whether the daemon is on it or the user has to act.
     it.each([
       ['pulling', { id: 'oc', state: 'pulling' }, { id: 'oc', state: 'pulling' }, 'service_pending'],
+      ['missing', { id: 'oc', state: 'missing' }, { id: 'oc', state: 'missing' }, 'service_missing'],
       ['starting', { id: 'oc', state: 'starting' }, { id: 'oc', state: 'starting' }, 'service_pending'],
       // A stopped service reads as the same wait as starting.
       ['stopped', { id: 'oc', state: 'stopped' }, { id: 'oc', state: 'stopped' }, 'service_pending'],
       ['no-docker', { id: 'oc', state: 'no-docker' }, { id: 'oc', state: 'no-docker' }, 'service_unavailable'],
       ['no-compose', { id: 'oc', state: 'no-compose' }, { id: 'oc', state: 'no-compose' }, 'service_unavailable'],
+      ['crashed', { id: 'oc', state: 'crashed', error: 'exit 1' }, { id: 'oc', state: 'crashed', error: 'exit 1' }, 'service_unavailable'],
     ])('%s answers without a fetch, service as reported, %s', async (_name, state, view, error) => {
       makeHost({}, okImpl)
       const host = await load()

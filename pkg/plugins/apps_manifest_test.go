@@ -13,20 +13,28 @@ func TestAppsManifestDeclaresManagedService(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadManifest(plugins/apps): %v", err)
 	}
-	if m.Name != "apps" || m.Version != "0.2.0" {
-		t.Errorf("name/version = %s/%s, want apps/0.2.0", m.Name, m.Version)
+	if m.Name != "apps" || m.Version != "0.3.0" {
+		t.Errorf("name/version = %s/%s, want apps/0.3.0", m.Name, m.Version)
 	}
 	want := map[string]*ServiceSpec{
 		"oc": {
-			Image:  "ghcr.io/oomol-lab/open-connector:v1.11.0",
-			Volume: &ServiceVolume{From: "${GBOT_PLUGIN_DATA}/oc-data", To: "/app/data"},
+			Binary: &ServiceBinary{
+				Name:       "open-connector",
+				Version:    "v1.11.0",
+				URL:        "https://github.com/oomol-lab/open-connector/releases/download/v1.11.0/open-connector-${OS}-${ARCH}${EXE}",
+				SHA256Sums: "https://github.com/oomol-lab/open-connector/releases/download/v1.11.0/SHA256SUMS",
+			},
 			Env: map[string]string{
+				"PORT":                        "${service.oc.hostPort}",
+				"HOST":                        "127.0.0.1",
+				"OOMOL_CONNECT_DATA_DIR":      "${service.oc.dataDir}",
 				"OOMOL_CONNECT_ADMIN_TOKEN":   "${secret:adminToken}",
 				"OOMOL_CONNECT_RUNTIME_TOKEN": "${secret:runtimeToken}",
 				"OOMOL_CONNECT_ORIGIN":        "${service.oc.proxyOrigin}",
 			},
-			Ports:    []ServicePort{{Container: 3000, HostIP: "127.0.0.1"}},
-			Console:  &ServiceConsole{Port: 3000, Token: "adminToken"},
+			Health:   "/health",
+			DataDir:  "oc-data",
+			Console:  &ServiceConsole{Token: "adminToken"},
 			KeepData: true,
 		},
 	}

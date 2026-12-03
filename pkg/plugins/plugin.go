@@ -10,10 +10,12 @@ package plugins
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 )
 
 // ---------------------------------------------------------------------------
@@ -21,7 +23,9 @@ import (
 // ---------------------------------------------------------------------------
 
 // PluginManifest is the plugin definition read from plugin.json at the plugin
-// root. Source: schemas/plugins.ts — PluginSchema.
+// root, with the manifest's `platforms` override for the running GOOS (a
+// partial manifest, deep-merged over the base) already folded in. Source:
+// schemas/plugins.ts — PluginSchema.
 type PluginManifest struct {
 	Name        string                     `json:"name"`
 	Version     string                     `json:"version"`
@@ -32,19 +36,39 @@ type PluginManifest struct {
 	UI          string                     `json:"ui,omitempty"`          // relative path of the wui card entry module, e.g. "./ui.js"
 	Protocol    string                     `json:"protocol,omitempty"`    // relative path of the JS module the daemon host runs, e.g. "./protocol.js"
 
-	// Services declares containers gbot manages with docker compose.
-	// Empty means the plugin has nothing to manage.
+	// Services declares local services gbot manages: a binary runs as a
+	// managed process, an image runs under docker compose. Empty means the
+	// plugin has nothing to manage.
 	Services map[string]*ServiceSpec `json:"services,omitempty"`
 }
 
-// ServiceSpec is one managed container declaration in plugin.json.
+// ServiceSpec is one managed local service declaration in plugin.json: either
+// a binary run as a process (Binary) or an image run under docker compose
+// (Image) — validation enforces exactly one of the two.
 type ServiceSpec struct {
+	Binary   *ServiceBinary    `json:"binary"`
 	Image    string            `json:"image"`
 	Volume   *ServiceVolume    `json:"volume,omitempty"`
-	Env      map[string]string `json:"env,omitempty"`
 	Ports    []ServicePort     `json:"ports,omitempty"`
+	Env      map[string]string `json:"env,omitempty"`
+	Health   string            `json:"health"`
+	DataDir  string            `json:"dataDir,omitempty"` // relative to the plugin data dir (binary shape)
 	Console  *ServiceConsole   `json:"console,omitempty"`
-	KeepData bool              `json:"keepData,omitempty"` // false: disable/uninstall deletes the data dir
+	KeepData bool              `json:"keepData,omitempty"` // false: disable/uninstall deletes dataDir/volume.from
+}
+
+// ServiceBinary is the release artifact installed once into the bin dir
+// (GBOT_BIN_DIR / ~/.gbot/bin) and then runs; url carries ${OS}/${ARCH}/${EXE}
+// for the installer and make install, which are the only fetchers.
+type ServiceBinary struct {
+	Name       string `json:"name"`
+	Version    string `json:"version"`
+	URL        string `json:"url"`
+	SHA256Sums string `json:"sha256sums"`
+	// Args are passed to the binary at spawn. Test fixtures drive their fake
+	// server's behavior flags through this; production manifests usually
+	// configure services via env instead.
+	Args []string `json:"args,omitempty"`
 }
 
 // ServiceVolume is a bind mount; From must stay inside the plugin data dir
@@ -63,9 +87,11 @@ type ServicePort struct {
 }
 
 // ServiceConsole asks gbot to run a login-free reverse proxy for the service.
-// Token names the secret whose file content the proxy injects as Bearer.
+// Token names the secret whose file content the proxy injects as Bearer. Port
+// is the container shape's console endpoint and must equal ports[0].container;
+// the binary shape proxies the process's own port, so it declares only Token.
 type ServiceConsole struct {
-	Port  int    `json:"port"`
+	Port  int    `json:"port,omitempty"`
 	Token string `json:"token"`
 }
 
@@ -86,12 +112,15 @@ type ResolvedPlugin struct {
 }
 
 // ---------------------------------------------------------------------------
-// Variable substitution — ${GBOT_PLUGIN_ROOT}, ${GBOT_PLUGIN_DATA}, ${GBOT_CACHE_DIR}
+// Variable substitution — ${GBOT_PLUGIN_ROOT}, ${GBOT_PLUGIN_DATA},
+// ${GBOT_CACHE_DIR}, ${GBOT_PROXY}
 //
 // Two-phase strategy:
-//   - Phase 1: substitutePluginVars() replaces ${GBOT_PLUGIN_ROOT}/${GBOT_PLUGIN_DATA}/${GBOT_CACHE_DIR}
-//     in MCP config values (JSON strings) at load time.
-//   - Phase 2: mcp.ExpandConfigEnv() handles remaining ${VAR} references via os.ExpandEnv.
+//   - Phase 1: substitutePluginVars() replaces ${GBOT_PLUGIN_ROOT}/${GBOT_PLUGIN_DATA}/
+//     ${GBOT_CACHE_DIR}/${GBOT_PROXY} in MCP config values (JSON strings) at load time.
+//   - Phase 2: mcp.ExpandConfigEnv() handles remaining ${VAR} references via os.ExpandEnv —
+//     for settings.json servers only. Plugin servers get no Phase 2, so a plugin var
+//     must be one of the four.
 //
 // Hook commands use $GBOT_PLUGIN_ROOT (no braces) — expanded by bash at runtime
 // via env injection, not string replacement.
@@ -108,14 +137,41 @@ const (
 	// EnvVarCacheDir is the environment variable for the gbot cache directory
 	// (same root as pkg/media, so plugin-written artifacts join the 30-day sweep).
 	EnvVarCacheDir = "GBOT_CACHE_DIR"
+	// EnvVarBinDir is where managed service binaries are looked up: the
+	// Windows installer points it at $INSTDIR\bin; without it the daemon
+	// falls back to ~/.gbot/bin (what make install fetches into).
+	EnvVarBinDir = "GBOT_BIN_DIR"
+
+	// EnvVarProxy carries the user's proxy URL (settings web.proxy, the value
+	// the web tool already uses) to plugin processes; manifests reference it
+	// as ${GBOT_PROXY}. The browser plugin hands it to playwright-mcp as
+	// PLAYWRIGHT_MCP_PROXY_SERVER. Empty = no proxy.
+	EnvVarProxy = "GBOT_PROXY"
 )
 
-// substitutePluginVars replaces ${GBOT_PLUGIN_ROOT}, ${GBOT_PLUGIN_DATA} and
-// ${GBOT_CACHE_DIR} in a string.
-func substitutePluginVars(s, pluginRoot, pluginData, cacheDir string) string {
+// webProxy is the published settings value. Atomic: the reload goroutine
+// stores it while the Manager's drain goroutine re-parses manifests; a
+// never-stored value loads as "" (no proxy).
+var webProxy atomic.Value // string
+
+// SetWebProxy publishes settings web.proxy ("" = none) — called at the two
+// points a config comes into existence, boot and reload Phase 0, always
+// before any manifest is parsed.
+func SetWebProxy(url string) { webProxy.Store(url) }
+
+// WebProxy is the published proxy URL, "" when none is configured.
+func WebProxy() string {
+	s, _ := webProxy.Load().(string)
+	return s
+}
+
+// substitutePluginVars replaces ${GBOT_PLUGIN_ROOT}, ${GBOT_PLUGIN_DATA},
+// ${GBOT_CACHE_DIR} and ${GBOT_PROXY} in a string.
+func substitutePluginVars(s, pluginRoot, pluginData, cacheDir, proxy string) string {
 	s = strings.ReplaceAll(s, "${GBOT_PLUGIN_ROOT}", pluginRoot)
 	s = strings.ReplaceAll(s, "${GBOT_PLUGIN_DATA}", pluginData)
 	s = strings.ReplaceAll(s, "${GBOT_CACHE_DIR}", cacheDir)
+	s = strings.ReplaceAll(s, "${GBOT_PROXY}", proxy)
 	return s
 }
 
@@ -129,6 +185,7 @@ func pluginEnvVars(pluginRoot, pluginName string) []string {
 		EnvVarPluginRoot + "=" + pluginRoot,
 		EnvVarPluginData + "=" + dataDir,
 		EnvVarCacheDir + "=" + CacheDir(),
+		EnvVarProxy + "=" + WebProxy(),
 	}
 }
 
@@ -249,6 +306,13 @@ func LoadManifest(pluginRoot string) (*PluginManifest, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("read manifest: %w", err)
+	}
+	data, err = applyPlatformOverride(data, platformKey)
+	if err != nil {
+		if errors.Is(err, errParseManifest) {
+			return nil, err
+		}
+		return nil, fmt.Errorf("platform override: %w", err)
 	}
 	var manifest PluginManifest
 	if err := json.Unmarshal(data, &manifest); err != nil {

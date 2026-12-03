@@ -4,14 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"maps"
+	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"reflect"
-	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -22,21 +21,23 @@ import (
 	"github.com/liuy/gbot/pkg/transport"
 )
 
-// servicesManifest is the apps plugin.json: the managed URL and Bearer only
-// resolve once the secrets and state.json exist.
-const servicesManifest = `{
-  "name":"apps","version":"0.2.0","protocol":"./protocol.js",
+// servicesManifestTemplate is the apps plugin.json in its process shape: the
+// managed URL and Bearer only resolve once the secrets and state.json exist,
+// and the binary points at a download server that is never reached (the
+// fixture pre-fills the cache). The %s is the fake service's mode.
+const servicesManifestTemplate = `{
+  "name":"apps","version":"0.3.0","protocol":"./protocol.js",
   "services":{
     "oc":{
-      "image":"ghcr.io/oomol-lab/open-connector:v1.11.0",
-      "volume":{"from":"${GBOT_PLUGIN_DATA}/oc-data","to":"/app/data"},
+      "binary":{"name":"oc-fake","version":"v1","url":"http://127.0.0.1:1/fake-svc","sha256sums":"http://127.0.0.1:1/SHA256SUMS","args":["-mode","%s"]},
       "env":{
         "OOMOL_CONNECT_ADMIN_TOKEN":"${secret:adminToken}",
         "OOMOL_CONNECT_RUNTIME_TOKEN":"${secret:runtimeToken}",
-        "OOMOL_CONNECT_ORIGIN":"${service.oc.proxyOrigin}"
+        "OOMOL_CONNECT_ORIGIN":"${service.oc.proxyOrigin}",
+        "PORT":"${service.oc.hostPort}"
       },
-      "ports":[{"container":3000,"hostIp":"127.0.0.1"}],
-      "console":{"port":3000,"token":"adminToken"},
+      "health":"/health",
+      "console":{"token":"adminToken"},
       "keepData":true
     }
   },
@@ -45,73 +46,8 @@ const servicesManifest = `{
   }
 }`
 
-// composePSReady copies the frozen `compose ps` row from pkg/plugins (host
-// port 34567).
-const composePSReady = `{"Command":"\"docker-entrypoint.sh node scripts/start.js\"","CreatedAt":"2026-11-28 10:00:00 +0800 CST","ExitCode":0,"Health":"healthy","ID":"3f2a9c1b7d4e","Image":"ghcr.io/oomol-lab/open-connector:v1.11.0","Labels":"com.docker.compose.project=gbot-plugin-test-apps,com.docker.compose.service=oc,gbot.plugin=apps,gbot.service=oc","LocalVolumes":"0","Mounts":"/tmp/h/.gbot/plugins/data/apps/oc-data","Name":"gbot-plugin-test-apps-oc","Names":"gbot-plugin-test-apps-oc","Networks":"gbot-plugin-test-apps_default","Ports":"127.0.0.1:34567->3000/tcp","Project":"gbot-plugin-test-apps","Publishers":[{"URL":"127.0.0.1","TargetPort":3000,"PublishedPort":34567,"Protocol":"tcp"}],"RunningFor":"2 minutes ago","Service":"oc","Size":"0B","State":"running","Status":"Up 2 minutes (healthy)"}`
-
-// dockerFake answers by the longest matching substring of the command and
-// records every command; an unmatched command is an error so a missing
-// handler cannot pass by accident.
-type dockerFake struct {
-	mu       sync.Mutex
-	handlers map[string]func(context.Context) (string, string, error)
-	calls    []string
-}
-
-func newDockerFake() *dockerFake {
-	f := &dockerFake{handlers: map[string]func(context.Context) (string, string, error){}}
-	f.reply("docker info", "28.0.4\n", nil)
-	f.reply("compose version", "2.34.0\n", nil)
-	f.reply("image inspect", "", errors.New("No such image"))
-	f.reply(" pull", "", nil)
-	f.reply(" up ", "", nil)
-	f.reply("ps --all --format json", composePSReady+"\n", nil)
-	f.reply(" down", "", nil)
-	f.reply("ps -a --filter label=gbot.plugin", "", nil)
-	return f
-}
-
-func (f *dockerFake) reply(key, stdout string, err error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.handlers[key] = func(context.Context) (string, string, error) { return stdout, "", err }
-}
-
-func (f *dockerFake) Run(_ context.Context, name string, args ...string) (string, string, error) {
-	sig := name + " " + strings.Join(args, " ")
-	f.mu.Lock()
-	f.calls = append(f.calls, sig)
-	keys := slices.Collect(maps.Keys(f.handlers))
-	// Longest key first so the scan line beats a shorter "ps" key.
-	slices.SortFunc(keys, func(a, b string) int { return len(b) - len(a) })
-	var fn func(context.Context) (string, string, error)
-	for _, k := range keys {
-		if strings.Contains(sig, k) {
-			fn = f.handlers[k]
-			break
-		}
-	}
-	f.mu.Unlock()
-	if fn == nil {
-		return "", "", errors.New("fake docker: unexpected command " + sig)
-	}
-	return fn(context.Background())
-}
-
-func (f *dockerFake) snapshot() []string {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return append([]string(nil), f.calls...)
-}
-
-func (f *dockerFake) count(sub string) int {
-	n := 0
-	for _, c := range f.snapshot() {
-		if strings.Contains(c, sub) {
-			n++
-		}
-	}
-	return n
+func servicesManifest(mode string) string {
+	return fmt.Sprintf(servicesManifestTemplate, mode)
 }
 
 // servicesProtocolBody echoes every daemon frame back to the client and
@@ -126,24 +62,29 @@ ch.onMessage(function(m) {
 `
 
 type servicesEnv struct {
-	home   string
-	root   string
-	wd     string
-	hub    *transport.Hub
-	runner *plugins.ProtocolRunner
-	sink   *wiringSink
-	id     uint8
-	fake   *dockerFake
-	holder *reload.EnvHolder
-	mgr    *plugins.Manager
+	home      string
+	root      string
+	wd        string
+	hub       *transport.Hub
+	runner    *plugins.ProtocolRunner
+	sink      *wiringSink
+	id        uint8
+	holder    *reload.EnvHolder
+	mgr       *plugins.Manager
+	statePath string
 }
 
-func newServicesEnv(t *testing.T, env *reload.Env) *servicesEnv {
+// newServicesEnv lays out the apps plugin, pre-fills the cache with the test
+// binary as its service binary and wires a Manager over pinned roots. mode
+// selects the fake service's behavior ("" is healthy, "exit" dies at once).
+// A cold start is therefore two frames — starting, ready — with no
+// downloading in between.
+func newServicesEnv(t *testing.T, env *reload.Env, mode string) *servicesEnv {
 	t.Helper()
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	root := filepath.Join(home, ".gbot", "plugins", "apps")
-	writeServicesFiles(t, root, map[string]string{"plugin.json": servicesManifest, "protocol.js": servicesProtocolBody})
+	writeServicesFiles(t, root, map[string]string{"plugin.json": servicesManifest(mode), "protocol.js": servicesProtocolBody})
 	hub := transport.New()
 	runner, err := plugins.LoadProtocol(plugins.ProtocolModule{Plugin: "apps", RootPath: root, Path: filepath.Join(root, "protocol.js")}, hub)
 	if err != nil {
@@ -157,8 +98,13 @@ func newServicesEnv(t *testing.T, env *reload.Env) *servicesEnv {
 		hub.Close()
 		t.Fatal(err)
 	}
+	binDir := t.TempDir()
+	t.Setenv(plugins.EnvVarBinDir, binDir)
+	installFakeBinary(t, binDir, "oc-fake")
+	// The fake writes its state beside its own binary.
+	statePath := filepath.Join(binDir, "state.json")
 	e := &servicesEnv{home: home, root: root, wd: t.TempDir(), hub: hub, runner: runner, sink: sink, id: id,
-		fake: newDockerFake(), holder: reload.NewEnvHolder(env)}
+		holder: reload.NewEnvHolder(env), statePath: statePath}
 	t.Cleanup(func() {
 		if e.mgr != nil {
 			e.mgr.Close()
@@ -171,10 +117,9 @@ func newServicesEnv(t *testing.T, env *reload.Env) *servicesEnv {
 	// re-reads HOME. Passing the strings keeps that contract explicit rather
 	// than leaning on the constructor's own HOME lookup.
 	opts := plugins.ManagerOpts{
-		DataDir:  filepath.Join(home, ".gbot", "plugins", "data"),
-		CacheDir: filepath.Join(home, ".gbot", "cache"),
+		DataDir: filepath.Join(home, ".gbot", "plugins", "data"),
 	}
-	e.mgr = wireServices(e.fake, e.holder, []*plugins.ProtocolRunner{runner}, e.wd, opts)
+	e.mgr = wireServices(serviceRunner(), e.holder, []*plugins.ProtocolRunner{runner}, e.wd, opts)
 	return e
 }
 
@@ -207,6 +152,40 @@ func (e *servicesEnv) reconcile(t *testing.T) {
 	t.Helper()
 	if err := e.mgr.Reconcile(context.Background(), e.pieces(t)); err != nil {
 		t.Fatalf("Reconcile: %v", err)
+	}
+}
+
+// helperState reads the fake service's {"pid","port"} file, which it writes
+// once its listener is bound — so after a ready frame it is there.
+func (e *servicesEnv) helperState(t *testing.T) (pid, port int) {
+	t.Helper()
+	var st struct {
+		Pid  int `json:"pid"`
+		Port int `json:"port"`
+	}
+	data, err := os.ReadFile(e.statePath)
+	if err != nil {
+		t.Fatalf("read the helper state %s: %v", e.statePath, err)
+	}
+	if err := json.Unmarshal(data, &st); err != nil {
+		t.Fatalf("parse the helper state %s: %v", e.statePath, err)
+	}
+	if st.Pid <= 0 || st.Port <= 0 {
+		t.Fatalf("helper state = %+v, want a live pid and port", st)
+	}
+	return st.Pid, st.Port
+}
+
+// killHelper is a hard kill through os.Process: SIGKILL on unix,
+// TerminateProcess on Windows.
+func killHelper(t *testing.T, pid int) {
+	t.Helper()
+	proc, err := os.FindProcess(pid)
+	if err != nil {
+		t.Fatalf("find %d: %v", pid, err)
+	}
+	if err := proc.Kill(); err != nil {
+		t.Fatalf("kill %d: %v", pid, err)
 	}
 }
 
@@ -285,39 +264,47 @@ func newRegistry(t *testing.T) *mcp.Registry {
 	return mcp.NewRegistry(mcp.NewClientManager(mcp.TransportFactory{}, true, t.TempDir()), mcp.ChangeCallbacks{})
 }
 
+// requireHelperURL asserts the registry carries the server on the helper's
+// port, read after the ready frame that proves the file exists.
+func requireHelperURL(t *testing.T, reg *mcp.Registry, e *servicesEnv) int {
+	t.Helper()
+	_, port := e.helperState(t)
+	requireServerURL(t, reg, "http://127.0.0.1:"+strconv.Itoa(port)+"/mcp")
+	return port
+}
+
 // Cold start (no registry at startup): the Manager's ready triggers the late
 // registration and every ready frame says only new engines will see the tools.
-// Pulling/starting frames carry neither the flag nor env.
+// Starting frames carry neither the flag nor env.
 func TestWireServices_ColdStartInstallsRegistryLate(t *testing.T) {
 	logs := captureAppLogs(t)
-	e := newServicesEnv(t, &reload.Env{Cfg: &config.Config{}})
+	e := newServicesEnv(t, &reload.Env{Cfg: &config.Config{}}, "")
 	// A project server the schema rejects is dropped with one warning (the
 	// startup rule) and never reaches the fresh registry.
 	writeServicesFiles(t, e.wd, map[string]string{".mcp.json": `{"mcpServers":{"nocmd":{"type":"stdio"}}}`})
 	e.reconcile(t)
-	frames := e.serviceFrames(t, 3)
+	frames := e.serviceFrames(t, 2)
 	if n := len(logs.find("mcp: skipping invalid server config")); n != 1 {
 		t.Errorf("invalid project server warnings = %d, want exactly 1", n)
 	}
-	for i, state := range []string{"pulling", "starting"} {
-		svc := serviceOf(t, frames[i])
-		if svc["state"] != state {
-			t.Errorf("frame %d state = %v, want %s", i, svc["state"], state)
-		}
-		if len(frames[i]) != 2 || len(svc) != 2 {
-			t.Errorf("frame %d = %v, want only type/service with id and state", i, frames[i])
-		}
-		requireToolsFlag(t, frames[i], false)
+	svc := serviceOf(t, frames[0])
+	if svc["state"] != "starting" {
+		t.Errorf("frame 0 state = %v, want starting", svc["state"])
 	}
-	svc := serviceOf(t, frames[2])
+	if len(frames[0]) != 2 || len(svc) != 2 {
+		t.Errorf("frame 0 = %v, want only type/service with id and state", frames[0])
+	}
+	requireToolsFlag(t, frames[0], false)
+	svc = serviceOf(t, frames[1])
 	proxyPort, ok := svc["proxyPort"].(float64)
 	if svc["state"] != "ready" || !ok || proxyPort <= 0 {
 		t.Fatalf("ready service = %v, want ready with a live proxy port", svc)
 	}
+	_, port := e.helperState(t)
 	want := map[string]any{"type": "service", "toolsNewEnginesOnly": true, "service": map[string]any{
-		"id": "oc", "state": "ready", "hostPort": float64(34567), "proxyPort": proxyPort}}
-	if !reflect.DeepEqual(frames[2], want) {
-		t.Errorf("ready frame = %v, want %v", frames[2], want)
+		"id": "oc", "state": "ready", "hostPort": float64(port), "proxyPort": proxyPort}}
+	if !reflect.DeepEqual(frames[1], want) {
+		t.Errorf("ready frame = %v, want %v", frames[1], want)
 	}
 	if st, _ := e.mgr.State("apps", "oc"); st.ProxyPort != int(proxyPort) {
 		t.Errorf("State proxy port = %d, want the frame's %d", st.ProxyPort, int(proxyPort))
@@ -331,7 +318,7 @@ func TestWireServices_ColdStartInstallsRegistryLate(t *testing.T) {
 	if reg == nil {
 		t.Fatal("holder has no registry after a cold-start ready")
 	}
-	srv := requireServerURL(t, reg, "http://127.0.0.1:34567/mcp")
+	srv := requireServerURL(t, reg, "http://127.0.0.1:"+strconv.Itoa(port)+"/mcp")
 	if _, has := reg.GetConfigs()["nocmd"]; has {
 		t.Error("an invalid project server reached the registry")
 	}
@@ -339,8 +326,9 @@ func TestWireServices_ColdStartInstallsRegistryLate(t *testing.T) {
 	if want := "Bearer " + runtimeToken; srv.Headers["Authorization"] != want {
 		t.Errorf("Authorization = %q, want the generated runtime token", srv.Headers["Authorization"])
 	}
-	// The installed registry is live: nothing listens on 34567, so the connect
-	// lands as a failed connection the registry adopted rather than refused.
+	// The installed registry is live: the helper answers /mcp with 404, so
+	// the connect lands as a failed connection the registry adopted rather
+	// than refused.
 	if conn, ok := reg.GetConnection("plugin:apps:oc"); !ok || conn.ConnType() != "failed" {
 		t.Errorf("connection = %v, %v; want an adopted failed connection", conn, ok)
 	}
@@ -348,10 +336,11 @@ func TestWireServices_ColdStartInstallsRegistryLate(t *testing.T) {
 	// host.serviceState serves the Manager's row under the JSON tag names,
 	// env included (the module strips it before the card).
 	e.hub.ChannelSend(e.id, []byte(`{"type":"__probe"}`))
-	probe := e.serviceFrames(t, 4)[3]
-	wantProbe := map[string]any{"id": "oc", "state": "ready", "hostPort": float64(34567), "proxyPort": proxyPort, "env": map[string]any{
+	probe := e.serviceFrames(t, 3)[2]
+	wantProbe := map[string]any{"id": "oc", "state": "ready", "hostPort": float64(port), "proxyPort": proxyPort, "env": map[string]any{
 		"OOMOL_CONNECT_ADMIN_TOKEN": adminToken, "OOMOL_CONNECT_RUNTIME_TOKEN": runtimeToken,
 		"OOMOL_CONNECT_ORIGIN": "http://127.0.0.1:" + strconv.Itoa(int(proxyPort)),
+		"PORT":                 strconv.Itoa(port),
 	}}
 	if !reflect.DeepEqual(probe, wantProbe) {
 		t.Errorf("host.serviceState = %v, want %v", probe, wantProbe)
@@ -372,45 +361,64 @@ func readSecrets(t *testing.T, home string) (adminToken, runtimeToken string) {
 }
 
 // Hot path: the registry the engines already hold is reconciled in place
-// (same pointer) and no frame mentions toolsNewEnginesOnly; a port change
+// (same pointer) and no frame mentions toolsNewEnginesOnly; a port change —
+// forced the only way the Manager offers, a killed helper respawned —
 // re-registers the same server name with the new URL.
 func TestWireServices_ExistingRegistryReconciledInPlace(t *testing.T) {
 	reg := newRegistry(t)
-	e := newServicesEnv(t, &reload.Env{Cfg: &config.Config{}, McpReg: reg})
+	e := newServicesEnv(t, &reload.Env{Cfg: &config.Config{}, McpReg: reg}, "")
 	e.reconcile(t)
-	frames := e.serviceFrames(t, 3)
-	if svc := serviceOf(t, frames[2]); svc["state"] != "ready" {
-		t.Fatalf("third frame = %v, want ready", frames[2])
+	frames := e.serviceFrames(t, 2)
+	if svc := serviceOf(t, frames[1]); svc["state"] != "ready" {
+		t.Fatalf("second frame = %v, want ready", frames[1])
 	}
-	requireToolsFlag(t, frames[2], false)
+	requireToolsFlag(t, frames[1], false)
 	if e.holder.Load().McpReg != reg {
 		t.Error("holder must keep the registry the engines were built with")
 	}
-	requireServerURL(t, reg, "http://127.0.0.1:34567/mcp")
+	requireHelperURL(t, reg, e)
+	pid1, _ := e.helperState(t)
 
-	e.fake.reply("ps --all --format json", strings.Replace(composePSReady, `"PublishedPort":34567`, `"PublishedPort":40001`, 1)+"\n", nil)
-	e.reconcile(t)
-	frames = e.serviceFrames(t, 6)
-	if svc := serviceOf(t, frames[5]); svc["state"] != "ready" || svc["hostPort"] != float64(40001) {
-		t.Errorf("sixth frame service = %v, want ready on 40001", svc)
+	killHelper(t, pid1)
+	waitForState(t, e.mgr, "crashed")
+	frames = e.serviceFrames(t, 3)
+	if svc := serviceOf(t, frames[2]); svc["state"] != "crashed" {
+		t.Fatalf("third frame = %v, want the crashed frame consumed", frames[2])
 	}
-	requireServerURL(t, reg, "http://127.0.0.1:40001/mcp")
+	e.reconcile(t)
+	frames = e.serviceFrames(t, 5)
+	pid2, port2 := e.helperState(t)
+	svc := serviceOf(t, frames[4])
+	if svc["state"] != "ready" || svc["hostPort"] != float64(port2) {
+		t.Errorf("fifth frame service = %v, want ready on the helper's %d", svc, port2)
+	}
+	if pid2 == pid1 {
+		t.Errorf("helper pid still %d, want a respawn", pid1)
+	}
+	requireServerURL(t, reg, "http://127.0.0.1:"+strconv.Itoa(port2)+"/mcp")
 	if e.holder.Load().McpReg != reg {
 		t.Error("a second ready must not replace the registry")
 	}
 }
 
-// Only ready/stopped touch MCP: a no-docker terminal state leaves the holder
-// alone and reports one frame.
+// Only ready/stopped touch MCP: a crashed terminal state leaves the holder
+// alone and reports the starting frame before it.
 func TestWireServices_NonReadyStateLeavesRegistryAlone(t *testing.T) {
-	e := newServicesEnv(t, &reload.Env{Cfg: &config.Config{}})
-	e.fake.reply("docker info", "", errors.New("Cannot connect to the Docker daemon"))
-	e.reconcile(t)
-	frames := e.serviceFrames(t, 1)
-	if svc := serviceOf(t, frames[0]); svc["state"] != "no-docker" || svc["error"] != "Cannot connect to the Docker daemon" {
-		t.Errorf("frame service = %v, want no-docker with the docker error", svc)
+	e := newServicesEnv(t, &reload.Env{Cfg: &config.Config{}}, "exit")
+	err := e.mgr.Reconcile(context.Background(), e.pieces(t))
+	const wantErr = "exited: exit status 1; boom\n"
+	if err == nil || err.Error() != wantErr {
+		t.Fatalf("Reconcile = %v, want %q", err, wantErr)
 	}
-	requireToolsFlag(t, frames[0], false)
+	frames := e.serviceFrames(t, 2)
+	if svc := serviceOf(t, frames[0]); svc["state"] != "starting" {
+		t.Errorf("first frame service = %v, want starting", svc)
+	}
+	svc := serviceOf(t, frames[1])
+	if svc["state"] != "crashed" || svc["error"] != "exited: exit status 1; boom\n" {
+		t.Errorf("second frame service = %v, want crashed with the helper's exit", svc)
+	}
+	requireToolsFlag(t, frames[1], false)
 	if e.holder.Load().McpReg != nil {
 		t.Error("a non-ready state must not build a registry")
 	}
@@ -426,12 +434,12 @@ func TestWireServices_BusyRegistryDefersThenRegisters(t *testing.T) {
 	reg := newRegistry(t)
 	unlock := reg.LockReloadForTest()
 	defer unlock()
-	e := newServicesEnv(t, &reload.Env{Cfg: &config.Config{}, McpReg: reg})
+	e := newServicesEnv(t, &reload.Env{Cfg: &config.Config{}, McpReg: reg}, "")
 	started := time.Now() // REAL-TIME: the retry spacing is a lower bound on wall clock
 	e.reconcile(t)
-	frames := e.serviceFrames(t, 3)
-	if svc := serviceOf(t, frames[2]); svc["state"] != "ready" {
-		t.Fatalf("third frame = %v, want ready", frames[2])
+	frames := e.serviceFrames(t, 2)
+	if svc := serviceOf(t, frames[1]); svc["state"] != "ready" {
+		t.Fatalf("second frame = %v, want ready", frames[1])
 	}
 	if _, has := reg.GetConfigs()["plugin:apps:oc"]; has {
 		t.Error("a busy registry must not have received the server")
@@ -448,17 +456,23 @@ func TestWireServices_BusyRegistryDefersThenRegisters(t *testing.T) {
 	}
 
 	unlock()
-	e.fake.reply("ps --all --format json", strings.Replace(composePSReady, `"PublishedPort":34567`, `"PublishedPort":40001`, 1)+"\n", nil)
+	pid1, _ := e.helperState(t)
+	killHelper(t, pid1)
+	waitForState(t, e.mgr, "crashed")
+	e.serviceFrames(t, 3)
 	e.reconcile(t)
-	e.serviceFrames(t, 6)
-	requireServerURL(t, reg, "http://127.0.0.1:40001/mcp")
+	frames = e.serviceFrames(t, 5)
+	if svc := serviceOf(t, frames[4]); svc["state"] != "ready" {
+		t.Fatalf("fifth frame = %v, want ready", frames[4])
+	}
+	requireHelperURL(t, reg, e)
 }
 
 // A reload landing while the late sync runs keeps its own env fields: the
 // install swaps against what the holder holds at install time, not the
 // snapshot taken before the reconcile.
 func TestWireServices_LateInstallKeepsConcurrentEnv(t *testing.T) {
-	e := newServicesEnv(t, &reload.Env{Cfg: &config.Config{}})
+	e := newServicesEnv(t, &reload.Env{Cfg: &config.Config{}}, "")
 	freshCfg := &config.Config{}
 	prev := mcpSyncBeforeInstall
 	mcpSyncBeforeInstall = func() {
@@ -469,31 +483,32 @@ func TestWireServices_LateInstallKeepsConcurrentEnv(t *testing.T) {
 	}
 	t.Cleanup(func() { mcpSyncBeforeInstall = prev })
 	e.reconcile(t)
-	frames := e.serviceFrames(t, 3)
+	frames := e.serviceFrames(t, 2)
 	if e.holder.Load().Cfg != freshCfg {
 		t.Error("late install overwrote the env a reload landed meanwhile")
 	}
 	if e.holder.Load().McpReg == nil {
 		t.Error("late install left the holder without a registry")
 	}
-	requireToolsFlag(t, frames[2], true)
+	requireToolsFlag(t, frames[1], true)
+	requireHelperURL(t, e.holder.Load().McpReg, e)
 }
 
 // When the reload also installed a registry, the holder's wins: our fresh one
 // is closed and the servers replay onto the adopted one.
 func TestWireServices_LateInstallAdoptsConcurrentRegistry(t *testing.T) {
-	e := newServicesEnv(t, &reload.Env{Cfg: &config.Config{}})
+	e := newServicesEnv(t, &reload.Env{Cfg: &config.Config{}}, "")
 	other := newRegistry(t)
 	prev := mcpSyncBeforeInstall
 	mcpSyncBeforeInstall = func() { e.holder.Store(&reload.Env{Cfg: &config.Config{}, McpReg: other}) }
 	t.Cleanup(func() { mcpSyncBeforeInstall = prev })
 	e.reconcile(t)
-	frames := e.serviceFrames(t, 3)
+	frames := e.serviceFrames(t, 2)
 	if e.holder.Load().McpReg != other {
 		t.Error("holder must keep the registry a reload installed, not ours")
 	}
-	requireServerURL(t, other, "http://127.0.0.1:34567/mcp")
-	requireToolsFlag(t, frames[2], true)
+	requireHelperURL(t, other, e)
+	requireToolsFlag(t, frames[1], true)
 }
 
 // The late sync must survive plugin discovery failing since the Manager read
@@ -502,7 +517,7 @@ func TestWireServices_LateInstallAdoptsConcurrentRegistry(t *testing.T) {
 // Manager — still register, and the registry is installed.
 func TestWireServices_LateSyncSurvivesBrokenDiscovery(t *testing.T) {
 	logs := captureAppLogs(t)
-	e := newServicesEnv(t, &reload.Env{Cfg: &config.Config{}})
+	e := newServicesEnv(t, &reload.Env{Cfg: &config.Config{}}, "")
 	prev := syncPieces
 	syncPieces = func(string) ([]*plugins.PluginPieces, error) {
 		return nil, errors.New("plugins: discover: read dir: not a directory")
@@ -510,9 +525,9 @@ func TestWireServices_LateSyncSurvivesBrokenDiscovery(t *testing.T) {
 	t.Cleanup(func() { syncPieces = prev })
 
 	e.reconcile(t)
-	frames := e.serviceFrames(t, 3)
-	if svc := serviceOf(t, frames[2]); svc["state"] != "ready" {
-		t.Fatalf("third frame = %v, want ready", frames[2])
+	frames := e.serviceFrames(t, 2)
+	if svc := serviceOf(t, frames[1]); svc["state"] != "ready" {
+		t.Fatalf("second frame = %v, want ready", frames[1])
 	}
 	if n := len(logs.find("plugins: plugin mcp servers skipped")); n != 1 {
 		t.Errorf("discovery warnings = %d, want exactly 1", n)
@@ -521,20 +536,27 @@ func TestWireServices_LateSyncSurvivesBrokenDiscovery(t *testing.T) {
 	if reg == nil {
 		t.Fatal("late sync left the holder without a registry")
 	}
-	requireServerURL(t, reg, "http://127.0.0.1:34567/mcp")
+	requireHelperURL(t, reg, e)
 }
 
-// A discovery failure must neither sweep (an empty piece list would make every
-// managed container look orphaned) nor enqueue anything.
-func TestReconcileAllFromDisk_DiscoverFailureSweepsNothing(t *testing.T) {
+// A discovery failure must not enqueue anything (an empty piece list would
+// make stopTrackedNotIn stop the tracked plugin and the sweep see orphans):
+// no frame, the process untouched, one warning, and no docker command beyond
+// the one startup scan.
+func TestReconcileAllFromDisk_DiscoverFailureEnqueuesNothing(t *testing.T) {
 	logs := captureAppLogs(t)
-	e := newServicesEnv(t, &reload.Env{Cfg: &config.Config{}})
+	e := newServicesEnv(t, &reload.Env{Cfg: &config.Config{}}, "")
+	const scan = "ps -a --filter label=gbot.plugin"
+	// The fake is package-global and earlier Start-shaped tests called it:
+	// every assertion here is a delta against the count at entry.
+	scans0 := testDockerCLI.count(scan)
 	reconcileAllFromDisk(e.mgr)
 	waitForState(t, e.mgr, "ready")
-	if n := e.fake.count("ps -a --filter label=gbot.plugin"); n != 1 {
-		t.Fatalf("scan commands = %d, want exactly 1", n)
+	if scans := testDockerCLI.count(scan); scans != scans0+1 {
+		t.Fatalf("scan commands = %d, want exactly %d+1", scans, scans0)
 	}
-	before := len(e.fake.snapshot())
+	e.serviceFrames(t, 2)
+	pid1, port1 := e.helperState(t)
 
 	dir := filepath.Join(e.home, ".gbot", "plugins")
 	if err := os.Rename(dir, dir+".off"); err != nil {
@@ -543,12 +565,27 @@ func TestReconcileAllFromDisk_DiscoverFailureSweepsNothing(t *testing.T) {
 	if err := os.WriteFile(dir, []byte("not a dir"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	before := testDockerCLI.count(scan)
 	reconcileAllFromDisk(e.mgr)
-	time.Sleep(200 * time.Millisecond) // REAL-TIME: a queued job would issue docker calls within this window
-	if got := len(e.fake.snapshot()); got != before {
-		t.Errorf("commands after failed discover = %d, want %d (no sweep, no enqueue): %v", got, before, e.fake.snapshot()[before:])
+	time.Sleep(200 * time.Millisecond) // REAL-TIME: a queued job would show as a frame within this window
+	if got := len(e.sink.snapshot()); got != 2 {
+		t.Errorf("frames after the failed discover = %d, want still 2 (no stopped/crashed): %s", got, describeFrames(e.sink.snapshot()))
 	}
-	if n := len(logs.find("plugins: orphan scan skipped")); n != 1 {
+	if scans := testDockerCLI.count(scan); scans != before {
+		t.Errorf("scan commands after the failed discover = %d, want %d (no sweep, no enqueue)", scans, before)
+	}
+	if st, ok := e.mgr.State("apps", "oc"); !ok || st.State != "ready" {
+		t.Errorf("State = %+v, %v; want still tracked and ready", st, ok)
+	}
+	resp, err := http.Get("http://127.0.0.1:" + strconv.Itoa(port1) + "/health") // REAL-TIME: real HTTP round trip
+	if err != nil {
+		t.Fatalf("GET /health: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Errorf("GET /health = %d, want the helper still serving", resp.StatusCode)
+	}
+	if n := len(logs.find("plugins: startup reconcile skipped")); n != 1 {
 		t.Errorf("skipped warnings = %d, want exactly 1", n)
 	}
 
@@ -559,25 +596,15 @@ func TestReconcileAllFromDisk_DiscoverFailureSweepsNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	reconcileAllFromDisk(e.mgr)
-	deadline := time.Now().Add(3 * time.Second)                            // REAL-TIME: async drain has no completion signal
-	for len(e.fake.snapshot()) < before+7 && time.Now().Before(deadline) { // REAL-TIME
-		time.Sleep(5 * time.Millisecond) // REAL-TIME
+	awaitIdle(t, e.mgr)
+	if got := len(e.sink.snapshot()); got != 2 {
+		t.Errorf("frames after the repaired discover = %d, want still 2 (the hot path re-emits an identical ready): %s", got, describeFrames(e.sink.snapshot()))
 	}
-	calls := e.fake.snapshot()
-	if len(calls) != before+7 {
-		t.Fatalf("commands = %d, want %d (one scan + one reconcile round)", len(calls), before+7)
+	if scans := testDockerCLI.count(scan); scans != before+1 {
+		t.Errorf("scan commands after the repaired discover = %d, want %d (one more sweep)", scans, before+1)
 	}
-	if !strings.HasPrefix(calls[before], "docker ps -a --filter label=gbot.plugin") {
-		t.Errorf("call %d = %q, want the orphan scan", before, calls[before])
-	}
-	compose := "docker compose -p gbot-plugin-apps -f " + filepath.Join(e.home, ".gbot", "plugins", "data", "apps", "services", "oc", "compose.yml")
-	for i, prefix := range []string{"docker info --format", "docker compose version --short", "docker image inspect", compose + " pull", compose + " up -d", compose + " ps --all"} {
-		if !strings.HasPrefix(calls[before+1+i], prefix) {
-			t.Errorf("call %d = %q, want prefix %q", before+1+i, calls[before+1+i], prefix)
-		}
-	}
-	if n := e.fake.count("ps -a --filter label=gbot.plugin"); n != 2 {
-		t.Errorf("scan commands = %d, want exactly 2", n)
+	if pid, _ := e.helperState(t); pid != pid1 {
+		t.Errorf("helper pid %d -> %d, want the same process", pid1, pid)
 	}
 }
 

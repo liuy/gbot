@@ -308,7 +308,11 @@ func assertJobControlBackgroundJobOutlivesPtyLeader(t *testing.T) {
 // and $$ is the sleep's pid.
 func setsidEscapeCmd(pidFile, hold string) string {
 	q := strconv.Quote(pidFile)
-	return "setsid sh -c 'echo $$ > " + q + "; exec sleep " + hold + "' <&0 >&1 2>&2 & until [ -s " + q + " ]; do sleep 0.02; done; exit 0"
+	// The spin is bounded ($SECONDS): a killed test binary, or one failing
+	// before the pid file is written whose TempDir cleanup then deletes it,
+	// must leave a self-terminating shell behind — an unbounded spin on a
+	// vanished file outlives the run for hours (setsid orphan, unreapable).
+	return "setsid sh -c 'echo $$ > " + q + "; exec sleep " + hold + "' <&0 >&1 2>&2 & until [ -s " + q + " ] || [ $SECONDS -ge 10 ]; do sleep 0.02; done; exit 0"
 }
 
 // assertSetsidChildLeavesPtySession is the precondition of the

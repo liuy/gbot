@@ -1405,15 +1405,15 @@ func TestAppsProtocolManagedChain(t *testing.T) {
 	portStr, port := appsPort(t, url)
 	// The catalog pin is the whole config: nothing names a mode or an address.
 	e := loadApps(t, appsConfig(url, nil))
-	state := ServiceState{ID: "oc", State: "pulling"}
+	state := ServiceState{ID: "oc", State: "downloading"}
 	e.runner.SetServiceStateFn(func(plugin, id string) (ServiceState, bool) {
 		if plugin != "apps" || id != "oc" {
 			t.Errorf("serviceState(%q, %q), want (apps, oc)", plugin, id)
 		}
 		return state, true
 	})
-	const pending = `{"type":"status","service":{"id":"oc","state":"pulling"},"error":"service_pending"}`
-	e.runner.Notify(`{"type":"service","service":{"id":"oc","state":"pulling"}}`)
+	const pending = `{"type":"status","service":{"id":"oc","state":"downloading"},"error":"service_pending"}`
+	e.runner.Notify(`{"type":"service","service":{"id":"oc","state":"downloading"}}`)
 	e.want(t, pending)
 	e.send(`{"type":"status"}`)
 	e.wantNth(t, 2, pending)

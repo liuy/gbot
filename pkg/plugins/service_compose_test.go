@@ -2,6 +2,7 @@ package plugins
 
 import (
 	"encoding/json"
+	"errors"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -32,11 +33,37 @@ services:
             gbot.service: oc
 `
 
+// validComposeManifest is the valid container-shaped declaration the compose
+// tests mutate (the manifest tests' validServiceManifest stays binary).
+func validComposeManifest() *PluginManifest {
+	return &PluginManifest{
+		Name:    "apps",
+		Version: "0.2.0",
+		Services: map[string]*ServiceSpec{
+			"oc": {
+				Image:  "ghcr.io/oomol-lab/open-connector:v1.11.0",
+				Volume: &ServiceVolume{From: "${GBOT_PLUGIN_DATA}/oc-data", To: "/app/data"},
+				Env: map[string]string{
+					"OOMOL_CONNECT_ADMIN_TOKEN":   "${secret:adminToken}",
+					"OOMOL_CONNECT_RUNTIME_TOKEN": "${secret:runtimeToken}",
+					"OOMOL_CONNECT_ORIGIN":        "${service.oc.proxyOrigin}",
+				},
+				Ports:    []ServicePort{{Container: 3000, HostIP: "127.0.0.1"}},
+				Console:  &ServiceConsole{Port: 3000, Token: "adminToken"},
+				KeepData: true,
+			},
+		},
+		McpServers: map[string]json.RawMessage{
+			"oc": json.RawMessage(`{"type":"http","mode":"code","url":"http://127.0.0.1:${service.oc.hostPort}/mcp","headers":{"Authorization":"Bearer ${secret:runtimeToken}"}}`),
+		},
+	}
+}
+
 func TestRenderCompose_D1Shape(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	dataDir := PluginDataDir("apps")
-	m := validServiceManifest()
+	m := validComposeManifest()
 	out, err := renderCompose("gbot-plugin-test-apps", "apps", "oc", m.Services["oc"], dataDir, 1000, 1000)
 	if err != nil {
 		t.Fatalf("renderCompose: %v", err)
@@ -77,7 +104,7 @@ func TestRenderCompose_D1Shape(t *testing.T) {
 func TestRenderCompose_ExtraBindingsAndNoSecrets(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	dataDir := PluginDataDir("apps")
-	m := validServiceManifest()
+	m := validComposeManifest()
 	m.Services["oc"].Ports = append(m.Services["oc"].Ports,
 		ServicePort{Container: 3000, HostIP: "100.127.196.67", HostPort: 3000},
 		ServicePort{Container: 8080, HostIP: "::1"},
@@ -101,7 +128,7 @@ func TestRenderCompose_ExtraBindingsAndNoSecrets(t *testing.T) {
 	}
 
 	// A service without a volume renders no volumes key at all.
-	m = validServiceManifest()
+	m = validComposeManifest()
 	m.Services["oc"].Volume = nil
 	out, err = renderCompose("gbot-plugin-test-apps", "apps", "oc", m.Services["oc"], dataDir, 1000, 1000)
 	if err != nil {
@@ -120,7 +147,7 @@ func TestRenderCompose_ExtraBindingsAndNoSecrets(t *testing.T) {
 }
 
 func TestRenderEnvFile(t *testing.T) {
-	m := validServiceManifest()
+	m := validComposeManifest()
 	got := string(renderEnvFile(m.Services["oc"], map[string]string{
 		"OOMOL_CONNECT_ADMIN_TOKEN":   "A1",
 		"OOMOL_CONNECT_ORIGIN":        "http://127.0.0.1:41001",
@@ -185,6 +212,21 @@ func TestParseComposePS(t *testing.T) {
 	if _, err = parseComposePS("{not json"); err == nil || !strings.Contains(err.Error(), "parse compose ps line") {
 		t.Errorf("parseComposePS(invalid) = %v, want an error naming the line", err)
 	}
+	// %w keeps the decode error unwrappable for callers that classify it.
+	if _, err = parseComposePS("{not json"); err == nil || errors.Unwrap(err) == nil {
+		t.Errorf("parseComposePS(invalid) unwrapped = %v, want the json error", err)
+	}
+
+	// The scanner buffer is load-bearing on both sides: a 3.5MB line fits
+	// under the 4MB cap and fails as JSON; a 4.5MB line trips bufio's cap.
+	line35 := "{\"bad\"," + strings.Repeat(" ", 3*1024*1024) + "}"
+	if _, err = parseComposePS(line35 + "\n"); err == nil || !strings.Contains(err.Error(), "parse compose ps line") {
+		t.Errorf("parseComposePS(3.5MB invalid line) = %v, want the line-named json error", err)
+	}
+	line45 := strings.Repeat(" ", 4*1024*1024+1024)
+	if _, err = parseComposePS(line45 + "\n"); err == nil || !strings.Contains(err.Error(), "token too long") {
+		t.Errorf("parseComposePS(4.5MB line) = %v, want bufio's token-too-long error", err)
+	}
 }
 
 func TestPickServiceEntry(t *testing.T) {
@@ -230,6 +272,27 @@ func TestPickHostPort(t *testing.T) {
 	if _, err = pickHostPort(entry(), 3000); err == nil || !strings.Contains(err.Error(), "no loopback publisher for port 3000") {
 		t.Errorf("pickHostPort without publishers = %v, want the no-publisher error", err)
 	}
+
+	// Boundaries of the published port and of the Int64 parse are each
+	// load-bearing: 1 and 65535 pass, 0 and 65536 fail, a non-numeric
+	// TargetPort is skipped even when every other field matches.
+	got, err = pickHostPort(entry(publisher{URL: "127.0.0.1", TargetPort: "3000", PublishedPort: "1", Protocol: "tcp"}), 3000)
+	if err != nil || got != 1 {
+		t.Errorf("pickHostPort(1) = %d, %v; want 1", got, err)
+	}
+	got, err = pickHostPort(entry(publisher{URL: "127.0.0.1", TargetPort: "3000", PublishedPort: "65535", Protocol: "tcp"}), 3000)
+	if err != nil || got != 65535 {
+		t.Errorf("pickHostPort(65535) = %d, %v; want 65535", got, err)
+	}
+	if _, err = pickHostPort(entry(publisher{URL: "127.0.0.1", TargetPort: "3000", PublishedPort: "0", Protocol: "tcp"}), 3000); err == nil {
+		t.Errorf("pickHostPort(0) = nil error, want the no-publisher error")
+	}
+	if _, err = pickHostPort(entry(publisher{URL: "127.0.0.1", TargetPort: "3000", PublishedPort: "65536", Protocol: "tcp"}), 3000); err == nil {
+		t.Errorf("pickHostPort(65536) = nil error, want the no-publisher error")
+	}
+	if _, err = pickHostPort(entry(publisher{URL: "127.0.0.1", TargetPort: "abc", PublishedPort: "34567", Protocol: "tcp"}), 3000); err == nil {
+		t.Errorf("pickHostPort(non-numeric TargetPort) = nil error, want the no-publisher error")
+	}
 }
 
 func TestParseOrphanPS(t *testing.T) {
@@ -246,14 +309,14 @@ func TestParseOrphanPS(t *testing.T) {
 	}
 }
 
-// The apps fixture used by the Manager tests parses as a valid manifest.
-func TestAppsServiceManifestFixtureIsValid(t *testing.T) {
+// The container fixture used by the compose Manager tests parses as a valid manifest.
+func TestAppsContainerManifestFixtureIsValid(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	var m PluginManifest
-	if err := json.Unmarshal([]byte(appsServiceManifestJSON), &m); err != nil {
+	if err := json.Unmarshal([]byte(appsContainerManifestJSON), &m); err != nil {
 		t.Fatalf("unmarshal fixture: %v", err)
 	}
-	if err := m.validate(filepath.Join(t.TempDir(), "apps")); err != nil {
+	if err := m.validate(appsRootDir(t)); err != nil {
 		t.Fatalf("fixture validate = %v", err)
 	}
 }

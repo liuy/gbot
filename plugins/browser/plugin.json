@@ -1,6 +1,6 @@
 {
   "name": "browser",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Structured browser control: accessibility-first snapshots, ref-based interaction, session persistence, live view",
   "skills": "./skills/",
   "repls": "./repls/",
@@ -9,17 +9,15 @@
   "mcpServers": {
     "playwright": {
       "mode": "code",
-      "command": "npx",
+      "command": "node",
       "args": [
-        "-y",
-        "@playwright/mcp@0.0.83",
+        "${GBOT_PLUGIN_ROOT}/node_modules/@playwright/mcp/cli.js",
         "--config",
         "${GBOT_PLUGIN_ROOT}/plugin.json",
         "--caps=devtools",
         "--console-level=info",
         "--snapshot-mode",
         "full",
-        "--proxy-server=http://localhost:10809",
         "--user-data-dir=${GBOT_CACHE_DIR}/ms-playwright-mcp/profile",
         "--headless",
         "--idle-timeout=0",
@@ -28,7 +26,21 @@
         "Pixel 8",
         "--output-dir",
         "${GBOT_CACHE_DIR}/traces/browser"
-      ]
+      ],
+      "env": {
+        "PLAYWRIGHT_MCP_PROXY_SERVER": "${GBOT_PROXY}"
+      }
+    }
+  },
+  "platforms": {
+    "windows": {
+      "mcpServers": {
+        "playwright": {
+          "env": {
+            "PLAYWRIGHT_MCP_BROWSER": "msedge"
+          }
+        }
+      }
     }
   },
   "browser": {

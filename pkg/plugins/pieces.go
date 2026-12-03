@@ -74,12 +74,12 @@ func LoadPluginPieces(pluginsDir string) ([]*PluginPieces, error) {
 
 // LoadPluginPiecesTolerant is the pieces source for the service Manager:
 // a plugin whose config.json or hooks.json is broken must still appear here,
-// or the Manager would mistake its containers for orphans (the boot path
-// runs such a plugin with nil config/hooks). A plugin that fails for another
-// reason is skipped with a warning. Discovery failures are returned: an empty
-// list read as "no plugins" would make every managed container look orphaned.
-// A disabled plugin is dropped like in LoadPluginPieces, which is what stops
-// its containers on the next reconcile.
+// or the Manager would mistake it for uninstalled and stop its process (the
+// boot path runs such a plugin with nil config/hooks). A plugin that fails
+// for another reason is skipped with a warning. Discovery failures are
+// returned: an empty list read as "no plugins" would make every tracked
+// plugin look gone. A disabled plugin is dropped like in LoadPluginPieces,
+// which is what stops its process on the next reconcile.
 func LoadPluginPiecesTolerant(pluginsDir string) ([]*PluginPieces, error) {
 	pluginList, err := discoverPieces(pluginsDir)
 	if err != nil {

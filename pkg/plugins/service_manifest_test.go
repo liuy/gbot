@@ -14,18 +14,26 @@ import (
 func validServiceManifest() *PluginManifest {
 	return &PluginManifest{
 		Name:    "apps",
-		Version: "0.2.0",
+		Version: "0.3.0",
 		Services: map[string]*ServiceSpec{
 			"oc": {
-				Image:  "ghcr.io/oomol-lab/open-connector:v1.11.0",
-				Volume: &ServiceVolume{From: "${GBOT_PLUGIN_DATA}/oc-data", To: "/app/data"},
+				Binary: &ServiceBinary{
+					Name:       "open-connector",
+					Version:    "v1.11.0",
+					URL:        "https://github.com/oomol-lab/open-connector/releases/download/v1.11.0/open-connector-${OS}-${ARCH}${EXE}",
+					SHA256Sums: "https://github.com/oomol-lab/open-connector/releases/download/v1.11.0/SHA256SUMS",
+				},
 				Env: map[string]string{
+					"PORT":                        "${service.oc.hostPort}",
+					"HOST":                        "127.0.0.1",
+					"OOMOL_CONNECT_DATA_DIR":      "${service.oc.dataDir}",
 					"OOMOL_CONNECT_ADMIN_TOKEN":   "${secret:adminToken}",
 					"OOMOL_CONNECT_RUNTIME_TOKEN": "${secret:runtimeToken}",
 					"OOMOL_CONNECT_ORIGIN":        "${service.oc.proxyOrigin}",
 				},
-				Ports:    []ServicePort{{Container: 3000, HostIP: "127.0.0.1"}},
-				Console:  &ServiceConsole{Port: 3000, Token: "adminToken"},
+				Health:   "/health",
+				DataDir:  "oc-data",
+				Console:  &ServiceConsole{Token: "adminToken"},
 				KeepData: true,
 			},
 		},
@@ -42,8 +50,102 @@ func appsRootDir(t *testing.T) string {
 	return filepath.Join(t.TempDir(), "apps")
 }
 
-func TestManifestValidate_AcceptsD1Shape(t *testing.T) {
+// The container shape validates through the same entry point: ports, volume
+// and console.port rules are its own, and exactly one of binary/image passes.
+func TestManifestValidate_ContainerShapeAndKindExclusivity(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
+	if err := validComposeManifest().validate(appsRootDir(t)); err != nil {
+		t.Fatalf("validate(container) = %v, want nil", err)
+	}
+	// The port boundaries themselves are valid: container 1 and 65535, host
+	// port 0 (docker picks) and 65535, an IPv6 extra binding.
+	valid := validComposeManifest()
+	valid.Services["oc"].Ports = []ServicePort{
+		{Container: 1, HostIP: "127.0.0.1"},
+		{Container: 65535, HostIP: "100.127.196.67", HostPort: 65535},
+		{Container: 8080, HostIP: "::1"},
+	}
+	valid.Services["oc"].Console = nil
+	if err := valid.validate(appsRootDir(t)); err != nil {
+		t.Fatalf("validate(boundary ports) = %v, want nil", err)
+	}
+	cases := []struct {
+		name   string
+		mutate func(m *PluginManifest)
+		want   string
+	}{
+		{"binary and image together", func(m *PluginManifest) {
+			m.Services["oc"].Binary = &ServiceBinary{Name: "oc", Version: "v1", URL: "https://x/oc", SHA256Sums: "https://x/S"}
+		}, "binary and image are mutually exclusive"},
+		{"neither binary nor image", func(m *PluginManifest) {
+			m.Services["oc"].Image = ""
+		}, "binary or image is required"},
+		{"no ports", func(m *PluginManifest) {
+			m.Services["oc"].Ports = nil
+		}, "ports[0] is required"},
+		{"console.port mismatch", func(m *PluginManifest) {
+			m.Services["oc"].Console.Port = 3001
+		}, "console.port 3001 must equal ports[0].container 3000"},
+		{"hostPort in env", func(m *PluginManifest) {
+			m.Services["oc"].Env["PORT"] = "${service.oc.hostPort}"
+		}, "cannot use ${service.oc.hostPort}"},
+		{"volume outside data dir", func(m *PluginManifest) {
+			m.Services["oc"].Volume.From = "${GBOT_PLUGIN_DATA}/../elsewhere"
+		}, "volume.from must be inside"},
+		{"volume.from relative", func(m *PluginManifest) {
+			m.Services["oc"].Volume.From = "oc-data"
+		}, "volume.from must be an absolute path"},
+		{"volume.to relative", func(m *PluginManifest) {
+			m.Services["oc"].Volume.To = "app/data"
+		}, "volume.to must be an absolute path"},
+		{"ports[0] container 0", func(m *PluginManifest) {
+			m.Services["oc"].Ports[0].Container = 0
+		}, "ports[0].container 0 must be 1-65535"},
+		{"ports[0] container 65536", func(m *PluginManifest) {
+			m.Services["oc"].Ports[0].Container = 65536
+		}, "ports[0].container 65536 must be 1-65535"},
+		{"ports[0] hostPort -1", func(m *PluginManifest) {
+			m.Services["oc"].Ports[0].HostPort = -1
+		}, "ports[0].hostPort -1 must be 0 or 1-65535"},
+		{"ports[0] hostPort 65536", func(m *PluginManifest) {
+			m.Services["oc"].Ports[0].HostPort = 65536
+		}, "ports[0].hostPort 65536 must be 0 or 1-65535"},
+		{"ports[0] hostIp not loopback", func(m *PluginManifest) {
+			m.Services["oc"].Ports[0].HostIP = "10.0.0.1"
+		}, "ports[0].hostIp must be 127.0.0.1 (probed on loopback)"},
+		{"ports[0] hostIp not an IP at all", func(m *PluginManifest) {
+			m.Services["oc"].Ports[0].HostIP = "bogus"
+		}, "ports[0].hostIp must be 127.0.0.1 (probed on loopback)"},
+		{"ports[1] hostIp not an IP", func(m *PluginManifest) {
+			m.Services["oc"].Ports = append(m.Services["oc"].Ports, ServicePort{Container: 8080, HostIP: "bogus"})
+		}, "ports[1].hostIp \"bogus\" is not an IP address"},
+		{"unknown placeholder in env", func(m *PluginManifest) {
+			m.Services["oc"].Env["X"] = "${service.oc.bogus}"
+		}, "unknown placeholder"},
+		{"cross-service env reference", func(m *PluginManifest) {
+			m.Services["oc"].Env["X"] = "${service.other.proxyPort}"
+		}, "may only reference its own service"},
+		{"second service invalid", func(m *PluginManifest) {
+			m.Services["zz"] = &ServiceSpec{Image: "img"}
+		}, "service zz: ports[0] is required"},
+		{"env quote", func(m *PluginManifest) {
+			m.Services["oc"].Env["X"] = "a'b"
+		}, "must be a single line without quotes"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			m := validComposeManifest()
+			tc.mutate(m)
+			err := m.validate(appsRootDir(t))
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("validate = %v, want error containing %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestManifestValidate_AcceptsProcessShape(t *testing.T) {
+	setHome(t, t.TempDir())
 	m := validServiceManifest()
 	if err := m.validate(appsRootDir(t)); err != nil {
 		t.Fatalf("validate = %v, want nil", err)
@@ -54,18 +156,66 @@ func TestManifestValidate_AcceptsD1Shape(t *testing.T) {
 }
 
 func TestManifestValidate_Rejects(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	setHome(t, t.TempDir())
 	cases := []struct {
 		name   string
 		mutate func(m *PluginManifest)
 		want   string
 	}{
-		{"ports[0] on all interfaces", func(m *PluginManifest) {
-			m.Services["oc"].Ports[0].HostIP = "0.0.0.0"
-		}, "must be 127.0.0.1"},
-		{"console port mismatch", func(m *PluginManifest) {
-			m.Services["oc"].Console.Port = 3001
-		}, "console.port 3001 must equal ports[0].container 3000"},
+		{"nil binary", func(m *PluginManifest) {
+			m.Services["oc"].Binary = nil
+		}, "service oc: binary or image is required"},
+		{"binary name with a separator", func(m *PluginManifest) {
+			m.Services["oc"].Binary.Name = "open/connector"
+		}, `service oc: binary.name must be a file name, got "open/connector"`},
+		{"empty binary version", func(m *PluginManifest) {
+			m.Services["oc"].Binary.Version = ""
+		}, `service oc: binary.version must be a file name, got ""`},
+		{"relative binary url", func(m *PluginManifest) {
+			m.Services["oc"].Binary.URL = "/releases/download/v1/open-connector"
+		}, "service oc: binary.url must be an http(s) URL"},
+		{"ftp binary url", func(m *PluginManifest) {
+			m.Services["oc"].Binary.URL = "ftp://x/open-connector"
+		}, "service oc: binary.url must be an http(s) URL"},
+		{"hostless binary url", func(m *PluginManifest) {
+			m.Services["oc"].Binary.URL = "https:///open-connector"
+		}, "service oc: binary.url must be an http(s) URL"},
+		{"relative sums url", func(m *PluginManifest) {
+			m.Services["oc"].Binary.SHA256Sums = "SHA256SUMS"
+		}, "service oc: binary.sha256sums must be an http(s) URL"},
+		{"unknown url token", func(m *PluginManifest) {
+			m.Services["oc"].Binary.URL = "https://x/open-connector-${FOO}"
+		}, "service oc: binary.url: unknown placeholder ${FOO}"},
+		{"unknown token after a known one", func(m *PluginManifest) {
+			m.Services["oc"].Binary.URL = "https://x/open-connector-${OS}-${FOO}"
+		}, "service oc: binary.url: unknown placeholder ${FOO}"},
+		{"health without a slash", func(m *PluginManifest) {
+			m.Services["oc"].Health = "health"
+		}, `service oc: health must be a path starting with /, got "health"`},
+		{"health as a url", func(m *PluginManifest) {
+			m.Services["oc"].Health = "http://127.0.0.1:1/health"
+		}, `service oc: health must be a path starting with /, got "http://127.0.0.1:1/health"`},
+		{"health with a scheme inside the path", func(m *PluginManifest) {
+			m.Services["oc"].Health = "/proxy://callback"
+		}, `service oc: health must be a path starting with /, got "/proxy://callback"`},
+		{"empty env key", func(m *PluginManifest) {
+			m.Services["oc"].Env[""] = "x"
+		}, "service oc: env key must not be empty"},
+		{"dataDir placeholder without a dataDir", func(m *PluginManifest) {
+			m.Services["oc"].DataDir = ""
+		}, "service oc: env OOMOL_CONNECT_DATA_DIR: ${service.oc.dataDir} needs a dataDir declaration"},
+		{"other service in env", func(m *PluginManifest) {
+			m.Services["oc"].Env["X"] = "${service.other.proxyPort}"
+		}, "may only reference its own service, got ${service.other.proxyPort}"},
+		{"unknown field in env", func(m *PluginManifest) {
+			m.Services["oc"].Env["X"] = "${service.oc.image}"
+		}, "unknown placeholder ${service.oc.image}"},
+		{"console token undeclared", func(m *PluginManifest) {
+			m.Services["oc"].Console.Token = "nope"
+		}, `console.token "nope" is not declared`},
+		{"nil service", func(m *PluginManifest) {
+			m.Services["oc2"] = nil
+		}, "service oc2: empty declaration"},
 		{"secret typo in mcp", func(m *PluginManifest) {
 			m.McpServers["oc"] = json.RawMessage(`{"type":"http","url":"http://127.0.0.1:1/mcp","headers":{"Authorization":"Bearer ${secret:typo}"}}`)
 		}, "${secret:typo}"},
@@ -75,54 +225,6 @@ func TestManifestValidate_Rejects(t *testing.T) {
 		{"secret typo after a valid one", func(m *PluginManifest) {
 			m.McpServers["oc"] = json.RawMessage(`{"type":"http","url":"http://127.0.0.1:1/mcp","headers":{"A":"${secret:runtimeToken}","B":"${secret:typo}"}}`)
 		}, "${secret:typo}"},
-		{"quote in env", func(m *PluginManifest) {
-			m.Services["oc"].Env["X"] = "a'b"
-		}, "env X must be a single line without quotes"},
-		{"newline in env", func(m *PluginManifest) {
-			m.Services["oc"].Env["X"] = "a\nb"
-		}, "env X must be a single line without quotes"},
-		{"relative volume.from", func(m *PluginManifest) {
-			m.Services["oc"].Volume.From = "oc-data"
-		}, "volume.from must be an absolute path"},
-		{"relative volume.to", func(m *PluginManifest) {
-			m.Services["oc"].Volume.To = "data"
-		}, "volume.to must be an absolute path"},
-		{"hostPort in env", func(m *PluginManifest) {
-			m.Services["oc"].Env["X"] = "${service.oc.hostPort}"
-		}, "cannot use ${service.oc.hostPort}"},
-		{"hostPort after a valid ref in env", func(m *PluginManifest) {
-			m.Services["oc"].Env["X"] = "${service.oc.proxyPort} ${service.oc.hostPort}"
-		}, "cannot use ${service.oc.hostPort}"},
-		{"other service in env", func(m *PluginManifest) {
-			m.Services["oc"].Env["X"] = "${service.other.proxyPort}"
-		}, "may only reference its own service, got ${service.other.proxyPort}"},
-		{"unknown field in env", func(m *PluginManifest) {
-			m.Services["oc"].Env["X"] = "${service.oc.image}"
-		}, "unknown placeholder ${service.oc.image}"},
-		{"extra port bad ip", func(m *PluginManifest) {
-			m.Services["oc"].Ports = append(m.Services["oc"].Ports, ServicePort{Container: 1, HostIP: "notanip"})
-		}, `ports[1].hostIp "notanip" is not an IP address`},
-		{"extra port v6 ok field range", func(m *PluginManifest) {
-			m.Services["oc"].Ports = append(m.Services["oc"].Ports, ServicePort{Container: 70000, HostIP: "::1"})
-		}, "ports[1].container 70000 must be 1-65535"},
-		{"container port zero", func(m *PluginManifest) {
-			m.Services["oc"].Ports[0].Container = 0
-		}, "ports[0].container 0 must be 1-65535"},
-		{"host port out of range", func(m *PluginManifest) {
-			m.Services["oc"].Ports = append(m.Services["oc"].Ports, ServicePort{Container: 80, HostIP: "127.0.0.1", HostPort: 70000})
-		}, "ports[1].hostPort 70000 must be 0 or 1-65535"},
-		{"image missing", func(m *PluginManifest) {
-			m.Services["oc"].Image = ""
-		}, "image is required"},
-		{"ports missing", func(m *PluginManifest) {
-			m.Services["oc"].Ports = nil
-		}, "ports[0] is required"},
-		{"console token undeclared", func(m *PluginManifest) {
-			m.Services["oc"].Console.Token = "nope"
-		}, `console.token "nope" is not declared`},
-		{"nil service", func(m *PluginManifest) {
-			m.Services["oc2"] = nil
-		}, "service oc2: empty declaration"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -139,21 +241,76 @@ func TestManifestValidate_Rejects(t *testing.T) {
 	}
 }
 
-func TestManifestValidate_ExtraPortsAndV6Accepted(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+// A service without a console validates: the nil check must short-circuit
+// before the token lookup, not dereference the missing console.
+func TestManifestValidate_ConsoleLessService(t *testing.T) {
+	setHome(t, t.TempDir())
 	m := validServiceManifest()
-	m.Services["oc"].Ports = append(m.Services["oc"].Ports,
-		ServicePort{Container: 3000, HostIP: "100.127.196.67", HostPort: 3000},
-		ServicePort{Container: 8080, HostIP: "::1"})
+	m.Services["oc"].Console = nil
 	if err := m.validate(appsRootDir(t)); err != nil {
-		t.Fatalf("validate = %v, want nil for extra loopback and IPv6 bindings", err)
+		t.Fatalf("validate without a console = %v, want nil", err)
+	}
+}
+
+// http is a first-class scheme for the binary URLs: the packaging script and
+// make install fetch over it (the daemon never does).
+func TestManifestValidate_HTTPBinaryURLsAccepted(t *testing.T) {
+	setHome(t, t.TempDir())
+	m := validServiceManifest()
+	m.Services["oc"].Binary.URL = "http://mirror.internal/open-connector-${OS}-${ARCH}${EXE}"
+	m.Services["oc"].Binary.SHA256Sums = "http://mirror.internal/SHA256SUMS"
+	if err := m.validate(appsRootDir(t)); err != nil {
+		t.Fatalf("validate with http binary URLs = %v, want nil", err)
+	}
+}
+
+// A secret with a quote is legal now that values travel through exec env
+// and headers; only control characters are refused.
+func TestManifestValidate_AcceptsQuotesInEnv(t *testing.T) {
+	setHome(t, t.TempDir())
+	m := validServiceManifest()
+	m.Services["oc"].Env["X"] = "it's fine \"too\""
+	if err := m.validate(appsRootDir(t)); err != nil {
+		t.Fatalf("validate = %v, want nil for quoted env values", err)
+	}
+}
+
+func TestManifestValidate_DataDirRules(t *testing.T) {
+	setHome(t, t.TempDir())
+	// filepath.Join keeps the nested case a clean path on every OS; a name
+	// that merely starts with two dots is not a parent reference.
+	for _, d := range []string{"oc-data", filepath.Join("oc-data", "nested"), "a.b_c-d", "..hidden"} {
+		m := validServiceManifest()
+		m.Services["oc"].DataDir = d
+		if err := m.validate(appsRootDir(t)); err != nil {
+			t.Errorf("dataDir %q: validate = %v, want nil", d, err)
+		}
+	}
+	for _, d := range []string{"../x", "/abs", "a/../b", "a/./b", ".", "..", "${GBOT_PLUGIN_DATA}/x"} {
+		m := validServiceManifest()
+		m.Services["oc"].DataDir = d
+		err := m.validate(appsRootDir(t))
+		if err == nil {
+			t.Errorf("dataDir %q: validate = nil, want error", d)
+			continue
+		}
+		if !strings.Contains(err.Error(), "dataDir must be a clean relative path") {
+			t.Errorf("dataDir %q: validate = %q, want the clean-relative-path rule", d, err.Error())
+		}
+	}
+	// Absent is fine when nothing references it.
+	m := validServiceManifest()
+	m.Services["oc"].DataDir = ""
+	delete(m.Services["oc"].Env, "OOMOL_CONNECT_DATA_DIR")
+	if err := m.validate(appsRootDir(t)); err != nil {
+		t.Errorf("validate without a dataDir = %v, want nil", err)
 	}
 }
 
 // Every placeholder in a value counts: the console token may be declared as
 // the second secret on a line.
 func TestManifestValidate_EveryPlaceholderInAValueCounts(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	setHome(t, t.TempDir())
 	m := validServiceManifest()
 	delete(m.Services["oc"].Env, "OOMOL_CONNECT_ADMIN_TOKEN")
 	m.Services["oc"].Env["X"] = "${secret:zzz} ${secret:adminToken}"
@@ -179,46 +336,15 @@ func TestManifestValidate_NoServicesIsNoop(t *testing.T) {
 	}
 }
 
-// volume.from must be a strict descendant of the plugin data dir, after
-// ${GBOT_PLUGIN_DATA} expansion and lexical cleaning.
-func TestManifestValidate_VolumeFromInsideDataDir(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	dataDir := PluginDataDir("apps")
-
-	rejected := []string{"/etc", "${GBOT_PLUGIN_DATA}/../other/x", dataDir, dataDir + "/oc-data/../.."}
-	for _, from := range rejected {
-		m := validServiceManifest()
-		m.Services["oc"].Volume.From = from
-		err := m.validate(appsRootDir(t))
-		if err == nil {
-			t.Errorf("volume.from %q: validate = nil, want error", from)
-			continue
-		}
-		if !strings.Contains(err.Error(), "volume.from must be inside "+dataDir) {
-			t.Errorf("volume.from %q: validate = %q, want it to contain the data dir", from, err.Error())
-		}
-	}
-
-	accepted := []string{"${GBOT_PLUGIN_DATA}/oc-data", filepath.Join(dataDir, "oc-data", "sub", "..", "sub2"), dataDir + "/oc-data/./sub"}
-	for _, from := range accepted {
-		m := validServiceManifest()
-		m.Services["oc"].Volume.From = from
-		if err := m.validate(appsRootDir(t)); err != nil {
-			t.Errorf("volume.from %q: validate = %v, want nil", from, err)
-		}
-	}
-}
-
 // LoadManifest must run validate: an invalid services block fails the plugin
 // like a malformed plugin.json does.
 func TestLoadManifest_RejectsInvalidServices(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	setHome(t, t.TempDir())
 	root := filepath.Join(t.TempDir(), "apps")
 	if err := os.MkdirAll(root, 0o755); err != nil {
 		t.Fatalf("mkdir %s: %v", root, err)
 	}
-	bad := `{"name":"apps","version":"0.2.0","services":{"oc":{"image":"img","ports":[{"container":3000,"hostIp":"0.0.0.0"}]}}}`
+	bad := `{"name":"apps","version":"0.3.0","services":{"oc":{"binary":{"name":"oc","version":"v1","url":"https://x/oc","sha256sums":"https://x/SHA256SUMS"},"health":"health"}}}`
 	if err := os.WriteFile(filepath.Join(root, "plugin.json"), []byte(bad), 0o644); err != nil {
 		t.Fatalf("write plugin.json: %v", err)
 	}
@@ -226,8 +352,8 @@ func TestLoadManifest_RejectsInvalidServices(t *testing.T) {
 	if err == nil {
 		t.Fatalf("LoadManifest = %+v, want a validation error", m)
 	}
-	if !strings.HasPrefix(err.Error(), "validate manifest: ") || !strings.Contains(err.Error(), "must be 127.0.0.1") {
-		t.Errorf("LoadManifest error = %q, want a wrapped validation error naming ports[0]", err.Error())
+	if !strings.HasPrefix(err.Error(), "validate manifest: ") || !strings.Contains(err.Error(), "health must be a path") {
+		t.Errorf("LoadManifest error = %q, want a wrapped validation error naming health", err.Error())
 	}
 }
 
@@ -353,41 +479,22 @@ func TestSecretRefs(t *testing.T) {
 	}
 }
 
-// Port bounds are inclusive at both ends: 1 and 65535 are valid container
-// ports, 0 (docker picks) through 65535 are valid host ports.
-func TestManifestValidate_PortBoundaries(t *testing.T) {
+// A binary declaration with image-shape fields is dead config the daemon
+// would silently ignore — validation rejects it instead.
+func TestManifestValidate_BinaryShapeRejectsImageFields(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	accepted := []struct {
-		name string
-		port ServicePort
-	}{
-		{"container 1", ServicePort{Container: 1, HostIP: "127.0.0.1"}},
-		{"container 65535", ServicePort{Container: 65535, HostIP: "127.0.0.1"}},
-		{"host 65535", ServicePort{Container: 3000, HostIP: "127.0.0.1", HostPort: 65535}},
+	m := &PluginManifest{
+		Name: "apps",
+		Services: map[string]*ServiceSpec{"oc": {
+			Binary: &ServiceBinary{Name: "oc", Version: "v1", URL: "https://x/oc", SHA256Sums: "https://x/S"},
+			Volume: &ServiceVolume{From: "/x", To: "/app/data"},
+			Ports:  []ServicePort{{Container: 3000, HostIP: "127.0.0.1"}},
+			Env:    map[string]string{"PORT": "${service.oc.hostPort}"},
+			Health: "/health",
+		}},
 	}
-	for _, tc := range accepted {
-		m := validServiceManifest()
-		m.Services["oc"].Ports = []ServicePort{tc.port}
-		m.Services["oc"].Console.Port = tc.port.Container
-		if err := m.validate(appsRootDir(t)); err != nil {
-			t.Errorf("%s: validate = %v, want nil", tc.name, err)
-		}
-	}
-	rejected := []struct {
-		name string
-		port ServicePort
-		want string
-	}{
-		{"container 65536", ServicePort{Container: 65536, HostIP: "127.0.0.1"}, "ports[0].container 65536 must be 1-65535"},
-		{"host -1", ServicePort{Container: 3000, HostIP: "127.0.0.1", HostPort: -1}, "ports[0].hostPort -1 must be 0 or 1-65535"},
-		{"host 65536", ServicePort{Container: 3000, HostIP: "127.0.0.1", HostPort: 65536}, "ports[0].hostPort 65536 must be 0 or 1-65535"},
-	}
-	for _, tc := range rejected {
-		m := validServiceManifest()
-		m.Services["oc"].Ports = []ServicePort{tc.port}
-		err := m.validate(appsRootDir(t))
-		if err == nil || !strings.Contains(err.Error(), tc.want) {
-			t.Errorf("%s: validate = %v, want error containing %q", tc.name, err, tc.want)
-		}
+	err := m.validate(appsRootDir(t))
+	if err == nil || !strings.Contains(err.Error(), "volume and ports belong to the image shape") {
+		t.Fatalf("validate(binary with volume/ports) = %v, want the image-shape fields error", err)
 	}
 }

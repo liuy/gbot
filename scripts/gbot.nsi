@@ -2,6 +2,16 @@
 !define APPVERSION "0.0.0"
 !define COMPANY "GBot"
 
+; The connector version the installer pre-fills; read from the apps manifest
+; by scripts/package-wails.sh so the two cannot drift.
+!ifndef OC_VERSION
+    !error "DOC_VERSION=<tag> is required (scripts/package-wails.sh passes it)"
+!endif
+
+; Solid LZMA: the bundle's Node and connector binaries barely compress under
+; zlib; the compile takes minutes instead.
+SetCompressor /SOLID lzma
+
 Name "GBot"
 OutFile "..\dist\gbot.exe"
 InstallDir "$PROGRAMFILES64\GBot"
@@ -40,7 +50,7 @@ Section "Install"
     ; %USERPROFILE%\.gbot\plugins. Mirror semantics — RMDir before each copy
     ; so files renamed or removed upstream never linger in the installed copy
     ; (matches the rm+cp install-plugin behavior on Linux). data/ is user
-    ; data (OC volumes/keys) and is never touched here.
+    ; data (OC data dir/secrets) and is never touched here.
     CreateDirectory "$PROFILE\.gbot"
     CreateDirectory "$PROFILE\.gbot\plugins"
     RMDir /r "$PROFILE\.gbot\plugins\apps"
@@ -52,6 +62,11 @@ Section "Install"
     RMDir /r "$PROFILE\.gbot\plugins\browser"
     SetOutPath "$PROFILE\.gbot\plugins\browser"
     File /r "..\build\staging\plugins\browser\*.*"
+
+    ; The connector ships beside node.exe in $INSTDIR\bin: only the elevated
+    ; installer writes it, and the daemon resolves it through GBOT_BIN_DIR.
+    SetOutPath "$INSTDIR\bin"
+    File "..\build\staging\oc-cache\bin\open-connector\${OC_VERSION}\open-connector.exe"
 
     ; Start Menu shortcut — runs gbot.exe -d (Wails GUI mode)
     CreateDirectory "$SMPROGRAMS\GBot"
@@ -67,6 +82,8 @@ Section "Install"
     EnVar::SetHKCU
     EnVar::AddValue "PATH" "$INSTDIR\bin"
     EnVar::AddValue "GBOT_BASH_PATH" "$INSTDIR\bin\bash.exe"
+    ; Where the daemon finds the connector binary (service_binary.go's lookup).
+    EnVar::AddValue "GBOT_BIN_DIR" "$INSTDIR\bin"
     SendMessage ${HWND_BROADCAST} ${WM_SETTINGCHANGE} 0 "STR:Environment" /TIMEOUT=5000
 
     ; Uninstaller
@@ -81,6 +98,7 @@ Section "Uninstall"
     EnVar::SetHKCU
     EnVar::DeleteValue "PATH" "$INSTDIR\bin"
     DeleteRegValue HKCU "Environment" "GBOT_BASH_PATH"
+    DeleteRegValue HKCU "Environment" "GBOT_BIN_DIR"
     SendMessage ${HWND_BROADCAST} ${WM_SETTINGCHANGE} 0 "STR:Environment" /TIMEOUT=5000
 
     ; Remove files
@@ -90,11 +108,12 @@ Section "Uninstall"
     RMDir /r "$INSTDIR\mingw64"
     RMDir /r "$INSTDIR\etc"
 
-    ; Remove plugin code dirs only: plugins\data (OC volumes/keys) and
+    ; Remove plugin code dirs only: plugins\data (OC data dir/secrets) and
     ; .gbot itself (settings/sessions live there) must survive the uninstall.
     RMDir /r "$PROFILE\.gbot\plugins\apps"
     RMDir /r "$PROFILE\.gbot\plugins\terminal"
     RMDir /r "$PROFILE\.gbot\plugins\browser"
+
 
     ; Remove shortcuts
     Delete "$SMPROGRAMS\GBot\GBot.lnk"

@@ -1,6 +1,6 @@
 {
   "name": "apps",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Open Connector app gateway: search, inspect and run connected SaaS actions",
   "skills": "./skills/",
   "repls": "./repls/",
@@ -8,24 +8,23 @@
   "protocol": "./protocol.js",
   "services": {
     "oc": {
-      "image": "ghcr.io/oomol-lab/open-connector:v1.11.0",
-      "volume": {
-        "from": "${GBOT_PLUGIN_DATA}/oc-data",
-        "to": "/app/data"
+      "binary": {
+        "name": "open-connector",
+        "version": "v1.11.0",
+        "url": "https://github.com/oomol-lab/open-connector/releases/download/v1.11.0/open-connector-${OS}-${ARCH}${EXE}",
+        "sha256sums": "https://github.com/oomol-lab/open-connector/releases/download/v1.11.0/SHA256SUMS"
       },
       "env": {
+        "PORT": "${service.oc.hostPort}",
+        "HOST": "127.0.0.1",
+        "OOMOL_CONNECT_DATA_DIR": "${service.oc.dataDir}",
         "OOMOL_CONNECT_ADMIN_TOKEN": "${secret:adminToken}",
         "OOMOL_CONNECT_RUNTIME_TOKEN": "${secret:runtimeToken}",
         "OOMOL_CONNECT_ORIGIN": "${service.oc.proxyOrigin}"
       },
-      "ports": [
-        {
-          "container": 3000,
-          "hostIp": "127.0.0.1"
-        }
-      ],
+      "health": "/health",
+      "dataDir": "oc-data",
       "console": {
-        "port": 3000,
         "token": "adminToken"
       },
       "keepData": true

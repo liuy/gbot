@@ -21,3 +21,25 @@ exclude_dirs:
   - pkg/plugins/host_spawn_procfs.go
   - pkg/plugins/host_spawn_darwin.go
   - pkg/plugins/host_spawn_windows.go
+  - pkg/plugins/service_proc_unix.go
+  - pkg/plugins/service_proc_windows.go
+
+# The 251 checksums in test/mutesting-blacklist.txt are survivors no test may
+# kill, in four classes (file:line of each entry is recorded in the run that
+# produced them, go-mutesting-agentic.json of 2026-12-03):
+# 1. Production magnitudes of the package-var timers and size limits
+#    (service.go:35-38, service_binary.go:23/26/35): the plan pins these as
+#    vars "so tests shorten them" — a test asserting 120s would need a real
+#    two-minute wait, so the value itself is untestable by design.
+# 2. Semantically equivalent mutants: string/struct bookkeeping whose
+#    removal changes nothing observable (TrimSpace over strings.Fields, the
+#    f=nil deferred-Close dances over an ErrClosed-ignoring defer, the
+#    serving latch a second Serve cannot expose, iota probeErr↔0, map-cap
+#    arithmetic, comments).
+# 3. Unreachable error paths: loopback :0 listen/close, json.Marshal of a
+#    decoded JSON document, SetTarget of a validated URL, the probeOK env
+#    error (preparePlugin validates secrets before every reconcile), the
+#    closed-mid-spawn and untracked-exit race windows.
+# 4. Platform no-ops on the build host (HideWindow on linux — its Windows
+#    effect is asserted by TestStartServiceProc_HidesConsole on the
+#    orchestrator's harness).

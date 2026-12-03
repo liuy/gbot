@@ -39,10 +39,10 @@ func mcpCloseFromHolder(h *reload.EnvHolder) func() {
 // PID file. Safe to call on a partially-initialized Instance (nil fields
 // are skipped).
 func (inst *Instance) Cleanup() {
-	// Services first: Close cancels the drain and closes the console
-	// listeners while the module loops still run. Once a runner's loop is
-	// terminated, RunOnLoop drops the job silently, so a state frame racing
-	// the teardown below would be lost without a log line.
+	// Services first: Close cancels the drain, stops the processes and closes
+	// the console listeners while the module loops still run. Once a runner's
+	// loop is terminated, RunOnLoop drops the job silently, so a state frame
+	// racing the teardown below would be lost without a log line.
 	if inst.Services != nil {
 		inst.Services.Close()
 	}

@@ -7,8 +7,8 @@
 // entries). Card and agent agree by construction.
 // The gateway is the daemon's managed service: every status reads its state
 // from host.serviceState, and its admin token and address exist only once the
-// container is up (the token from the service env, the address from its
-// published port). The third-party icon catalog is single-flighted and cached
+// process is up (the token from the service env, the address from its port).
+// The third-party icon catalog is single-flighted and cached
 // per daemon lifetime (a failure is not cached); icons never hold or fail a
 // status. host.config only pins the catalog URL and the icon wait. env never
 // leaves the module; the token reaches no frame and no host.log line.
@@ -19,11 +19,11 @@ var ch = host.channel('apps')
 
 // The one service plugin.json declares; state lookups go by this id.
 var SERVICE_ID = 'oc'
-// The compose env key carrying the admin token the gateway was started with.
+// The env key carrying the admin token the gateway was started with.
 var SERVICE_TOKEN = 'OOMOL_CONNECT_ADMIN_TOKEN'
 
 // The gateway's address and bearer, set from the ready service on every
-// status: neither exists before the container is up.
+// status: neither exists before the process is up.
 var adminToken = null
 var apiBase = ''
 var catalogUrl = 'https://connector.oomol.com/public/v1/apps'
@@ -176,7 +176,9 @@ function cardView(s) {
 // ready: the daemon will bring the pending ones up by itself, the others
 // need the user.
 function serviceError(state) {
-  return state === 'crashed' || state === 'no-docker' || state === 'no-compose' ? 'service_unavailable' : 'service_pending'
+  if (state === 'crashed' || state === 'no-docker' || state === 'no-compose') return 'service_unavailable'
+  if (state === 'missing') return 'service_missing'
+  return 'service_pending'
 }
 
 // replyStatus stamps a status answer with what places it — the service as

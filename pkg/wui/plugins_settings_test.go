@@ -15,7 +15,11 @@ import (
 	"github.com/liuy/gbot/pkg/plugins"
 )
 
-const ocImage = "ghcr.io/oomol-lab/open-connector:v1.11.0"
+const (
+	ocBinary  = "open-connector"
+	ocVersion = "v1.11.0"
+	ocService = `"binary":{"name":"` + ocBinary + `","version":"` + ocVersion + `","url":"https://x/open-connector-${OS}-${ARCH}${EXE}","sha256sums":"https://x/SHA256SUMS"},"health":"/health"`
+)
 
 // setupPluginSettingsFixture points HOME at a temp dir, lays out `apps`
 // (description, one skill, one repl harness, one service) and `terminal`
@@ -36,7 +40,7 @@ func setupPluginSettingsFixture(t *testing.T, stateFn ServiceStateFn) *httptest.
 	t.Cleanup(func() { discoverPluginsFn = old })
 
 	writeFixturePlugin(t, dir, "apps", map[string]string{
-		"plugin.json":                `{"name":"apps","version":"0.2.0","description":"Open Connector app gateway: search, inspect and run connected SaaS actions","skills":"./skills/","repls":"./repls/","services":{"oc":{"image":"` + ocImage + `","ports":[{"container":3000,"hostIp":"127.0.0.1"}]}}}`,
+		"plugin.json":                `{"name":"apps","version":"0.3.0","description":"Open Connector app gateway: search, inspect and run connected SaaS actions","skills":"./skills/","repls":"./repls/","services":{"oc":{` + ocService + `}}}`,
 		"skills/automation/SKILL.md": "---\nname: automation\ndescription: Operate connected SaaS apps\n---\nbody\n",
 		"repls/harness.js":           "globalThis.apps = {\n  search(q) { return q },\n  guide(a) { return a },\n}\n",
 	})
@@ -179,7 +183,7 @@ func TestPluginSettingsGet_ShapeEnabledAndState(t *testing.T) {
 		t.Errorf("order = %s, %s; want apps, terminal", got[0].Name, got[1].Name)
 	}
 	apps, term := got[0], got[1]
-	if apps.DisplayName != "Apps" || apps.Version != "0.2.0" {
+	if apps.DisplayName != "Apps" || apps.Version != "0.3.0" {
 		t.Errorf("apps displayName/version = %q/%q", apps.DisplayName, apps.Version)
 	}
 	if apps.Description != "Open Connector app gateway: search, inspect and run connected SaaS actions" {
@@ -191,7 +195,7 @@ func TestPluginSettingsGet_ShapeEnabledAndState(t *testing.T) {
 	if term.Enabled {
 		t.Error("terminal.Enabled = true, want false (marker present)")
 	}
-	if want := []pluginServiceWire{{ID: "oc", Image: ocImage, State: "ready", HostPort: 34567}}; !reflect.DeepEqual(apps.Services, want) {
+	if want := []pluginServiceWire{{ID: "oc", Binary: ocBinary, Version: ocVersion, State: "ready", HostPort: 34567}}; !reflect.DeepEqual(apps.Services, want) {
 		t.Errorf("apps.Services = %+v, want %+v", apps.Services, want)
 	}
 	if want := []string{"search", "guide"}; !reflect.DeepEqual(apps.ReplHelpers, want) {
@@ -218,7 +222,7 @@ func TestPluginSettingsGet_NilStateFn(t *testing.T) {
 		t.Fatalf("status = %d, want 200", resp.StatusCode)
 	}
 	apps := decodePlugins(t, body)[0]
-	if want := []pluginServiceWire{{ID: "oc", Image: ocImage}}; !reflect.DeepEqual(apps.Services, want) {
+	if want := []pluginServiceWire{{ID: "oc", Binary: ocBinary, Version: ocVersion}}; !reflect.DeepEqual(apps.Services, want) {
 		t.Errorf("apps.Services = %+v, want %+v", apps.Services, want)
 	}
 	if strings.Contains(string(body), `"hostPort"`) {
@@ -233,11 +237,52 @@ func TestPluginSettingsGet_StartingStatePassesThrough(t *testing.T) {
 
 	_, body := getPluginSettings(t, srv)
 	apps := decodePlugins(t, body)[0]
-	if want := []pluginServiceWire{{ID: "oc", Image: ocImage, State: "starting"}}; !reflect.DeepEqual(apps.Services, want) {
+	if want := []pluginServiceWire{{ID: "oc", Binary: ocBinary, Version: ocVersion, State: "starting"}}; !reflect.DeepEqual(apps.Services, want) {
 		t.Errorf("apps.Services = %+v, want %+v", apps.Services, want)
 	}
 	if strings.Contains(string(body), `"hostPort"`) {
 		t.Errorf("body carries hostPort without a port: %s", body)
+	}
+}
+
+// The container shape rides the same wire: an image service reports its image
+// (empty binary/version) and the compose-era states pass through verbatim.
+func TestPluginSettingsGet_ImageServiceAndComposeStates(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	dir, err := plugins.PluginsDir()
+	if err != nil {
+		t.Fatalf("PluginsDir: %v", err)
+	}
+	writeFixturePlugin(t, dir, "containers", map[string]string{
+		"plugin.json": `{"name":"containers","version":"0.1.0","services":{"oc":{"image":"ghcr.io/oomol-lab/open-connector:v1.11.0","volume":{"from":"${GBOT_PLUGIN_DATA}/oc-data","to":"/app/data"},"ports":[{"container":3000,"hostIp":"127.0.0.1"}]}}}`,
+	})
+	mux := http.NewServeMux()
+	RegisterPluginSettingsRoutes(mux, func(_, id string) (plugins.ServiceState, bool) {
+		if id != "oc" {
+			return plugins.ServiceState{}, false
+		}
+		return plugins.ServiceState{ID: id, State: "no-docker", Error: "Cannot connect to the Docker daemon"}, true
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+
+	resp, body := getPluginSettings(t, srv)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want 200", resp.StatusCode)
+	}
+	var containers *pluginSettingsWire
+	for _, p := range decodePlugins(t, body) {
+		if p.Name == "containers" {
+			containers = &p
+			break
+		}
+	}
+	if containers == nil {
+		t.Fatalf("containers plugin missing from %s", body)
+	}
+	want := []pluginServiceWire{{ID: "oc", Image: "ghcr.io/oomol-lab/open-connector:v1.11.0", State: "no-docker"}}
+	if !reflect.DeepEqual(containers.Services, want) {
+		t.Errorf("containers.Services = %+v, want %+v", containers.Services, want)
 	}
 }
 

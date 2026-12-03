@@ -159,19 +159,20 @@ func TestStartSignalDuringBootSkipsUnwiredDreamSlot(t *testing.T) {
 	shutdownInstance(t, inst)
 }
 
-// signalExitActions must run the three pre-exit steps in this exact order:
+// signalExitActions must run the four pre-exit steps in this exact order:
 // dream cancel first (stops new ticks), the supervised WS close (1012 frame),
-// then the MCP registry close (process-tree teardown) — the most destructive
-// step last, when nothing else needs the subprocesses.
+// the managed service processes, then the MCP registry close (process-tree
+// teardown) — the most destructive step last, when nothing else needs the
+// subprocesses.
 func TestSignalExitActions_Order(t *testing.T) {
 	var order []string
 	rec := func(name string) func() {
 		return func() { order = append(order, name) }
 	}
 
-	signalExitActions(rec("dream"), rec("ws"), rec("mcp"))
+	signalExitActions(rec("dream"), rec("ws"), rec("svc"), rec("mcp"))
 
-	want := []string{"dream", "ws", "mcp"}
+	want := []string{"dream", "ws", "svc", "mcp"}
 	if len(order) != len(want) {
 		t.Fatalf("called %d actions, want %d: %v", len(order), len(want), order)
 	}
@@ -185,7 +186,7 @@ func TestSignalExitActions_Order(t *testing.T) {
 // Nil actions must be skipped, not panicked: before the late wires exist
 // (early boot, TUI mode) every slot can be nil.
 func TestSignalExitActions_NilSafe(t *testing.T) {
-	signalExitActions(nil, nil, nil)
+	signalExitActions(nil, nil, nil, nil)
 }
 
 // mcpCloseFromHolder is the single source of the registry-close block: both
@@ -222,16 +223,17 @@ func TestHandleDaemonSignal_WiresSeamsInOrder(t *testing.T) {
 	t.Cleanup(func() { handedOver.Store(false); steppedDown.Store(false) })
 
 	var order []string
-	var sup, mcp, dream atomic.Value
+	var sup, mcp, svc, dream atomic.Value
 	sup.Store(func() { order = append(order, "ws") })
 	mcp.Store(func() { order = append(order, "mcp") })
+	svc.Store(func() { order = append(order, "svc") })
 	dream.Store(context.CancelFunc(func() { order = append(order, "dream") }))
 	pidCalled := false
 	exited := interceptExit(t)
 
-	handleDaemonSignal(&sup, &mcp, &dream, func() { pidCalled = true })
+	handleDaemonSignal(&sup, &mcp, &svc, &dream, func() { pidCalled = true })
 
-	want := []string{"dream", "ws", "mcp"}
+	want := []string{"dream", "ws", "svc", "mcp"}
 	if len(order) != len(want) {
 		t.Fatalf("actions run = %v, want %v — a seam's late-wire load was skipped", order, want)
 	}
@@ -257,11 +259,11 @@ func TestHandleDaemonSignal_EmptySeamsSkipCleanly(t *testing.T) {
 	handedOver.Store(false)
 	steppedDown.Store(false)
 	t.Cleanup(func() { handedOver.Store(false); steppedDown.Store(false) })
-	var sup, mcp, dream atomic.Value
+	var sup, mcp, svc, dream atomic.Value
 	pidCalled := false
 	exited := interceptExit(t)
 
-	handleDaemonSignal(&sup, &mcp, &dream, func() { pidCalled = true })
+	handleDaemonSignal(&sup, &mcp, &svc, &dream, func() { pidCalled = true })
 
 	if !pidCalled {
 		t.Fatal("pidCleanup skipped with empty seams")
@@ -275,11 +277,12 @@ func TestHandleDaemonSignal_EmptySeamsSkipCleanly(t *testing.T) {
 	var nilFn func()
 	sup.Store(nilFn)
 	mcp.Store(nilFn)
+	svc.Store(nilFn)
 	dream.Store(context.CancelFunc(nil))
 	pidCalled = false
 	exited2 := interceptExit(t)
 
-	handleDaemonSignal(&sup, &mcp, &dream, func() { pidCalled = true })
+	handleDaemonSignal(&sup, &mcp, &svc, &dream, func() { pidCalled = true })
 
 	if !pidCalled {
 		t.Fatal("pidCleanup skipped with typed-nil seams")
@@ -303,11 +306,11 @@ func TestHandleDaemonSignal_GateSkipsPidCleanup(t *testing.T) {
 			steppedDown.Store(false)
 			set()
 			t.Cleanup(func() { handedOver.Store(false); steppedDown.Store(false) })
-			var sup, mcp, dream atomic.Value
+			var sup, mcp, svc, dream atomic.Value
 			pidCalled := false
 			exited := interceptExit(t)
 
-			handleDaemonSignal(&sup, &mcp, &dream, func() { pidCalled = true })
+			handleDaemonSignal(&sup, &mcp, &svc, &dream, func() { pidCalled = true })
 
 			if pidCalled {
 				t.Fatal("pidCleanup ran — it would delete the successor's PID file")
@@ -330,7 +333,7 @@ func TestWatchUpgradeExit_ClosesMCP(t *testing.T) {
 	upg := &exitUpgrader{exitCh: make(chan struct{})}
 
 	closed := make(chan struct{})
-	go watchUpgradeExit(upg, &http.Server{}, nil, nil, nil, store, func() { close(closed) })
+	go watchUpgradeExit(upg, &http.Server{}, nil, nil, nil, store, nil, func() { close(closed) })
 	close(upg.exitCh)
 
 	select {
@@ -344,4 +347,34 @@ func TestWatchUpgradeExit_ClosesMCP(t *testing.T) {
 		t.Fatal("watchUpgradeExit did not exit after upg.Exit() closed")
 	}
 	assertStoreOpen(t, store, "after mcpClose drain")
+}
+
+// The same handover exit orphans the managed service processes unless the
+// services close runs: before the registry close (the most destructive step
+// last), and before the exit.
+func TestWatchUpgradeExit_ClosesServices(t *testing.T) {
+	exited := interceptExit(t)
+	store, _ := newExitTestStore(t)
+	upg := &exitUpgrader{exitCh: make(chan struct{})}
+
+	var order []string
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		watchUpgradeExit(upg, &http.Server{}, nil, nil, nil, store,
+			func() { order = append(order, "svc") },
+			func() { order = append(order, "mcp") })
+	}()
+	close(upg.exitCh)
+
+	select {
+	case <-exited:
+	case <-time.After(5 * time.Second):
+		t.Fatal("watchUpgradeExit did not exit after upg.Exit() closed")
+	}
+	<-done
+	if want := []string{"svc", "mcp"}; len(order) != len(want) || order[0] != want[0] || order[1] != want[1] {
+		t.Errorf("closes run = %v, want %v (services before the registry, both before the exit)", order, want)
+	}
+	assertStoreOpen(t, store, "after the services close")
 }
