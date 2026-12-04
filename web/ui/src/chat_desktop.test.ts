@@ -514,6 +514,38 @@ describe('chat desktop shell (integration)', () => {
     expect((h.chat.root.querySelector('.header-col') as HTMLElement).className).toContain('max-w-2xl')
   })
 
+  it('the usage line sits in the chat column and is centered by its recipe — phone and desktop alike', async () => {
+    const h = await mountDesktop()
+    // query_start is the real producer (initStreaming → setupStreaming →
+    // appendProgressBar on the stream container); the recipes.test className
+    // pin can't see where the DOM puts it.
+    dispatchEvents([{ type: 'query_start' }])
+    const statusLine = h.chat.root.querySelector('.status-line') as HTMLElement
+    expect(statusLine).not.toBeNull()
+    expect(statusLine.closest('.chat-col')).toBe(h.chat.root.querySelector('.chat-col'))
+    expect(h.chat.root.querySelectorAll('.status-line').length).toBe(1)
+    // Centering is recipe-owned, so no shell CSS is involved and the phone
+    // path gets the same three utilities.
+    expect(statusLine.classList.contains('w-fit')).toBe(true)
+    expect(statusLine.classList.contains('max-w-full')).toBe(true)
+    expect(statusLine.classList.contains('mx-auto')).toBe(true)
+    // Close the turn so the live line's refresh interval is released.
+    dispatchEvents([{ type: 'query_end', aborted: false }])
+  })
+  it('mobile control group: the usage line carries the same recipe-owned centering with no shell', async () => {
+    mountChat({ [WIDE]: false, [FINE]: false })
+    expect(document.querySelector('.desktop-shell')).toBeNull()
+    dispatchEvents([{ type: 'query_start' }])
+    await flushMicrotasks()
+    const statusLine = document.querySelector('.status-line') as HTMLElement
+    expect(statusLine).not.toBeNull()
+    expect(statusLine.closest('.chat-col')).not.toBeNull()
+    expect(statusLine.classList.contains('w-fit')).toBe(true)
+    expect(statusLine.classList.contains('max-w-full')).toBe(true)
+    expect(statusLine.classList.contains('mx-auto')).toBe(true)
+    dispatchEvents([{ type: 'query_end', aborted: false }])
+  })
+
   // jsdom has no layout: the main column's rect is stubbed so the inline
   // placement has real numbers to land on (nav 288 + chat 480 at 1200).
   function stubMainRect(chat: { root: HTMLElement }) {

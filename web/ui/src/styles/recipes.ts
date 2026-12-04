@@ -95,7 +95,12 @@ export const contentArea = tv({
 
 // status-line is the stable hook for the comet sweep engine and tests; the
 // streaming status line is pure DOM, outside React's message list.
-export const progressBar = tv({ base: 'mt-2 flex items-center gap-1 overflow-x-auto overflow-y-hidden whitespace-nowrap text-xs text-t3 status-line' })
+// w-fit + mx-auto center the cluster, which hugged the stream's left edge
+// once the column filled the desktop width — recipe-owned, so phone and
+// desktop agree. max-w-full pins the box to the column: without it the
+// nowrap content keeps it at full width, spilling past a narrow column
+// (clipped by .chat-scroll) instead of scrolling through overflow-x-auto.
+export const progressBar = tv({ base: 'mt-2 w-fit max-w-full mx-auto flex items-center gap-1 overflow-x-auto overflow-y-hidden whitespace-nowrap text-xs text-t3 status-line' })
 
 export const shellOuter = tv({ base: 'px-1.5' })
 export const shellGrid = tv({ base: 'grid grid-cols-[1.25rem_1fr_1.25rem] items-start gap-x-1.5' })

@@ -132,7 +132,7 @@ describe('stream_dom className snapshot guards', () => {
     it('root className matches current literal', () => {
       const parent = document.createElement('div')
       const h = appendProgressBar(parent)
-      expect(h.root.className).toBe('mt-2 flex items-center gap-1 overflow-x-auto overflow-y-hidden whitespace-nowrap text-xs text-t3 status-line')
+      expect(h.root.className).toBe('mt-2 w-fit max-w-full mx-auto flex items-center gap-1 overflow-x-auto overflow-y-hidden whitespace-nowrap text-xs text-t3 status-line')
     })
   })
 
