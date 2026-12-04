@@ -2280,7 +2280,7 @@ describe('chat integration', () => {
     expect(group!.querySelectorAll('[data-tool-root]').length).toBe(2)
     const summary = group!.querySelector('[data-group-summary]')
     expect(summary).toBeTruthy()
-    expect(summary!.textContent).toContain('2 Task')
+    expect(summary!.textContent).toContain('2 Tasks')
   })
 
   it('tool_start renders Bash as collapsible by name', () => {
@@ -2323,7 +2323,7 @@ describe('chat integration', () => {
     const groups = document.querySelectorAll('[data-tool-group]')
     expect(groups.length).toBe(1)
     expect(groups[0].querySelectorAll('[data-tool-root]').length).toBe(3)
-    expect(groups[0].querySelector('[data-group-summary]')!.textContent).toBe('2 Read, 1 Repl')
+    expect(groups[0].querySelector('[data-group-summary]')!.textContent).toBe('2 Reads, 1 Repl')
   })
 
   it('consecutive Bash tool_start without any wire flag groups', () => {
@@ -2336,7 +2336,7 @@ describe('chat integration', () => {
     const groups = document.querySelectorAll('[data-tool-group]')
     expect(groups.length).toBe(1)
     expect(groups[0].querySelectorAll('[data-tool-root]').length).toBe(2)
-    expect(groups[0].querySelector('[data-group-summary]')!.textContent).toContain('2 Bash')
+    expect(groups[0].querySelector('[data-group-summary]')!.textContent).toContain('2 Bashes')
   })
 
   it('reconnect after streaming does not duplicate', () => {

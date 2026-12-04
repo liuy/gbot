@@ -6,6 +6,7 @@ import {
   timeDividerLabel,
   isCollapsibleToolName,
   isCollapsibleBlock,
+  pluralize,
   summarize,
   bindLongPress,
   createPopupHost,
@@ -340,21 +341,35 @@ describe('isCollapsibleBlock', () => {
 
 describe('summarize', () => {
 	it('summarizes task-only group', () => {
-		expect(summarize(['Task', 'Task', 'Task'])).toBe('3 Task')
+		expect(summarize(['Task', 'Task', 'Task'])).toBe('3 Tasks')
 	})
 
 	it('summarizes mixed Grep + Task group', () => {
-		expect(summarize(['Grep', 'Task', 'Task', 'Task'])).toBe('1 Grep, 3 Task')
+		expect(summarize(['Grep', 'Task', 'Task', 'Task'])).toBe('1 Grep, 3 Tasks')
 	})
 
 	it('summarizes mixed Read + Repl group in first-seen order', () => {
-		expect(summarize(['Read', 'Repl', 'Read'])).toBe('2 Read, 1 Repl')
+		expect(summarize(['Read', 'Repl', 'Read'])).toBe('2 Reads, 1 Repl')
 	})
 
-	it('summarizes mixed Bash + Read group by name, no pluralization', () => {
-		expect(summarize(['Bash', 'Bash', 'Bash', 'Bash', 'Read'])).toBe('4 Bash, 1 Read')
+	it('summarizes mixed Bash + Read group with plurals', () => {
+		expect(summarize(['Bash', 'Bash', 'Bash', 'Bash', 'Read'])).toBe('4 Bashes, 1 Read')
 	})
 
+	it('keeps singular for single-count names', () => {
+		expect(summarize(['Web'])).toBe('1 Web')
+	})
+	it('pluralizes ch and sh endings with es (pluralize unit)', () => {
+		expect(pluralize('Patch', 2)).toBe('2 Patches')
+		expect(pluralize('Bash', 4)).toBe('4 Bashes')
+	})
+	it('pluralizes bare s endings with es (pluralize unit)', () => {
+		expect(pluralize('Grep', 2)).toBe('2 Greps')
+		// An s-prefix alone must not take es — the rule is suffix-only.
+		// lowercase noun: real tool names are capitalized, but the rule must
+		// not silently widen into startsWith.
+		expect(pluralize('script', 2)).toBe('2 scripts')
+	})
 	it('returns empty string for an empty group', () => {
 		expect(summarize([])).toBe('')
 	})

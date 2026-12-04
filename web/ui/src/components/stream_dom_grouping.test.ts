@@ -125,7 +125,7 @@ describe('collapsible tool grouping during streaming', () => {
 		expect((tc.children[0] as HTMLElement).dataset.toolName).toBe('Read')
 		expect((tc.children[1] as HTMLElement).dataset.toolName).toBe('Repl')
 		expect((tc.children[2] as HTMLElement).dataset.toolName).toBe('Read')
-		expect(groups[0].querySelector('[data-group-summary]')!.textContent).toBe('2 Read, 1 Repl')
+		expect(groups[0].querySelector('[data-group-summary]')!.textContent).toBe('2 Reads, 1 Repl')
 	})
 })
 

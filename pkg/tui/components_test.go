@@ -3985,36 +3985,36 @@ func TestGroupSummaryText(t *testing.T) {
 	// Single name.
 	g := toolGroup{counts: []toolNameCount{{name: "Read", n: 3}}}
 	text := groupSummaryText(g, false)
-	if text != "3 Read" {
-		t.Fatalf("read-only: %q, want %q", text, "3 Read")
+	if text != "3 Reads" {
+		t.Fatalf("read-only: %q, want %q", text, "3 Reads")
 	}
 
 	// Another single name.
 	g = toolGroup{counts: []toolNameCount{{name: "Grep", n: 2}}}
 	text = groupSummaryText(g, false)
-	if text != "2 Grep" {
-		t.Fatalf("grep-only: %q, want %q", text, "2 Grep")
+	if text != "2 Greps" {
+		t.Fatalf("grep-only: %q, want %q", text, "2 Greps")
 	}
 
-	// Mixed, first-seen order preserved, no pluralization.
+	// Mixed, first-seen order preserved, pluralized.
 	g = toolGroup{counts: []toolNameCount{{name: "Grep", n: 1}, {name: "Read", n: 3}, {name: "Bash", n: 1}}}
 	text = groupSummaryText(g, false)
-	if text != "1 Grep, 3 Read, 1 Bash" {
-		t.Fatalf("combined: %q, want %q", text, "1 Grep, 3 Read, 1 Bash")
+	if text != "1 Grep, 3 Reads, 1 Bash" {
+		t.Fatalf("combined: %q, want %q", text, "1 Grep, 3 Reads, 1 Bash")
 	}
 
 	// Active (running) — trailing ellipsis only.
 	g = toolGroup{counts: []toolNameCount{{name: "Read", n: 3}}, anyRunning: true}
 	text = groupSummaryText(g, true)
-	if text != "3 Read…" {
-		t.Fatalf("active: %q, want %q", text, "3 Read…")
+	if text != "3 Reads…" {
+		t.Fatalf("active: %q, want %q", text, "3 Reads…")
 	}
 
 	// Active combined.
 	g = toolGroup{counts: []toolNameCount{{name: "Grep", n: 2}, {name: "Read", n: 3}}, anyRunning: true}
 	text = groupSummaryText(g, true)
-	if text != "2 Grep, 3 Read…" {
-		t.Fatalf("active-combined: %q, want %q", text, "2 Grep, 3 Read…")
+	if text != "2 Greps, 3 Reads…" {
+		t.Fatalf("active-combined: %q, want %q", text, "2 Greps, 3 Reads…")
 	}
 
 	// Single tool.
@@ -4052,7 +4052,7 @@ func TestRenderGroupCollapsed(t *testing.T) {
 
 	// Collapsed (expand=false): should show group summary line.
 	rendered := stripANSIPrintable(mv.View(80, false, "", false, false, 3))
-	if !strings.Contains(rendered, "3 Read") {
+	if !strings.Contains(rendered, "3 Reads") {
 		t.Fatalf("collapsed group missing '3 Read':\n%s", rendered)
 	}
 	if !strings.Contains(rendered, "ctrl+o to expand") {
@@ -4090,7 +4090,7 @@ func TestRenderGroupExpanded(t *testing.T) {
 		t.Fatalf("expanded group missing 'package tui':\n%s", rendered)
 	}
 	// Should NOT show group summary.
-	if strings.Contains(rendered, "2 Read") {
+	if strings.Contains(rendered, "2 Reads") {
 		t.Fatalf("expanded group shows summary:\n%s", rendered)
 	}
 }
@@ -4144,7 +4144,7 @@ func TestGroupBrokenByEdit(t *testing.T) {
 
 	rendered := stripANSIPrintable(mv.View(80, false, "", false, false, 3))
 	// No group summary — Edit broke the group.
-	if strings.Contains(rendered, "2 Read") {
+	if strings.Contains(rendered, "2 Reads") {
 		t.Fatalf("broken group shows summary:\n%s", rendered)
 	}
 	// Each Read should show Phase 1 per-tool collapse.
@@ -4174,7 +4174,7 @@ func TestGroupBrokenByText(t *testing.T) {
 
 	rendered := stripANSIPrintable(mv.View(80, false, "", false, false, 3))
 	// No group summary — text broke the group.
-	if strings.Contains(rendered, "2 Read") {
+	if strings.Contains(rendered, "2 Reads") {
 		t.Fatalf("text-broken group shows summary:\n%s", rendered)
 	}
 	// Text should be visible.
@@ -4205,7 +4205,7 @@ func TestGroupSpansThinking(t *testing.T) {
 
 	// Collapsed: thinking absorbed into the group — hidden along with tools.
 	collapsed := stripANSIPrintable(mv.View(80, false, "", false, false, 3))
-	if !strings.Contains(collapsed, "2 Read") {
+	if !strings.Contains(collapsed, "2 Reads") {
 		t.Fatalf("thinking-span group missing summary:\n%s", collapsed)
 	}
 	if !strings.Contains(collapsed, "ctrl+o to expand") {
@@ -4412,7 +4412,7 @@ func TestRenderGroup_LeadingThinkingCollapsed_HidesThinking(t *testing.T) {
 	}
 
 	collapsed := stripANSIPrintable(mv.View(80, false, "", false, false, 3))
-	if !strings.Contains(collapsed, "2 Read") {
+	if !strings.Contains(collapsed, "2 Reads") {
 		t.Fatalf("collapsed group missing summary:\n%s", collapsed)
 	}
 	if strings.Contains(collapsed, "let me plan") {
@@ -4423,7 +4423,7 @@ func TestRenderGroup_LeadingThinkingCollapsed_HidesThinking(t *testing.T) {
 	if !strings.Contains(expanded, "let me plan") {
 		t.Fatalf("expanded group missing thinking content:\n%s", expanded)
 	}
-	if strings.Contains(expanded, "2 Read") {
+	if strings.Contains(expanded, "2 Reads") {
 		t.Fatalf("expanded group shows summary:\n%s", expanded)
 	}
 	if !strings.Contains(expanded, "package main") || !strings.Contains(expanded, "package tui") {
@@ -4480,7 +4480,7 @@ func TestRenderGroup_ThinkingAfterGroup_NotAbsorbed(t *testing.T) {
 	}
 
 	rendered := stripANSIPrintable(mv.View(80, false, "", false, false, 3))
-	if !strings.Contains(rendered, "2 Read") {
+	if !strings.Contains(rendered, "2 Reads") {
 		t.Fatalf("collapsed group missing summary:\n%s", rendered)
 	}
 	if !strings.Contains(rendered, "after") {
@@ -4510,7 +4510,7 @@ func TestRenderGroup_LeadingThinkingStreamingActive_RendersActiveTense(t *testin
 	// no content after it → active tense.
 	whiteDot := lipgloss.NewStyle().Foreground(lipgloss.Color("15")).Bold(true).Render(dot)
 	rendered := stripANSIPrintable(mv.View(80, false, whiteDot, true, false, 3))
-	if !strings.Contains(rendered, "2 Read…") {
+	if !strings.Contains(rendered, "2 Reads…") {
 		t.Fatalf("streaming group missing active tense '2 Read…':\n%s", rendered)
 	}
 	// Past tense = the collapsed row without the running ellipsis.
@@ -4567,7 +4567,7 @@ func TestGroupDotMatchesToolDot(t *testing.T) {
 		t.Fatalf("running group missing blink dot:\n%s", stripped)
 	}
 	// Running group should use present tense.
-	if !strings.Contains(stripped, "2 Read…") {
+	if !strings.Contains(stripped, "2 Reads…") {
 		t.Fatalf("running group missing present tense:\n%s", stripped)
 	}
 }
@@ -4594,7 +4594,7 @@ func TestGroupRunningShowsBlankDot(t *testing.T) {
 	rendered := stripANSIPrintable(mv.View(80, false, "●", true, false, 3))
 	// Group should still render (2 tools) but with running-style dot (space, not ●).
 	// The summary should use present tense because anyRunning=true.
-	if !strings.Contains(rendered, "2 Read…") {
+	if !strings.Contains(rendered, "2 Reads…") {
 		t.Fatalf("running group missing present tense:\n%s", rendered)
 	}
 }
@@ -4654,7 +4654,7 @@ func TestIntegration_MixedMessage_RenderChain(t *testing.T) {
 	rendered := stripANSIPrintable(mv.View(80, false, "", false, false, 3))
 
 	// Group summary for Read+Grep+Read.
-	if !strings.Contains(rendered, "2 Read, 1 Grep") {
+	if !strings.Contains(rendered, "2 Reads, 1 Grep") {
 		t.Fatalf("missing group summary:\n%s", rendered)
 	}
 	// Group should not show individual Read/Grep headers when collapsed.
@@ -4723,7 +4723,7 @@ func TestIntegration_StreamingBuildUp(t *testing.T) {
 		},
 	})
 	f2 := stripANSIPrintable(mv.View(80, false, "●", true, false, 3))
-	if !strings.Contains(f2, "2 Read…") {
+	if !strings.Contains(f2, "2 Reads…") {
 		t.Fatalf("frame2: missing present-tense group summary:\n%s", f2)
 	}
 
@@ -4733,7 +4733,7 @@ func TestIntegration_StreamingBuildUp(t *testing.T) {
 	mv.Blocks[1].ToolCall.Done = true
 	mv.Blocks[1].ToolCall.Output = "package tui\n"
 	f3 := stripANSIPrintable(mv.View(80, false, "", false, false, 3))
-	if !strings.Contains(f3, "2 Read") {
+	if !strings.Contains(f3, "2 Reads") {
 		t.Fatalf("frame3: missing past-tense group summary:\n%s", f3)
 	}
 	if !strings.Contains(f3, "●") {
@@ -4820,7 +4820,7 @@ func TestGroupActiveWhenStreamingAllDone(t *testing.T) {
 
 	// Non-streaming (toolDot="") → past tense + green dot.
 	still := stripANSIPrintable(mv.View(80, false, "", false, false, 3))
-	if !strings.Contains(still, "2 Read") {
+	if !strings.Contains(still, "2 Reads") {
 		t.Fatalf("non-streaming should use past tense:\n%s", still)
 	}
 	if !strings.Contains(still, "●") {
@@ -4830,7 +4830,7 @@ func TestGroupActiveWhenStreamingAllDone(t *testing.T) {
 	// Streaming (toolDot=white-blink) → present tense + blink dot.
 	whiteDot := lipgloss.NewStyle().Foreground(lipgloss.Color("15")).Bold(true).Render(dot)
 	streaming := stripANSIPrintable(mv.View(80, false, whiteDot, true, false, 3))
-	if !strings.Contains(streaming, "2 Read…") {
+	if !strings.Contains(streaming, "2 Reads…") {
 		t.Fatalf("streaming should use present tense:\n%s", streaming)
 	}
 	if !strings.Contains(streaming, "●") {
@@ -4856,10 +4856,10 @@ func TestGroupActiveWhenStreamingAllDone(t *testing.T) {
 		},
 	}
 	withText := stripANSIPrintable(mv2.View(80, false, whiteDot, true, false, 3))
-	if strings.Contains(withText, "2 Read…") {
+	if strings.Contains(withText, "2 Reads…") {
 		t.Fatalf("streaming+text-after should use past tense:\n%s", withText)
 	}
-	if !strings.Contains(withText, "2 Read") {
+	if !strings.Contains(withText, "2 Reads") {
 		t.Fatalf("streaming+text-after should use past tense:\n%s", withText)
 	}
 }
@@ -4891,7 +4891,7 @@ func TestGroupBlinkDotNotGreen(t *testing.T) {
 	if !strings.Contains(onClean, "●") {
 		t.Fatalf("blink-on should show dot:\n%s", onClean)
 	}
-	if !strings.Contains(onClean, "2 Read…") {
+	if !strings.Contains(onClean, "2 Reads…") {
 		t.Fatalf("blink-on should use present tense:\n%s", onClean)
 	}
 
@@ -4901,7 +4901,7 @@ func TestGroupBlinkDotNotGreen(t *testing.T) {
 	if strings.Contains(offClean, "●") {
 		t.Fatalf("blink-off should NOT show dot:\n%s", offClean)
 	}
-	if !strings.Contains(offClean, "2 Read…") {
+	if !strings.Contains(offClean, "2 Reads…") {
 		t.Fatalf("blink-off should still use present tense:\n%s", offClean)
 	}
 
@@ -4911,7 +4911,7 @@ func TestGroupBlinkDotNotGreen(t *testing.T) {
 	if !strings.Contains(doneClean, "●") {
 		t.Fatalf("done should show dot:\n%s", doneClean)
 	}
-	if !strings.Contains(doneClean, "2 Read") {
+	if !strings.Contains(doneClean, "2 Reads") {
 		t.Fatalf("done should use past tense:\n%s", doneClean)
 	}
 }
@@ -4948,7 +4948,7 @@ func TestSubAgentToolGroupCollapse(t *testing.T) {
 	rendered := stripANSIPrintable(mv.View(80, false, "", false, false, 3))
 
 	// Group summary should merge the 3 tools into one line
-	if !strings.Contains(rendered, "2 Read, 1 Grep") {
+	if !strings.Contains(rendered, "2 Reads, 1 Grep") {
 		t.Fatalf("sub-agent should show group summary:\n%s", rendered)
 	}
 	// Individual tool names should NOT appear (consumed by group)
@@ -4998,7 +4998,7 @@ func TestSubAgentGroupBlinkDotNotGreen(t *testing.T) {
 	if !strings.Contains(onClean, "●") {
 		t.Fatalf("sub-agent blink-on should show dot:\n%s", onClean)
 	}
-	if !strings.Contains(onClean, "2 Read, 1 Grep…") {
+	if !strings.Contains(onClean, "2 Reads, 1 Grep…") {
 		t.Fatalf("sub-agent blink-on should use present tense:\n%s", onClean)
 	}
 
@@ -5008,7 +5008,7 @@ func TestSubAgentGroupBlinkDotNotGreen(t *testing.T) {
 	if strings.Contains(offClean, "●") {
 		t.Fatalf("sub-agent blink-off should NOT show dot:\n%s", offClean)
 	}
-	if !strings.Contains(offClean, "2 Read, 1 Grep…") {
+	if !strings.Contains(offClean, "2 Reads, 1 Grep…") {
 		t.Fatalf("sub-agent blink-off should use present tense:\n%s", offClean)
 	}
 
@@ -5018,7 +5018,7 @@ func TestSubAgentGroupBlinkDotNotGreen(t *testing.T) {
 	if !strings.Contains(doneClean, "●") {
 		t.Fatalf("sub-agent done should show dot:\n%s", doneClean)
 	}
-	if !strings.Contains(doneClean, "2 Read, 1 Grep") {
+	if !strings.Contains(doneClean, "2 Reads, 1 Grep") {
 		t.Fatalf("sub-agent done should use past tense:\n%s", doneClean)
 	}
 }
@@ -5094,17 +5094,27 @@ func TestDetectToolGroups_TaskFoldsIntoGroup(t *testing.T) {
 func TestGroupSummaryText_Task(t *testing.T) {
 	t.Parallel()
 
-	if text := groupSummaryText(toolGroup{counts: []toolNameCount{{name: "Task", n: 3}}}, false); text != "3 Task" {
-		t.Fatalf("task-only plural: %q, want %q", text, "3 Task")
+	if text := groupSummaryText(toolGroup{counts: []toolNameCount{{name: "Task", n: 3}}}, false); text != "3 Tasks" {
+		t.Fatalf("task-only plural: %q, want %q", text, "3 Tasks")
 	}
 	if text := groupSummaryText(toolGroup{counts: []toolNameCount{{name: "Task", n: 1}}}, false); text != "1 Task" {
 		t.Fatalf("task-only single: %q, want %q", text, "1 Task")
 	}
-	if text := groupSummaryText(toolGroup{counts: []toolNameCount{{name: "Grep", n: 1}, {name: "Task", n: 3}}}, false); text != "1 Grep, 3 Task" {
-		t.Fatalf("mixed: %q, want %q", text, "1 Grep, 3 Task")
+	if text := groupSummaryText(toolGroup{counts: []toolNameCount{{name: "Grep", n: 1}, {name: "Task", n: 3}}}, false); text != "1 Grep, 3 Tasks" {
+		t.Fatalf("mixed: %q, want %q", text, "1 Grep, 3 Tasks")
 	}
-	if text := groupSummaryText(toolGroup{counts: []toolNameCount{{name: "Task", n: 2}}, anyRunning: true}, true); text != "2 Task…" {
-		t.Fatalf("active: %q, want %q", text, "2 Task…")
+	if text := groupSummaryText(toolGroup{counts: []toolNameCount{{name: "Task", n: 2}}, anyRunning: true}, true); text != "2 Tasks…" {
+		t.Fatalf("active: %q, want %q", text, "2 Tasks…")
+	}
+	// Pluralize unit parity with the web summarize(): ch/sh/s take es.
+	if text := groupSummaryText(toolGroup{counts: []toolNameCount{{name: "Bash", n: 4}}}, false); text != "4 Bashes" {
+		t.Fatalf("bash plural: %q, want %q", text, "4 Bashes")
+	}
+	if text := groupSummaryText(toolGroup{counts: []toolNameCount{{name: "LSP", n: 2}}}, false); text != "2 LSPs" {
+		t.Fatalf("LSP plural is case-sensitive: %q, want %q", text, "2 LSPs")
+	}
+	if text := groupSummaryText(toolGroup{counts: []toolNameCount{{name: "Task", n: 0}}}, false); text != "0 Task" {
+		t.Fatalf("zero count stays singular: %q, want %q", text, "0 Task")
 	}
 }
 
@@ -5122,7 +5132,7 @@ func TestRenderGroup_TaskAndGrepCollapsed(t *testing.T) {
 	}
 
 	rendered := stripANSIPrintable(mv.View(80, false, "", false, false, 3))
-	if !strings.Contains(rendered, "3 Task, 1 Grep") {
+	if !strings.Contains(rendered, "3 Tasks, 1 Grep") {
 		t.Fatalf("collapsed group missing mixed summary:\n%s", rendered)
 	}
 	if !strings.Contains(rendered, "ctrl+o to expand") {

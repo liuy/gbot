@@ -1820,7 +1820,7 @@ type toolGroup struct {
 	firstBlockIdx   int   // actual first block index (might be a thinking block before indices[0]); -1 = not computed
 	// counts holds per-name tallies in first-seen order; countIdx maps name →
 	// index into counts. Go maps are unordered, so the pair slice is what
-	// keeps the summary stable ("2 Bash, 1 Read", not re-sorted per render).
+	// keeps the summary stable ("2 Bashes, 1 Read", not re-sorted per render).
 	counts     []toolNameCount
 	countIdx   map[string]int
 	anyRunning bool // true if any tool in group has Done==false

@@ -53,9 +53,9 @@ describe('ToolGroup streaming rendering', () => {
 		const groups = container.querySelectorAll('[data-tool-group]')
 		expect(groups.length).toBe(1)
 		expect(groups[0].querySelectorAll('[data-tool-root]').length).toBe(3)
-		// Summary: "3 Web" — counted by name, never pluralized.
+		// Summary: "3 Webs" — counted by name, pluralized.
 		const summary = groups[0].querySelector('[data-group-summary]')
-		expect(summary!.textContent).toContain('3 Web')
+		expect(summary!.textContent).toContain('3 Webs')
 		expect(groups[0].querySelectorAll('[data-thinking]').length).toBe(1)
 		expect(container.querySelectorAll(':scope > [data-thinking]').length).toBe(0)
 	})
@@ -103,6 +103,6 @@ describe('ToolGroup streaming rendering (Task)', () => {
 		expect(groups[0].querySelectorAll('[data-tool-root]').length).toBe(3)
 		const summary = groups[0].querySelector('[data-group-summary]')
 		expect(summary).toBeTruthy()
-		expect(summary!.textContent).toBe('2 Task, 1 Grep')
+		expect(summary!.textContent).toBe('2 Tasks, 1 Grep')
 	})
 })

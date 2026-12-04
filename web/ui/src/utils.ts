@@ -344,9 +344,9 @@ export function createPopupHost(opts: PopupHostOptions): PopupHost {
   }
 }
 
-// Group summary: "4 Bash, 1 Read" — counted by tool name in first-seen
-// order, no noun mapping, no pluralization ("4 Bash", not "4 Bashs").
-// Shared by stream_dom.ts (streaming) and chat.ts (committed).
+// Group summary: "4 Bashes, 1 Read" — counted by tool name in first-seen
+// order, pluralized. The sh branch exists for Bash itself.
+// Shared by stream_dom.ts (streaming).
 export function summarize(names: string[]): string {
 	const counts = new Map<string, number>()
 	for (const name of names) {
@@ -354,9 +354,17 @@ export function summarize(names: string[]): string {
 	}
 	const parts: string[] = []
 	for (const [name, count] of counts) {
-		parts.push(`${count} ${name}`)
+		parts.push(pluralize(name, count))
 	}
 	return parts.join(', ')
+}
+
+// Pluralize: s/ch/sh endings take "es", others take "s" (Bash→Bashes is why
+// sh is here). Case-sensitive: "LSP" ends in "P", so it takes plain "s".
+export function pluralize(noun: string, count: number): string {
+	if (count <= 1) return `${count} ${noun}`
+	if (noun.endsWith('ch') || noun.endsWith('sh') || noun.endsWith('s')) return `${count} ${noun}es`
+	return `${count} ${noun}s`
 }
 
 // ── Time divider label (iMessage-style) ────────────────────────

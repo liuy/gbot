@@ -9185,7 +9185,7 @@ func TestResume_ToolGroupCollapses(t *testing.T) {
 	// Verify group collapse works via renderMessagesFull
 	rendered := renderMessagesFull(views, 80, false, "", false, false, 0)
 	// Group summary counts by name, not individual tool outputs
-	if !strings.Contains(rendered, "2 Grep") {
+	if !strings.Contains(rendered, "2 Greps") {
 		t.Errorf("rendered should show group summary, got:\n%s", rendered)
 	}
 }
@@ -9217,7 +9217,7 @@ func TestResume_TaskGroupCollapses(t *testing.T) {
 		}
 	}
 	rendered := renderMessagesFull(views, 80, false, "", false, false, 0)
-	if !strings.Contains(rendered, "3 Task, 1 Grep") {
+	if !strings.Contains(rendered, "3 Tasks, 1 Grep") {
 		t.Errorf("rendered should show mixed group summary, got:\n%s", rendered)
 	}
 }
