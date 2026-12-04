@@ -1065,11 +1065,11 @@ export function createChat(initial: { connected: boolean }): ChatHandles {
   }
   const startDots = () => {
     let dots = 1
-    dcText.textContent = 'Connection lost, reconnecting.'
+    dcText.textContent = t('reconnecting')
     const tick = () => {
       dcDotTimer = null
       dots = (dots + 1) % 4
-      dcText.textContent = 'Connection lost, reconnecting' + '.'.repeat(dots)
+      dcText.textContent = t('reconnecting') + '.'.repeat(dots)
       dcDotTimer = setTimeout(tick, 1000)
     }
     dcDotTimer = setTimeout(tick, 1000)
@@ -1150,7 +1150,7 @@ export function createChat(initial: { connected: boolean }): ChatHandles {
       // stranding the fill at the asymptote — the banner owns the failure
       // messaging, and a manual retry reopens the window on 'reconnecting'.
       takeoverBar.finish()
-      dcText.textContent = 'Reconnection failed. Tap to retry.'
+      dcText.textContent = t('reconnectFailed')
       disconnectBanner.style.cursor = 'pointer'
       disconnectBanner.style.maxHeight = '40px'
       disconnectBanner.style.opacity = '1'

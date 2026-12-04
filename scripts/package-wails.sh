@@ -94,7 +94,10 @@ gzip -kf "${ROOT}/pkg/wui/assets/index.html"
 # 2. Build gbot.exe (cross-compile from Linux, or native on Windows)
 echo "Building gbot.exe..."
 cd "${ROOT}"
-CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -ldflags="-s -w -H windowsgui" -o "${STAGING}/homebin/gbot.exe" ./cmd/gbot/
+# Stamp version/commit the same way the Makefile does — without the -X
+# flags the settings page shows "dev · unknown" for packaged builds.
+COMMIT="$(git -C "${ROOT}" rev-parse --short HEAD 2>/dev/null || echo unknown)"
+CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -ldflags="-s -w -H windowsgui -X 'github.com/liuy/gbot/pkg/app.version=${VERSION}' -X 'github.com/liuy/gbot/pkg/app.commit=${COMMIT}'" -o "${STAGING}/homebin/gbot.exe" ./cmd/gbot/
 
 # 3. Download + extract PortableGit
 if [ ! -f "${PORTABLEGIT_CACHE}" ]; then

@@ -353,7 +353,7 @@ export function createSidebar(opts: { mainContent: HTMLElement }): SidebarHandle
       row.setAttribute('data-session-row', '')
 
       const titleSpan = createElement('span', 'text-[13px] truncate flex-1')
-      titleSpan.textContent = s.title || s.id.slice(0, 8)
+      titleSpan.textContent = s.title || t('untitledSession')
 
       const timeSpan = createElement('span', 'text-[10px] text-t3 shrink-0')
       timeSpan.textContent = formatRelativeTime(s.updatedAt)

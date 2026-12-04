@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { createChat, mapHistoryToChatMessages } from './chat'
+import { setLocale, t } from './i18n'
 import { refreshAvatar, resetAvatarStateForTest } from './avatar'
 import { TokenRate } from './token_rate'
 import { stopStatusSweep } from './components/status_sweep'
@@ -3689,7 +3690,7 @@ describe('chat integration', () => {
     mount()
     stateCb!('disconnected')
     const banner = document.querySelector('.text-red') as HTMLElement
-    expect(banner?.textContent).toContain('Tap to retry')
+    expect(banner?.textContent).toContain('Click to retry')
   })
 
   it('disconnect banner hides on connected state', () => {
@@ -6232,7 +6233,9 @@ describe('chat mutation kills: connection state visuals', () => {
     stateCb!('reconnecting')
     await vi.waitFor(() => expect(chat.inputBar.getAttachments()[0].failed).toBe(true))
     const banner = document.querySelector('.text-\\[12px\\].text-red') as HTMLElement
-    expect(banner.textContent).toBe('Connection lost, reconnecting.')
+    // Initial render carries no dots — the first dot only appears after the
+    // 1s tick, so the first second of the banner is dot-less by design.
+    expect(banner.textContent).toBe(t('reconnecting'))
   })
 
   it('disconnect dots advance one per second', () => {
@@ -6241,9 +6244,9 @@ describe('chat mutation kills: connection state visuals', () => {
     stateCb!('reconnecting')
     vi.advanceTimersByTime(1000)
     const banner = document.querySelector('.text-\\[12px\\].text-red') as HTMLElement
-    expect(banner.textContent).toBe('Connection lost, reconnecting..')
+    expect(banner.textContent).toBe(t('reconnecting') + '.'.repeat(2))
     vi.advanceTimersByTime(1000)
-    expect(banner.textContent).toBe('Connection lost, reconnecting...')
+    expect(banner.textContent).toBe(t('reconnecting') + '.'.repeat(3))
   })
 
   it('banner click asks the connector to reconnect', () => {
@@ -6254,7 +6257,7 @@ describe('chat mutation kills: connection state visuals', () => {
     const banner = document.querySelector('.text-\\[12px\\].text-red') as HTMLElement
     banner.click()
     expect(calls.length).toBe(1)
-    expect(banner.textContent).toBe('Connection lost, reconnecting.')
+    expect(banner.textContent).toBe(t('reconnecting'))
   })
 
   it('upgrading then connected: capsule recovers, attribute and freeze clear', () => {
@@ -6295,9 +6298,23 @@ describe('chat mutation kills: connection state visuals', () => {
     const capsule = document.querySelector('[data-status-capsule]') as HTMLElement
     expect(capsule.className).toContain('opacity-0')
     const banner = document.querySelector('.text-\\[12px\\].text-red') as HTMLElement
-    expect(banner.textContent).toBe('Reconnection failed. Tap to retry.')
+    expect(banner.textContent).toBe('Reconnection failed. Click to retry.')
     expect(banner.parentElement!.style.cursor).toBe('pointer')
     expect(banner.parentElement!.style.maxHeight).toBe('40px')
+  })
+  describe('give-up banner localization', () => {
+    afterEach(() => { setLocale('en') })
+    it('give-up failure banner renders the zh dictionary text', () => {
+      setLocale('zh')
+      vi.useFakeTimers()
+      mount()
+      dispatchEvents([{ type: 'query_start' }, { type: 'text_start' }, { type: 'text_delta', text: 'x' }])
+      stateCb!('upgrading')
+      stateCb!('failed')
+      const banner = document.querySelector('.text-\\[12px\\].text-red') as HTMLElement
+      expect(banner.textContent).toBe(t('reconnectFailed'))
+      expect(banner.textContent).toBe('重连失败，点击重试')
+    })
   })
 
   it('connected hides the banner and restores default cursor', () => {
@@ -8628,11 +8645,11 @@ describe('chat mutation kills: final residuals', () => {
     stateCb!('reconnecting')
     vi.advanceTimersByTime(1000)
     const banner = document.querySelector('.text-\\[12px\\].text-red') as HTMLElement
-    expect(banner.textContent).toBe('Connection lost, reconnecting..')
+    expect(banner.textContent).toBe(t('reconnecting') + '.'.repeat(2))
     stateCb!('connected')
     vi.advanceTimersByTime(2500)
     // A leaked tick would have advanced to '...' then '.'.
-    expect(banner.textContent).toBe('Connection lost, reconnecting..')
+    expect(banner.textContent).toBe(t('reconnecting') + '.'.repeat(2))
   })
 
   it('capsule stays hidden through plain reconnect cycles and after rollback/give-up leaks', () => {

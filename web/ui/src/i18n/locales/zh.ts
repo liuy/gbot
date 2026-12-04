@@ -122,6 +122,7 @@ export const dict: Dict = {
   showHideTitle: '显示/隐藏',
   sidebarSessions: '会话',
   sidebarNewSession: '新建会话',
+  untitledSession: '新会话',
   sidebarGames: '游戏',
   sidebarGameChess: '中国象棋',
   sidebarClearArtifacts: '清空全部 Artifacts',
@@ -177,6 +178,8 @@ export const dict: Dict = {
   upgradeRefusedPrefix: '无法热重启 — ',
   refusalTuiMode: 'TUI 模式无法热重启 — 请退出后手动启动新版本',
   uiRefreshed: '已刷新',
+  reconnecting: '连接已断开，正在重连',
+  reconnectFailed: '重连失败，点击重试',
 
   walkEnter: '行走模式',
   walkExit: '退出行走',

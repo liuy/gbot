@@ -3,6 +3,7 @@ import fs from 'fs'
 import path from 'path'
 import { createSidebar, artifactIconFor } from './sidebar'
 import { renderIcon, type IconName } from './icons'
+import { setLocale, t } from './i18n'
 import type { ArtifactListItem, SessionListItem } from './types'
 import type { RemoteDevice } from './vnc'
 
@@ -723,11 +724,22 @@ describe('formatRelativeTime boundaries (via session rows)', () => {
     )
   })
 
-  it('empty-title sessions fall back to the id prefix', () => {
+  it('empty-title sessions fall back to the untitled-session label, not a raw id prefix', () => {
     const { sidebar } = setup()
     sidebar.setSessions([{ id: 'abcdefghijklmnop', title: '', updatedAt: Date.now() }], '')
     const row = sidebar.root.querySelector('[data-session-row]') as HTMLElement
-    expect((row.children[0] as HTMLElement).textContent).toBe('abcdefgh')
+    expect((row.children[0] as HTMLElement).textContent).toBe(t('untitledSession'))
+    expect((row.children[0] as HTMLElement).textContent).toBe('New chat')
+    setLocale('zh')
+    expect(t('untitledSession')).toBe('新会话')
+    sidebar.setSessions([{ id: 'abcdefghijklmnop', title: '', updatedAt: Date.now() }], '')
+    const zhRow = sidebar.root.querySelector('[data-session-row]') as HTMLElement
+    expect(zhRow.children[0].textContent).toBe('新会话')
+    setLocale('en')
+    // Non-empty titles are untouched by the fallback.
+    sidebar.setSessions([{ id: 'abcdefghijklmnop', title: 'Real title', updatedAt: Date.now() }], '')
+    const titledRow = sidebar.root.querySelector('[data-session-row]') as HTMLElement
+    expect(titledRow.children[0].textContent).toBe('Real title')
   })
 
   it('a rebuild leaves no stale text node behind', () => {

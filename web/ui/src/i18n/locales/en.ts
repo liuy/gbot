@@ -147,6 +147,7 @@ export const dict = {
   showHideTitle: 'show/hide',
   sidebarSessions: 'Sessions',
   sidebarNewSession: 'New session',
+  untitledSession: 'New chat',
   sidebarGames: 'Games',
   sidebarGameChess: 'Chinese Chess',
   sidebarClearArtifacts: 'Clear all artifacts',
@@ -202,6 +203,8 @@ export const dict = {
   upgradeRefusedPrefix: 'Restart refused — ',
   refusalTuiMode: 'TUI mode cannot hot-restart — exit and start the new binary manually',
   uiRefreshed: 'Refreshed',
+  reconnecting: 'Connection lost, reconnecting',
+  reconnectFailed: 'Reconnection failed. Click to retry.',
 
   walkEnter: 'Walk mode',
   walkExit: 'Exit walk mode',
