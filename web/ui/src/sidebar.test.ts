@@ -433,6 +433,32 @@ describe('createSidebar', () => {
       await vi.waitFor(() => expect(refresh).toHaveBeenCalledTimes(1))
     })
 
+    it('refresh button invokes onRefreshArtifacts; setArtifactsRefreshing spins the icon', () => {
+      const { sidebar } = setup()
+      const handler = vi.fn()
+      sidebar.onRefreshArtifacts(handler)
+      const btn = sidebar.root.querySelector('[data-refresh-artifacts]') as HTMLElement
+      expect(btn).not.toBeNull()
+      sidebar.setArtifactsRefreshing(true)
+      expect(btn.querySelector('svg')?.classList.contains('spin')).toBe(true)
+      sidebar.setArtifactsRefreshing(false)
+      expect(btn.querySelector('svg')?.classList.contains('spin')).toBe(false)
+      btn.click()
+      expect(handler).toHaveBeenCalledTimes(1)
+    })
+    it('refresh button carries its marker attribute and header padding', () => {
+      const { sidebar } = setup()
+      const btn = sidebar.root.querySelector('[data-refresh-artifacts]') as HTMLElement
+      expect(btn).not.toBeNull()
+      expect(btn.getAttribute('data-refresh-artifacts')).toBe('')
+      expect(btn.className).toContain('p-1.5')
+      // The two header buttons share a right-side group: the marker pins the
+      // wrapper class the header layout depends on.
+      const group = sidebar.root.querySelector('[data-artifacts-actions]') as HTMLElement
+      expect(group?.getAttribute('data-artifacts-actions')).toBe('')
+      expect(group?.className).toContain('gap-0.5')
+    })
+
     it('trash button disarms after 5s so a late tap does not clear', () => {
       vi.useFakeTimers()
       try {

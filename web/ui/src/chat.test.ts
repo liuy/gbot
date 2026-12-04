@@ -8436,6 +8436,55 @@ describe('chat mutation kills: sidebar sheets and session wiring', () => {
     expect(caption.classList.contains('invisible')).toBe(false)
     expect(caption.textContent).toBe('')
   })
+  it('sidebar refresh button refetches the artifacts list', async () => {
+    mount()
+    dispatch({ type: 'connect_status', connected: true })
+    const fetchMock = vi.fn(async (url: unknown) => ({
+      ok: true,
+      json: async () => (String(url) === '/api/artifacts' ? [{ name: 'a.txt', dir: '' }] : []),
+    }))
+    vi.stubGlobal('fetch', fetchMock as unknown as typeof fetch)
+    const btn = document.querySelector('[data-refresh-artifacts]') as HTMLElement
+    expect(btn).not.toBeNull()
+    const callsBefore = fetchMock.mock.calls.length
+    btn.click()
+    // Two waits: the fetch call lands first, then the rendered rows follow
+    // on microtasks — asserting text straight after the call races them.
+    await vi.waitFor(() => {
+      expect(fetchMock.mock.calls.length).toBeGreaterThan(callsBefore)
+      expect(fetchMock.mock.calls.some((c) => String(c[0]) === '/api/artifacts')).toBe(true)
+    })
+    await vi.waitFor(() => expect(document.body.textContent).toContain('a.txt'))
+    vi.unstubAllGlobals()
+  })
+
+  it('refresh spins the icon while the fetch is in flight and clears it after', async () => {
+    let release: (() => void) | null = null
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const fetchMock = vi.fn(async (url: unknown) => {
+      if (String(url) === '/api/artifacts') {
+        await gate
+        return { ok: true, json: async () => [{ name: 'a.txt', size: 3, mtime: 1 }] }
+      }
+      return { ok: true, json: async () => ({}) }
+    })
+    vi.stubGlobal('fetch', fetchMock as unknown as typeof fetch)
+    mount()
+    dispatch({ type: 'connect_status', connected: true })
+    const icon = () =>
+      document.querySelector('[data-refresh-artifacts] svg') as SVGElement
+    ;(document.querySelector('[data-refresh-artifacts]') as HTMLElement).click()
+    // In flight: spinning, and the stale list has not been replaced yet.
+    expect(icon().classList.contains('spin')).toBe(true)
+    expect(document.body.textContent).not.toContain('a.txt')
+    release!()
+    await vi.waitFor(() => expect(document.body.textContent).toContain('a.txt'))
+    // Settled: spin cleared, rows landed.
+    expect(icon().classList.contains('spin')).toBe(false)
+    vi.unstubAllGlobals()
+  })
 
   it('a device row opens the VNC sheet', async () => {
     const realFetch = globalThis.fetch

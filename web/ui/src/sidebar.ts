@@ -22,6 +22,8 @@ export interface SidebarHandles {
   setArtifacts: (items: ArtifactListItem[]) => void
   onArtifactClick: (handler: (name: string) => void) => void
   onClearArtifacts: (handler: () => void) => void
+  onRefreshArtifacts: (handler: () => void) => void
+  setArtifactsRefreshing: (v: boolean) => void
   setRemoteDevices: (devices: RemoteDevice[]) => void
   onDeviceClick: (handler: (device: RemoteDevice) => void) => void
   setPlugins: (cards: PluginCard[]) => void
@@ -185,6 +187,18 @@ export function createSidebar(opts: { mainContent: HTMLElement }): SidebarHandle
     className: 'p-1.5 -m-1.5',
   })
   clearArtifactsBtn.setAttribute('data-clear-artifacts', '')
+  const refreshArtifactsBtn = createIconButton({
+    icon: 'refresh',
+    label: t('sidebarRefreshArtifacts'),
+    variant: 'ghost',
+    size: 'auto',
+    iconSize: 12,
+    className: 'p-1.5 -m-1.5',
+  })
+  refreshArtifactsBtn.setAttribute('data-refresh-artifacts', '')
+  refreshArtifactsBtn.addEventListener('click', () => {
+    handlers.refreshArtifacts()
+  })
   // Two-tap confirm, no dialog: first tap arms (red) and a 5s timer disarms;
   // a second tap inside the window executes the clear-all.
   let clearArmed = false
@@ -211,7 +225,12 @@ export function createSidebar(opts: { mainContent: HTMLElement }): SidebarHandle
       .catch(() => {})
       .finally(() => handlers.clearArtifacts())
   })
-  artifactsHeader.append(artifactsTitle, clearArtifactsBtn)
+  // The two action buttons share a right-side group so the title keeps its
+  // justify-between slot when a second button joins.
+  const artifactsActions = createElement('div', 'flex items-center gap-0.5')
+  artifactsActions.dataset.artifactsActions = ''
+  artifactsActions.append(refreshArtifactsBtn, clearArtifactsBtn)
+  artifactsHeader.append(artifactsTitle, artifactsActions)
   const artifactsList = createElement('div', '')
   artifactsSection.append(artifactsHeader, artifactsList)
   listContainer.appendChild(artifactsSection)
@@ -265,6 +284,7 @@ export function createSidebar(opts: { mainContent: HTMLElement }): SidebarHandle
     rename: (_id: string, _title: string) => {},
     artifactClick: (_name: string) => {},
     clearArtifacts: () => {},
+    refreshArtifacts: () => {},
     deviceClick: (_d: RemoteDevice) => {},
     pluginClick: (_card: PluginCard) => {},
     openSettings: () => {},
@@ -562,6 +582,9 @@ export function createSidebar(opts: { mainContent: HTMLElement }): SidebarHandle
     setStreaming,
     setSessions,
     setArtifacts,
+    setArtifactsRefreshing: (v: boolean) => {
+      refreshArtifactsBtn.querySelector('svg')?.classList.toggle('spin', v)
+    },
     setRemoteDevices,
     setPlugins,
     onSessionClick: (handler) => {
@@ -578,6 +601,9 @@ export function createSidebar(opts: { mainContent: HTMLElement }): SidebarHandle
     },
     onClearArtifacts: (handler) => {
       handlers.clearArtifacts = handler
+    },
+    onRefreshArtifacts: (handler) => {
+      handlers.refreshArtifacts = handler
     },
     onDeviceClick: (handler) => {
       handlers.deviceClick = handler

@@ -984,7 +984,8 @@ export function createChat(initial: { connected: boolean }): ChatHandles {
   // block: onModeChange fires synchronously during shell construction (the
   // initial gate pass) and would hit the TDZ otherwise.
   const refreshArtifactsOnly = () => {
-    fetchArtifactList()
+    // The promise is surfaced for the sidebar refresh button's spin state.
+    return fetchArtifactList()
       .then((items) => sidebar.setArtifacts(items))
       .catch(() => {})
   }
@@ -2725,6 +2726,12 @@ export function createChat(initial: { connected: boolean }): ChatHandles {
     fetchArtifactList()
       .then((items) => sidebar.setArtifacts(items))
       .catch(() => {})
+  })
+  // Manual refresh: the list only refreshes on sidebar-open otherwise, so a
+  // file that lands while the sidebar stays open stays invisible until now.
+  sidebar.onRefreshArtifacts(() => {
+    sidebar.setArtifactsRefreshing(true)
+    refreshArtifactsOnly().finally(() => sidebar.setArtifactsRefreshing(false))
   })
   // The artifacts directory is the source of truth — refresh the list each
   // time the sidebar opens instead of tracking writes as state.
