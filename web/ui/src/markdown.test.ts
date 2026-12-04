@@ -121,6 +121,83 @@ describe('renderMarkdown', () => {
   })
 })
 
+describe('external link rendering', () => {
+  it('adds target=_blank and rel=noopener noreferrer to https links, href untouched', () => {
+    const el = container(renderMarkdown('[site](https://example.com/x?a=1#f)'))
+    const a = el.querySelector('a')
+    expect(a?.getAttribute('href')).toBe('https://example.com/x?a=1#f')
+    expect(a?.getAttribute('target')).toBe('_blank')
+    expect(a?.getAttribute('rel')).toBe('noopener noreferrer')
+  })
+
+  it('adds target/rel to http links too', () => {
+    const el = container(renderMarkdown('[site](http://example.com)'))
+    const a = el.querySelector('a')
+    expect(a?.getAttribute('href')).toBe('http://example.com')
+    expect(a?.getAttribute('target')).toBe('_blank')
+    expect(a?.getAttribute('rel')).toBe('noopener noreferrer')
+  })
+
+  it('linkified bare URLs get target/rel (linkify path uses the same rule)', () => {
+    const el = container(renderMarkdown('see https://example.com/docs now'))
+    const a = el.querySelector('a')
+    expect(a?.getAttribute('href')).toBe('https://example.com/docs')
+    expect(a?.getAttribute('target')).toBe('_blank')
+    expect(a?.getAttribute('rel')).toBe('noopener noreferrer')
+  })
+
+  it('leaves fragment anchors untouched', () => {
+    const el = container(renderMarkdown('[jump](#section)'))
+    const a = el.querySelector('a')
+    expect(a?.getAttribute('href')).toBe('#section')
+    expect(a?.getAttribute('target')).toBeNull()
+    expect(a?.getAttribute('rel')).toBeNull()
+  })
+
+  it('does not flag hrefs that merely contain http(s) — the scheme must lead', () => {
+    const el = container(renderMarkdown('[x](see-http://a)'))
+    const a = el.querySelector('a')
+    expect(a?.getAttribute('target')).toBeNull()
+    expect(a?.getAttribute('rel')).toBeNull()
+  })
+
+  it('matches uppercase schemes (detection is case-insensitive)', () => {
+    const el = container(renderMarkdown('[site](HTTPS://EXAMPLE.COM)'))
+    const a = el.querySelector('a')
+    expect(a?.getAttribute('target')).toBe('_blank')
+    expect(a?.getAttribute('rel')).toBe('noopener noreferrer')
+  })
+
+  it('leaves non-http schemes untouched (artifact://, mailto:)', () => {
+    // artifact:// href equality is not asserted: DOMPurify's default URI
+    // allowlist drops unknown-protocol hrefs entirely (pre-existing policy,
+    // unrelated to this rule). The contract here is only "no target/rel".
+    const el = container(renderMarkdown('[file](artifact://out.txt) and [mail](mailto:a@b.c)'))
+    const links = el.querySelectorAll('a')
+    expect(links.length).toBe(2)
+    expect(links[0].getAttribute('href')).toBeNull()
+    expect(links[0].getAttribute('target')).toBeNull()
+    expect(links[0].getAttribute('rel')).toBeNull()
+    expect(links[1].getAttribute('href')).toBe('mailto:a@b.c')
+    expect(links[1].getAttribute('target')).toBeNull()
+    expect(links[1].getAttribute('rel')).toBeNull()
+  })
+
+  it('keeps default inner rendering of external links (emphasis inside the anchor)', () => {
+    const el = container(renderMarkdown('[**bold label**](https://example.com)'))
+    const a = el.querySelector('a')
+    expect(a?.getAttribute('target')).toBe('_blank')
+    expect(a?.querySelector('strong')?.textContent).toBe('bold label')
+  })
+
+  it('no-highlight variant applies the same external-link rule', () => {
+    const el = container(renderMarkdownNoHighlight('[site](https://example.com)'))
+    const a = el.querySelector('a')
+    expect(a?.getAttribute('target')).toBe('_blank')
+    expect(a?.getAttribute('rel')).toBe('noopener noreferrer')
+  })
+})
+
 describe('KaTeX math rendering', () => {
   it('renders inline $...$ as a single katex span with native MathML glyphs', () => {
     const el = container(renderMarkdown('$a \\cdot b = \\sum a_i b_i$'))

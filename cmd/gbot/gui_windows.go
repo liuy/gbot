@@ -3,7 +3,6 @@
 package main
 
 import (
-	"fmt"
 	"log/slog"
 
 	"github.com/liuy/gbot/pkg/app"
@@ -18,6 +17,18 @@ const (
 	defaultRestoreHeight = 680
 )
 
+// wailsWindowURL is the form webview_window_windows.go's processRequest
+// intercepts (http scheme + strings.HasPrefix(host, "wails.localhost") — a
+// port rides along) and serves in-process from the asset host. The port is
+// the daemon's on purpose: WebView2 raises WebResourceRequested only for
+// http(s), so the wui's same-origin websockets (chat stream, STT, noVNC)
+// bypass interception, Chromium resolves *.localhost to loopback, and the
+// sockets land directly on the daemon's own listener — no relay, no second
+// port.
+func wailsWindowURL(wsPort string) string {
+	return "http://wails.localhost:" + wsPort + "/"
+}
+
 // windowOptions is the seam gui_windows_test.go asserts on: runDaemon
 // starts the message loop immediately, so the options are built separately.
 // StartState stays maximised so the first paint covers the screen; the
@@ -28,13 +39,18 @@ func windowOptions(wsPort string) application.WebviewWindowOptions {
 		Width:      defaultRestoreWidth,
 		Height:     defaultRestoreHeight,
 		StartState: application.WindowStateMaximised,
-		URL:        fmt.Sprintf("http://localhost:%s/", wsPort),
+		URL:        wailsWindowURL(wsPort),
 	}
 }
 
 func runDaemon(inst *app.Instance, wsPort string) {
 	wailsApp := application.New(application.Options{
 		Name: "GBot",
+		// Without assets processRequest lets WebView2 handle every request
+		// itself and wails' runtime never reaches the page; with them the
+		// wails.localhost URL above is served in-process from this handler,
+		// which forwards everything to the loopback daemon.
+		Assets: application.AssetOptions{Handler: bridgeHandler(wsPort)},
 	})
 	w := wailsApp.Window.NewWithOptions(windowOptions(wsPort))
 	w.Show()

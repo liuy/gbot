@@ -16,7 +16,10 @@ export const LOCAL_TARGET = 'local'
 export function isLoopbackHost(hostname: string): boolean {
   // location.hostname keeps the brackets on IPv6 ('[::1]'); Kotlin's Uri.getHost() strips them.
   const h = hostname.startsWith('[') && hostname.endsWith(']') ? hostname.slice(1, -1) : hostname
-  return h === '127.0.0.1' || h === 'localhost' || h === '::1'
+  // wails.localhost is the Windows desktop shell's origin for the same local
+  // daemon (Chromium resolves *.localhost to loopback); without it the shell
+  // reads as a remote endpoint.
+  return h === '127.0.0.1' || h === 'localhost' || h === '::1' || h === 'wails.localhost'
 }
 
 /** '#from=<encoded origin>' → normalized origin; null when absent or not an http(s) origin. */

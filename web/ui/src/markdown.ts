@@ -20,6 +20,29 @@ const mdPlain: MarkdownIt = MarkdownIt({ linkify: true, breaks: true }).use(cjkF
 for (const md of [mdHighlighted, mdPlain]) {
   md.renderer.rules.table_open = () => '<div class="table-wrap"><table>'
   md.renderer.rules.table_close = () => '</table></div>'
+  openExternalLinksInNewTab(md)
+}
+
+// External http(s) anchors opt into a new tab: browsers render one natively,
+// the Android shell's shouldOverrideUrlLoading still intercepts target=_blank
+// navigations (Custom Tabs), and under the Wails WebView the delegated click
+// listener in chat.ts hands the URL to the OS browser instead of navigating
+// the app window away — dormant until the wails runtime script is served to
+// this page (see chat.ts), so WebView2's bare popup is today's fallback.
+// Relative and artifact:// anchors keep the in-app behavior, so only the
+// scheme is tested here.
+function openExternalLinksInNewTab(md: MarkdownIt) {
+  const defaultLinkOpen = md.renderer.rules.link_open?.bind(md.renderer.rules)
+  md.renderer.rules.link_open = (tokens, idx, options, env, self) => {
+    const href = tokens[idx].attrGet('href') ?? ''
+    if (/^https?:/i.test(href)) {
+      tokens[idx].attrSet('target', '_blank')
+      tokens[idx].attrSet('rel', 'noopener noreferrer')
+    }
+    return defaultLinkOpen
+      ? defaultLinkOpen(tokens, idx, options, env, self)
+      : self.renderToken(tokens, idx, options)
+  }
 }
 
 // escapeHtml avoids pulling in a dep for the 4 chars we need; fence info
@@ -70,6 +93,13 @@ function sanitize(html: string): string {
     // the annotation text, so screen readers would read each formula twice.
     // Forbidding <annotation> (not <semantics>, whose subtree holds the
     // <mrow> we must keep) deletes the TeX source together with its element.
+    // ADD_ATTR merges into the default attribute allowlist: target is not in
+    // it (targetx/targety are SVG-only), so without this the link renderer's
+    // target=_blank would be silently stripped and every shell would fall
+    // back to same-window navigation. Safe to expose: html:false keeps raw
+    // HTML as text, so <a> only ever comes from the renderer above, which
+    // pairs target with rel="noopener noreferrer" (reverse-tabnabbing guard).
+    ADD_ATTR: ['target'],
     // ADD_FORBID_CONTENTS merges into the default list; FORBID_CONTENTS would
     // replace it, dropping script/style content stripping.
     ADD_FORBID_CONTENTS: ['annotation'],
