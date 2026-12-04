@@ -114,3 +114,10 @@ listen/write failure paths), the rest are the classes below.
 service.go:772 expression/errorf-wrap (%w -> %v on the compose.yml write
 failure): TestComposeServiceComposeFileWriteFailureCrashes now asserts
 errors.Is(err, os.ErrPermission), so a future scoring pass kills it.
+
+## 5. --version hook in main() (2026-12-04, blacklisted above)
+cmd/gbot/main.go:40-41 (six checksums): no in-process test executes main()
+(test/ has no exec harness), so the os.Args index, the os.Exit code and the
+if body are unobservable there; os.Args[0:] is equivalent outright since the
+superset still contains the token. printVersion and the line format are
+covered by cmd/gbot/version_test.go (22/22 mutants there killed).

@@ -24,9 +24,10 @@ exclude_dirs:
   - pkg/plugins/service_proc_unix.go
   - pkg/plugins/service_proc_windows.go
 
-# The 251 checksums in test/mutesting-blacklist.txt are survivors no test may
-# kill, in four classes (file:line of each entry is recorded in the run that
-# produced them, go-mutesting-agentic.json of 2026-12-03):
+# The 257 checksums in test/mutesting-blacklist.txt are survivors no test may
+# kill, in five classes (file:line of each entry is recorded in the run that
+# produced them — go-mutesting-agentic.json of 2026-12-03 for classes 1–4,
+# 2026-12-04 for class 5):
 # 1. Production magnitudes of the package-var timers and size limits
 #    (service.go:35-38, service_binary.go:23/26/35): the plan pins these as
 #    vars "so tests shorten them" — a test asserting 120s would need a real
@@ -43,3 +44,9 @@ exclude_dirs:
 # 4. Platform no-ops on the build host (HideWindow on linux — its Windows
 #    effect is asserted by TestStartServiceProc_HidesConsole on the
 #    orchestrator's harness).
+# 5. cmd/gbot/main.go:40-41, the --version hook in main() (run of
+#    2026-12-04): no in-process test executes main() (test/ has no exec
+#    harness), so the os.Args index, the os.Exit code and the if body are
+#    unobservable there. os.Args[0:] is equivalent outright — the superset
+#    still contains the token. printVersion itself is covered in
+#    version_test.go; the hook is verified by running gbot --version.

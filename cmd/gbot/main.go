@@ -34,6 +34,12 @@ func init() {
 }
 
 func main() {
+	// Before app.ParseFlags: a bare gbot under an agent's bash has no tty
+	// stdin, so noConsoleDaemon boots a daemon and tableflip takes the port
+	// from the running GUI (12-04 incident). --version must stay a pure read.
+	if printVersion(os.Args[1:], os.Stdout) {
+		os.Exit(0)
+	}
 	// windowsgui swallows panics too — log before the default crash print.
 	defer func() {
 		if r := recover(); r != nil {
