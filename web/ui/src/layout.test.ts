@@ -58,6 +58,14 @@ describe('desktop three-column shell CSS', () => {
 			expect(
 				css.match(/\.desktop-shell\.nav-collapsed\s*>\s*\[data-sidebar\]\s*>\s*\.sidebar-list-height/),
 			).not.toBeNull()
+			// The pinned sessions header band is a root-level sibling of the list,
+			// so the fold must hide it by its own selector or it floats over the
+			// rail.
+			expect(
+				css.match(
+					/\.desktop-shell\.nav-collapsed\s*>\s*\[data-sidebar\]\s*>\s*\[data-sessions-header\][^{}]*\{[^}]*display:\s*none/,
+				),
+			).not.toBeNull()
 			expect(
 				css.match(
 					/\.desktop-shell\.nav-collapsed\s*>\s*\[data-sidebar\]\s*>\s*\[data-settings-btn\]\s*\{[^}]*display:\s*none/,
@@ -160,12 +168,13 @@ describe('desktop three-column shell CSS', () => {
 })
 
 describe('one 44px bar standard', () => {
-	it('sidebar footer reserves one bar (44px) under the list, not the old 80px', () => {
+	it('the list cap subtracts both 44px bands (pinned sessions header + gear footer), not the old 80px', () => {
 		const m = css.match(
-			/\.sidebar-list-height\s*\{\s*max-height:\s*calc\(100dvh - (\d+)px - env\(safe-area-inset-top, 0px\)\);\s*\}/,
+			/\.sidebar-list-height\s*\{\s*max-height:\s*calc\(100dvh - (\d+)px - (\d+)px - env\(safe-area-inset-top, 0px\)\);\s*\}/,
 		)
 		expect(m).not.toBeNull()
 		expect(m![1]).toBe('44')
+		expect(m![2]).toBe('44')
 	})
 
 	it('hosted artifact sheet hides the phone handle; keyed on pane-hosted so the phone sheet keeps it', () => {

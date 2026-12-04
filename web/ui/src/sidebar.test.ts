@@ -504,12 +504,19 @@ describe('createSidebar', () => {
       // createIconButton surfaces its label as the button's aria-label.
       expect(sidebar.root.querySelector('button[aria-label="Settings"]')).toBe(btn)
     })
-    it('footer reserve is one 44px bar: the list cap subtracts 44px, so the last row stops above the gear', () => {
+    it('list cap subtracts both 44px bands (pinned sessions header + gear footer), so the last row stops above the gear', () => {
       const css = fs.readFileSync(path.resolve(__dirname, 'index.css'), 'utf-8')
       expect(css).toContain(
-        '.sidebar-list-height { max-height: calc(100dvh - 44px - env(safe-area-inset-top, 0px)); }',
+        '.sidebar-list-height { max-height: calc(100dvh - 44px - 44px - env(safe-area-inset-top, 0px)); }',
       )
       expect(css).not.toContain('100dvh - 80px')
+    })
+    it('the collapsed fold hides the sessions header band along with the list and the gear', () => {
+      const css = fs.readFileSync(path.resolve(__dirname, 'index.css'), 'utf-8')
+      // The header left the scrolling list for the sidebar root, so the
+      // child-selector hide rule must name it too — an unhidden band over
+      // the 52px rail would strand a floating "Sessions +" row.
+      expect(css.match(/\[data-sessions-header\][^{}]*\{[^}]*display:\s*none/)).not.toBeNull()
     })
     it('clicking the settings button fires the onOpenSettings handler', () => {
       const { sidebar } = setup()
@@ -691,13 +698,18 @@ describe('desktop form', () => {
     const { sidebar } = setup()
     const rail = sidebar.root.querySelector('[data-sidebar-mini]') as HTMLElement
     expect(rail).not.toBeNull()
-    // Class string pin: the CSS folds the rail by .sidebar-mini and styles
-    // the button's padding by the p-2 utility.
-    expect(rail.className).toBe('sidebar-mini flex-col items-center gap-1.5 pt-3')
+    // Class string pin: the CSS folds the rail by .sidebar-mini; relative +
+    // h-full make the rail the gear's positioning context filling the 52px
+    // column (the root is a static block on desktop, so flex-1 would not).
+    expect(rail.className).toBe('sidebar-mini relative h-full')
     expect(rail.children.length).toBe(1)
     expect(rail.querySelector('[data-rail-expand]')).toBeNull()
     const gear = rail.querySelector('button[aria-label="Settings"]') as HTMLElement
     expect(gear.className).toContain('p-2')
+    // Bottom slot mirrors the expanded gear: same 22px icon and 11px offset,
+    // centered in the rail — the top band stays free for the hamburger.
+    expect(gear.className).toContain('absolute bottom-[11px] left-1/2 -translate-x-1/2')
+    expect(gear.querySelector('svg')!.getAttribute('width')).toBe('22')
     const settingsHandler = vi.fn()
     sidebar.onOpenSettings(settingsHandler)
     gear.click()
@@ -770,7 +782,7 @@ describe('formatRelativeTime boundaries (via session rows)', () => {
 
   it('a rebuild leaves no stale text node behind', () => {
     const { sidebar } = setup()
-    const list = sidebar.root.querySelector('[data-sessions-header]')!.nextElementSibling as HTMLElement
+    const list = sidebar.root.querySelector('.sidebar-list-height')!.firstElementChild as HTMLElement
     sidebar.setSessions([{ id: 's1', title: 'A', updatedAt: Date.now() }], '')
     sidebar.setSessions([{ id: 's2', title: 'B', updatedAt: Date.now() }], '')
     expect(list.childNodes.length).toBe(1)
@@ -1072,11 +1084,16 @@ describe('sidebar section structure pins', () => {
   it('sessions header, list, and anchors carry their exact classes and values', () => {
     const { sidebar } = setup()
     const header = sidebar.root.querySelector('[data-sessions-header]') as HTMLElement
-    expect(header.className).toBe('flex items-center justify-between pl-3 pr-2 pt-4 pb-1')
+    expect(header.className).toBe('flex items-center justify-between pl-3 pr-2 h-11 shrink-0')
     expect(header.getAttribute('data-sessions-header')).toBe('')
     expect((header.querySelector('[data-new-session]') as HTMLElement).getAttribute('data-new-session')).toBe('')
+    // Pinned band: a direct child of [data-sidebar] right before the list
+    // container, so the list scrolls under it and setSessions rebuilds
+    // (which only touch the list) can never drop the header.
+    expect(header.parentElement).toBe(sidebar.root)
     const list = header.nextElementSibling as HTMLElement
-    expect(list.className).toBe('')
+    expect(list.className).toBe('sidebar-list-height px-2 overflow-y-auto')
+    expect((list.firstElementChild as HTMLElement).className).toBe('')
   })
 
   it('games and devices headers carry their exact classes, anchors, and lists', () => {

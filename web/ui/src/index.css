@@ -71,11 +71,13 @@ body {
 
 /* Sidebar under mobile edge-to-edge: keep content below the status-bar
    safe area and cap the list so its last rows do not scroll under the
-   bottom slot. 44px = the gear's footer band, one bar standard with the
-   chat header (the old 80px left a dead strip under the list).
-   env() resolves to 0 on platforms without an inset (desktop). */
+   bottom slot. Two 44px bands sandwich the list, both one bar standard
+   with the borderless chat header: the pinned sessions band on top and
+   the gear's footer band at the bottom (the old in-list header doubled
+   the 16px padding; the old 80px reserve left a dead strip under the
+   list). env() resolves to 0 on platforms without an inset (desktop). */
 .sidebar-safe-top { padding-top: env(safe-area-inset-top, 0px); }
-.sidebar-list-height { max-height: calc(100dvh - 44px - env(safe-area-inset-top, 0px)); }
+.sidebar-list-height { max-height: calc(100dvh - 44px - 44px - env(safe-area-inset-top, 0px)); }
 
 .card-bg {
   background: var(--color-card);
@@ -887,6 +889,7 @@ model-viewer { --progress-bar-color: var(--color-blue); }
 .desktop-shell.nav-collapsed [data-sidebar] .sidebar-mini { display: flex; }
 .desktop-shell.nav-collapsed > [data-sidebar] { width: 52px; overflow: hidden; }
 .desktop-shell.nav-collapsed > [data-sidebar] > .sidebar-list-height,
+.desktop-shell.nav-collapsed > [data-sidebar] > [data-sessions-header],
 .desktop-shell.nav-collapsed > [data-sidebar] > [data-settings-btn] { display: none; }
 [data-sidebar] .docked { color: var(--color-t1); box-shadow: inset 2px 0 0 var(--color-blue); }
 

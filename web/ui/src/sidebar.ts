@@ -86,14 +86,17 @@ export function createSidebar(opts: { mainContent: HTMLElement }): SidebarHandle
   })
 
   const listContainer = createNode('div', {
-    className: 'sidebar-list-height px-2 pt-4 overflow-y-auto',
+    className: 'sidebar-list-height px-2 overflow-y-auto',
   })
-  root.appendChild(listContainer)
-  // "Sessions" header row: the section title Games/Artifacts already have,
-  // with the new-session action at its right end — the floating FAB used to
-  // sit here and covered list rows on long session lists.
+  // "Sessions" header row: a pinned 44px band (h-11, one bar standard with
+  // the borderless chat header) that the list scrolls under. It used to ride
+  // inside the scrolling list with pt-4 — stacked on the list container's own
+  // pt-4 that doubled the 16px padding and pushed the ink far below the chat
+  // header's centerline (worse on phones, where the safe-area inset stacks on
+  // top too). The new-session action lives at its right end — the floating
+  // FAB used to sit here and covered list rows on long session lists.
   const sessionsHeader = createNode('div', {
-    className: 'flex items-center justify-between pl-3 pr-2 pt-4 pb-1',
+    className: 'flex items-center justify-between pl-3 pr-2 h-11 shrink-0',
   })
   sessionsHeader.setAttribute('data-sessions-header', '')
   const sessionsTitle = createNode('span', {
@@ -109,7 +112,7 @@ export function createSidebar(opts: { mainContent: HTMLElement }): SidebarHandle
   })
   newSessionBtn.setAttribute('data-new-session', '')
   sessionsHeader.append(sessionsTitle, newSessionBtn)
-  listContainer.appendChild(sessionsHeader)
+  root.append(sessionsHeader, listContainer)
   const sessionsList = createElement('div', '')
   listContainer.appendChild(sessionsList)
   const gamesSection = createElement('div', 'sidebar-games')
@@ -256,16 +259,20 @@ export function createSidebar(opts: { mainContent: HTMLElement }): SidebarHandle
 
   // Desktop rail (nav folded): the whole nav shrinks to one icon — the gear.
   // Re-expanding is the header hamburger's job (it is the nav's single toggle
-  // on desktop); a second hamburger here put two on screen at once.
-  const rail = createElement('div', 'sidebar-mini flex-col items-center gap-1.5 pt-3')
+  // on desktop); a second hamburger here put two on screen at once. The gear
+  // mirrors the expanded gear's bottom-left slot — relative + h-full make the
+  // rail the positioning context filling the 52px column (the root is a
+  // static block on desktop, so flex-1 would not) — and the top stays empty
+  // so the header hamburger is the only control in the top band.
+  const rail = createElement('div', 'sidebar-mini relative h-full')
   rail.setAttribute('data-sidebar-mini', '')
   const railSettings = createIconButton({
     icon: 'settings',
     label: t('sidebarSettings'),
     variant: 'ghost',
     size: 'auto',
-    iconSize: 18,
-    className: 'p-2',
+    iconSize: 22,
+    className: 'p-2 absolute bottom-[11px] left-1/2 -translate-x-1/2',
   })
   railSettings.addEventListener('click', () => {
     handlers.openSettings()
