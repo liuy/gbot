@@ -24,6 +24,12 @@ func countStateFiles(t *testing.T, root string) int {
 		if err != nil {
 			return err
 		}
+		// The fixture stages the fake service under <HOME>/.gbot/bin — the
+		// real install layout — and the fake writes its own state file beside
+		// itself. Not a Manager write; any other state.json under bin would be.
+		if p == filepath.Join(root, ".gbot", "bin", "state.json") {
+			return nil
+		}
 		if d.Name() == "state.json" {
 			n++
 		}

@@ -669,10 +669,10 @@ func (m *Manager) reconcileProcService(ctx context.Context, p *PluginPieces, id 
 	}
 	m.stopRow(ctx, plugin, id, svc)
 
-	// The binary comes from disk or not at all: the installer (Windows,
-	// GBOT_BIN_DIR) or make install (~/.gbot/bin) fetches it, never the
-	// daemon. The check sits before the proxy creation so a missing binary
-	// leaves no listener to clean up.
+	// The binary comes from disk or not at all: the installer (Windows) or
+	// make install both put it in ~/.gbot/bin, never the daemon. The check
+	// sits before the proxy creation so a missing binary leaves no listener
+	// to clean up.
 	binPath := spec.Binary.Path(runtime.GOOS)
 	if _, err := os.Stat(binPath); err != nil {
 		err := fmt.Errorf("%s is missing; reinstall gbot (Windows) or run make install", binPath)

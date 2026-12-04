@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 # Build gbot's Windows NSIS installer:
 #   dist/gbot.exe  (NSIS installer, not the raw binary)
-# Bundle layout: gbot.exe (Wails binary) at root, PortableGit unpacked
-# as-is, rg.exe + Node.js in bin/, the three plugins under plugins/ (the
-# browser one with its vendored playwright-mcp tree), and the Open Connector
-# binary under oc-cache/ — staged there so makensis copies it into
-# $INSTDIR\bin, where GBOT_BIN_DIR points the daemon. NSIS handles
-# install/uninstall/registry natively. NSIS compiles the installer from
-# scripts/gbot.nsi.
+# Bundle layout, staged the way it installs under ~/.gbot: homebin/ (gbot.exe,
+# node + npm + rg + the Open Connector) -> ~/.gbot/bin, the one directory
+# joined to PATH; git/ (PortableGit) -> ~/.gbot/git; the three plugins under
+# plugins/ (the browser one with its vendored playwright-mcp tree). The tools
+# stay out of git\ on purpose: that tree is the MSYS root, MSYS mounts its
+# usr\bin on /bin, and a git\bin PATH entry collapses to /bin inside the bash
+# tool, hiding node/rg from it. NSIS handles install/uninstall/registry
+# natively and compiles the installer from scripts/gbot.nsi.
 # Cache: ~/.gbot/cache/package/ (versioned filenames, never auto-cleaned).
 set -euo pipefail
 
@@ -83,6 +84,7 @@ fi
 mkdir -p "${CACHE}"
 rm -rf "${STAGING}" "${DIST}"
 mkdir -p "${STAGING}" "${DIST}"
+mkdir -p "${STAGING}/homebin"
 
 # 1. Build frontend
 echo "Building WUI frontend..."
@@ -92,7 +94,7 @@ gzip -kf "${ROOT}/pkg/wui/assets/index.html"
 # 2. Build gbot.exe (cross-compile from Linux, or native on Windows)
 echo "Building gbot.exe..."
 cd "${ROOT}"
-CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -ldflags="-s -w -H windowsgui" -o "${STAGING}/gbot.exe" ./cmd/gbot/
+CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -ldflags="-s -w -H windowsgui" -o "${STAGING}/homebin/gbot.exe" ./cmd/gbot/
 
 # 3. Download + extract PortableGit
 if [ ! -f "${PORTABLEGIT_CACHE}" ]; then
@@ -100,8 +102,8 @@ if [ ! -f "${PORTABLEGIT_CACHE}" ]; then
     curl -fL --retry 3 -o "${PORTABLEGIT_CACHE}" "${PORTABLEGIT_URL}"
 fi
 echo "Extracting PortableGit..."
-7z x -o"${STAGING}" -y "${PORTABLEGIT_CACHE}" >/dev/null
-rm -f "${STAGING}/git-bash.exe" "${STAGING}/git-cmd.exe" "${STAGING}/post-install.bat" "${STAGING}/LICENSE.txt" "${STAGING}/README.portable"
+7z x -o"${STAGING}/git" -y "${PORTABLEGIT_CACHE}" >/dev/null
+rm -f "${STAGING}/git/git-bash.exe" "${STAGING}/git/git-cmd.exe" "${STAGING}/git/post-install.bat" "${STAGING}/git/LICENSE.txt" "${STAGING}/git/README.portable"
 
 # 4. Download + stage ripgrep
 if [ ! -f "${RIPGREP_CACHE}" ]; then
@@ -116,12 +118,12 @@ if [ -z "${RG_EXE}" ]; then
     echo "ERROR: rg.exe not found in ${RIPGREP_CACHE}" >&2
     exit 1
 fi
-cp "${RG_EXE}" "${STAGING}/bin/rg.exe"
+cp "${RG_EXE}" "${STAGING}/homebin/rg.exe"
 
 # 4b. Download + stage Node.js (the browser plugin's `command: node`
 # fallback: a pre-installed system Node on PATH still wins). The .cmd shims
 # resolve %~dp0\node.exe and %~dp0\node_modules\npm\bin\npm-cli.js, so they
-# must sit beside node.exe in bin/. LICENSE is Node's MIT notice, which any
+# must sit beside node.exe in homebin/. LICENSE is Node's MIT notice, which any
 # redistribution of node.exe carries.
 if [ ! -f "${NODE_CACHE}" ]; then
     echo "Downloading Node.js ${NODE_VERSION}..."
@@ -135,10 +137,9 @@ echo "Extracting Node.js..."
 NODE_TMP="$(mktemp -d)"
 trap 'rm -rf "${RG_TMP}" "${NODE_TMP}"' EXIT
 unzip -o -q "${NODE_CACHE}" -d "${NODE_TMP}"
-cp -r "${NODE_TMP}/node-${NODE_VERSION}-win-x64"/{node.exe,npm,npm.cmd,npx,npx.cmd,LICENSE,node_modules} "${STAGING}/bin/"
+cp -r "${NODE_TMP}/node-${NODE_VERSION}-win-x64"/{node.exe,npm,npm.cmd,npx,npx.cmd,LICENSE,node_modules} "${STAGING}/homebin/"
 
-# 4c. Download the Open Connector binary (staged for the installer's
-# $INSTDIR\bin; ~250 MB).
+# 4c. Download the Open Connector binary (~250 MB).
 if [ ! -f "${OC_CACHE}" ]; then
     echo "Downloading ${OC_NAME} ${OC_VERSION} (${OC_URL})..."
     curl -fL --retry 3 -o "${OC_CACHE}" "${OC_URL}"
@@ -147,6 +148,8 @@ if [ ! -f "${OC_SUMS_CACHE}" ]; then
     curl -fL --retry 3 -o "${OC_SUMS_CACHE}" "${OC_SUMS}"
 fi
 verify_sum "${OC_CACHE}" "${OC_SUMS_CACHE}"
+# Ships as ~/.gbot/bin/<name>.exe — the path ServiceBinary.Path resolves.
+cp "${OC_CACHE}" "${STAGING}/homebin/${OC_NAME}.exe"
 
 # 5. Stage plugins — per-directory copy only: plugins/data holds user
 # data (the OC data dir and secrets) and must never enter the bundle. The
@@ -159,40 +162,44 @@ cp -r "${ROOT}/plugins/terminal" "${STAGING}/plugins/terminal"
 cp -r "${ROOT}/plugins/browser" "${STAGING}/plugins/browser"
 # Symlinks makensis would follow (and resolve to the build host's paths).
 rm -rf "${STAGING}/plugins/browser/node_modules/.bin"
-mkdir -p "${STAGING}/oc-cache/bin/${OC_NAME}/${OC_VERSION}"
-cp "${OC_CACHE}" "${STAGING}/oc-cache/bin/${OC_NAME}/${OC_VERSION}/${OC_NAME}.exe"
 
 # 6. Verify bundle
 echo "Verifying bundle contents..."
-for f in gbot.exe bin/bash.exe bin/rg.exe bin/git.exe usr/bin/ls.exe mingw64/bin/git.exe \
-    bin/node.exe bin/npm.cmd bin/npx.cmd bin/LICENSE \
+for f in homebin/gbot.exe git/bin/bash.exe git/bin/git.exe git/usr/bin/ls.exe git/mingw64/bin/git.exe \
+    homebin/node.exe homebin/npm homebin/npm.cmd homebin/npx homebin/npx.cmd homebin/LICENSE homebin/rg.exe \
+    "homebin/${OC_NAME}.exe" \
     plugins/apps/plugin.json plugins/terminal/plugin.json plugins/browser/plugin.json \
-    plugins/browser/node_modules/@playwright/mcp/cli.js \
-    "oc-cache/bin/${OC_NAME}/${OC_VERSION}/${OC_NAME}.exe"; do
+    plugins/browser/node_modules/@playwright/mcp/cli.js; do
     [ -f "${STAGING}/${f}" ] || { echo "ERROR: missing ${f}" >&2; exit 1; }
 done
 [ ! -e "${STAGING}/plugins/browser/node_modules/.bin" ] || { echo "ERROR: node_modules/.bin symlinks must not ship" >&2; exit 1; }
 # data/ is runtime state (OC data dir, secrets) and must never ship.
 [ ! -e "${STAGING}/plugins/data" ] || { echo "ERROR: plugins/data must not ship" >&2; exit 1; }
+# git\ is the MSYS root: MSYS mounts usr\bin on /bin, so a tool in git/bin
+# is unreachable from the bash tool's PATH. They ship in homebin/ only.
+for f in gbot.exe node.exe rg.exe npm.cmd "${OC_NAME}.exe"; do
+    [ ! -e "${STAGING}/git/bin/${f}" ] || { echo "ERROR: ${f} staged under git/bin/ — tools belong in homebin/" >&2; exit 1; }
+done
 
 # 7. Build NSIS installer (solid LZMA: Node and the connector barely
 # compress under zlib; makensis takes minutes).
 echo "Building NSIS installer..."
-makensis -V2 -DOC_VERSION="${OC_VERSION}" "${ROOT}/scripts/gbot.nsi"
+makensis -V2 -DOC_VERSION="${OC_VERSION}" -DOC_NAME="${OC_NAME}" "${ROOT}/scripts/gbot.nsi"
 
 # 8. Installer content check: the archive must hold every staged file plus
-# gbot.exe and the embedded $PLUGINSDIR/EnVar.dll — no more, no fewer. A
+# the embedded $PLUGINSDIR/EnVar.dll — no more, no fewer. gbot.exe is in the
+# staged set (homebin/), so EnVar.dll is the only file outside it. A
 # makensis or script change that starts skipping extension-less files
 # (LICENSE, NOTICE) under node_modules fails the count by thousands.
 echo "Checking installer contents..."
 ENTRIES="$(7z l "${DIST}/gbot.exe" | awk '/ [0-9]+ files?$/ {print $(NF-1)}' | tail -1)"
-STAGED="$(find "${STAGING}"/{bin,usr,mingw64,etc,plugins/apps,plugins/terminal,plugins/browser,oc-cache} -type f | wc -l)"
-if [ "${ENTRIES}" -ne $((STAGED + 2)) ]; then
-    echo "ERROR: installer lists ${ENTRIES} files, want ${STAGED} staged + 2 (gbot.exe, EnVar.dll)" >&2
+STAGED="$(find "${STAGING}"/{homebin,git/bin,git/usr,git/mingw64,git/etc,plugins/apps,plugins/terminal,plugins/browser} -type f | wc -l)"
+if [ "${ENTRIES}" -ne $((STAGED + 1)) ]; then
+    echo "ERROR: installer lists ${ENTRIES} files, want ${STAGED} staged + 1 (EnVar.dll)" >&2
     exit 1
 fi
 7z l "${DIST}/gbot.exe" | grep -q 'PLUGINSDIR/EnVar.dll' || { echo "ERROR: EnVar.dll missing from the installer" >&2; exit 1; }
-echo "Installer carries ${ENTRIES} files (${STAGED} staged + gbot.exe + EnVar.dll)."
+echo "Installer carries ${ENTRIES} files (${STAGED} staged + EnVar.dll)."
 
 echo ""
 echo "Built: ${DIST}/gbot.exe"

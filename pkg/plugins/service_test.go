@@ -139,7 +139,7 @@ const fixtureAsset = "fake-svc"
 // appsFixtureManifest is the shipped apps manifest shape: the binary block
 // keeps its name/version/url/sha256sums (the packaging script's and make
 // install's source of truth), while the daemon itself only resolves the
-// binary from GBOT_BIN_DIR and hands the fake server its switches through
+// binary from ~/.gbot/bin and hands the fake server its switches through
 // binary args. The URLs are never fetched by the daemon; they only have to
 // validate.
 const appsFixtureManifest = `{
@@ -168,7 +168,7 @@ const appsFixtureManifest = `{
 
 // newServiceFixtureAt builds a Manager over opts and the loaded apps piece
 // whose binary is the test binary itself (D12), staged where the daemon
-// resolves it (GBOT_BIN_DIR). mode selects the fake service's behavior; ""
+// resolves it (~/.gbot/bin). mode selects the fake service's behavior; ""
 // is the healthy one. HOME is pinned to a scratch dir; empty opts derive the
 // data root under it, so the HOME-based PluginDataDir (writeSecret,
 // ResolveMcpServers) is the directory the Manager writes to. The returned
@@ -185,8 +185,7 @@ func newServiceFixtureAt(t *testing.T, mode string, opts ManagerOpts) (*Manager,
 	setTimer(t, &serviceStopGrace, time.Second)
 	setTimer(t, &serviceStartTimeout, 30*time.Second)
 
-	binDir := t.TempDir()
-	t.Setenv(EnvVarBinDir, binDir)
+	binDir := filepath.Join(home, ".gbot", "bin")
 	stageFakeSvcAt(t, filepath.Join(binDir, exeName(fixtureAsset, runtime.GOOS)))
 	// fakesvc writes its state beside its own binary.
 	statePath := filepath.Join(binDir, "state.json")

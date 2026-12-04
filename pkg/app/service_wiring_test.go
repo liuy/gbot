@@ -83,6 +83,9 @@ func newServicesEnv(t *testing.T, env *reload.Env, mode string) *servicesEnv {
 	t.Helper()
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	// os.UserHomeDir reads USERPROFILE on Windows, and the service binary is
+	// looked up through it: pin both so every platform resolves the same path.
+	t.Setenv("USERPROFILE", home)
 	root := filepath.Join(home, ".gbot", "plugins", "apps")
 	writeServicesFiles(t, root, map[string]string{"plugin.json": servicesManifest(mode), "protocol.js": servicesProtocolBody})
 	hub := transport.New()
@@ -98,8 +101,7 @@ func newServicesEnv(t *testing.T, env *reload.Env, mode string) *servicesEnv {
 		hub.Close()
 		t.Fatal(err)
 	}
-	binDir := t.TempDir()
-	t.Setenv(plugins.EnvVarBinDir, binDir)
+	binDir := filepath.Join(home, ".gbot", "bin")
 	installFakeBinary(t, binDir, "oc-fake")
 	// The fake writes its state beside its own binary.
 	statePath := filepath.Join(binDir, "state.json")

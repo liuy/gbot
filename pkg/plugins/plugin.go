@@ -58,7 +58,7 @@ type ServiceSpec struct {
 }
 
 // ServiceBinary is the release artifact installed once into the bin dir
-// (GBOT_BIN_DIR / ~/.gbot/bin) and then runs; url carries ${OS}/${ARCH}/${EXE}
+// (~/.gbot/bin) and then runs; url carries ${OS}/${ARCH}/${EXE}
 // for the installer and make install, which are the only fetchers.
 type ServiceBinary struct {
 	Name       string `json:"name"`
@@ -137,10 +137,6 @@ const (
 	// EnvVarCacheDir is the environment variable for the gbot cache directory
 	// (same root as pkg/media, so plugin-written artifacts join the 30-day sweep).
 	EnvVarCacheDir = "GBOT_CACHE_DIR"
-	// EnvVarBinDir is where managed service binaries are looked up: the
-	// Windows installer points it at $INSTDIR\bin; without it the daemon
-	// falls back to ~/.gbot/bin (what make install fetches into).
-	EnvVarBinDir = "GBOT_BIN_DIR"
 
 	// EnvVarProxy carries the user's proxy URL (settings web.proxy, the value
 	// the web tool already uses) to plugin processes; manifests reference it

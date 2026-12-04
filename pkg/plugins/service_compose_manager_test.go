@@ -1219,12 +1219,12 @@ func TestServiceVolumeSymlinkGuards(t *testing.T) {
 func TestProcServiceReconcileIssuesNoDockerCommands(t *testing.T) {
 	fake := newFakeRunner()
 	mgr, _, _ := newManager(t, fake)
-	home := homeDir(t)
-	binDir := filepath.Join(home, "bin")
-	if err := os.MkdirAll(binDir, 0o755); err != nil {
-		t.Fatalf("mkdir bin: %v", err)
-	}
-	t.Setenv(EnvVarBinDir, binDir)
+	home := t.TempDir()
+	// newManager pinned HOME first and its Manager captured the data root from
+	// that one; this pin only steers ServiceBinary.Path (read per call), so
+	// state.json and secrets live under the Manager's root, not under this home.
+	setHome(t, home)
+	binDir := filepath.Join(home, ".gbot", "bin")
 	stageFakeSvcAt(t, filepath.Join(binDir, exeName(fixtureAsset, runtime.GOOS)))
 	var m PluginManifest
 	if err := json.Unmarshal([]byte(fmt.Sprintf(appsFixtureManifest, "", filepath.Join(binDir, "gate"))), &m); err != nil {

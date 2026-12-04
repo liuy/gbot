@@ -41,24 +41,31 @@ func TestServiceBinary_ExeName(t *testing.T) {
 	}
 }
 
-// Path resolves from GBOT_BIN_DIR when the environment names it (the Windows
-// installer's $INSTDIR\bin), else from ~/.gbot/bin (what make install
-// fetches into). No version subdirectory: one binary per name, replaced by
-// the installer or the install script.
+// Path is <home>/.gbot/bin/<name>[.exe] on every platform — the one place the
+// Windows installer pre-fills and make install fetches into. No version
+// subdirectory: one binary per name, replaced by the installer or the install
+// script.
 func TestServiceBinary_Path(t *testing.T) {
 	b := &ServiceBinary{Name: "open-connector", Version: "v1.11.0"}
-	binRoot := filepath.Join("install", "dir", "bin")
-	t.Setenv(EnvVarBinDir, binRoot)
-	if got, want := b.Path("windows"), filepath.Join(binRoot, "open-connector.exe"); got != want {
-		t.Errorf("Path(windows) = %q, want %q", got, want)
-	}
-	if got, want := b.Path("linux"), filepath.Join(binRoot, "open-connector"); got != want {
-		t.Errorf("Path(linux) = %q, want %q", got, want)
-	}
 	home := t.TempDir()
 	setHome(t, home)
-	t.Setenv(EnvVarBinDir, "")
+	if got, want := b.Path("windows"), filepath.Join(home, ".gbot", "bin", "open-connector.exe"); got != want {
+		t.Errorf("Path(windows) = %q, want %q", got, want)
+	}
 	if got, want := b.Path("linux"), filepath.Join(home, ".gbot", "bin", "open-connector"); got != want {
-		t.Errorf("Path(linux, no env) = %q, want %q", got, want)
+		t.Errorf("Path(linux) = %q, want %q", got, want)
+	}
+}
+
+// A machine upgraded from the machine-wide installer keeps GBOT_BIN_DIR in
+// HKCU\Environment until the new installer's cleanup runs, and a daemon started
+// before that must not look in the deleted Program Files dir.
+func TestServiceBinary_PathIgnoresLegacyBinDirEnv(t *testing.T) {
+	b := &ServiceBinary{Name: "open-connector", Version: "v1.11.0"}
+	home := t.TempDir()
+	setHome(t, home)
+	t.Setenv("GBOT_BIN_DIR", `C:\Program Files\GBot\bin`)
+	if got, want := b.Path("windows"), filepath.Join(home, ".gbot", "bin", "open-connector.exe"); got != want {
+		t.Errorf("Path(windows) = %q, want %q: GBOT_BIN_DIR is retired", got, want)
 	}
 }

@@ -2,10 +2,14 @@
 !define APPVERSION "0.0.0"
 !define COMPANY "GBot"
 
-; The connector version the installer pre-fills; read from the apps manifest
-; by scripts/package-wails.sh so the two cannot drift.
+; The connector the installer ships is read from the apps manifest by
+; scripts/package-wails.sh so the two cannot drift: OC_VERSION is the release
+; the bundle check names, OC_NAME is the file the uninstall removes.
 !ifndef OC_VERSION
     !error "DOC_VERSION=<tag> is required (scripts/package-wails.sh passes it)"
+!endif
+!ifndef OC_NAME
+    !error "DOC_NAME=<binary name> is required (scripts/package-wails.sh passes it)"
 !endif
 
 ; Solid LZMA: the bundle's Node and connector binaries barely compress under
@@ -14,43 +18,45 @@ SetCompressor /SOLID lzma
 
 Name "GBot"
 OutFile "..\dist\gbot.exe"
-InstallDir "$PROGRAMFILES64\GBot"
-RequestExecutionLevel admin
+; Fixed per-user root — the same ~/.gbot make install writes on Linux. The
+; installer owns bin\ and git\ under it; everything else there is user data.
+; No directory page and no InstallDirRegKey, so $INSTDIR is always this.
+InstallDir "$PROFILE\.gbot"
+; No UAC: everything written lives under the user's profile or in HKCU.
+RequestExecutionLevel user
 
 !define MUI_ICON "..\cmd\gbot\icon.ico"
 !define MUI_UNICON "..\cmd\gbot\icon.ico"
 !include "MUI2.nsh"
-!insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "English"
 
 Section "Install"
-    ; Main binary -> $INSTDIR\gbot.exe
-    SetOutPath "$INSTDIR"
-    File "..\build\staging\gbot.exe"
+    SetShellVarContext current
 
-    ; PortableGit tree: each subdirectory must get its own SetOutPath
-    ; so File /r copies contents into the right install subdirectory.
+    ; bin\ is the only directory joined to PATH. The tools must not live under
+    ; git\: that tree is the MSYS root, MSYS mounts its usr\bin on /bin, and a
+    ; git\bin PATH entry collapses to /bin there — hiding node/rg from the
+    ; non-login bash the bash tool runs.
     SetOutPath "$INSTDIR\bin"
-    File /r "..\build\staging\bin\*.*"
+    File /r "..\build\staging\homebin\*.*"
 
-    SetOutPath "$INSTDIR\usr"
-    File /r "..\build\staging\usr\*.*"
+    ; PortableGit tree: each subdirectory gets its own SetOutPath so File /r
+    ; keeps the layout. Its cmd\ (git.cmd wrappers) is omitted: gbot runs
+    ; bash.exe and git by full path.
+    SetOutPath "$INSTDIR\git\bin"
+    File /r "..\build\staging\git\bin\*.*"
+    SetOutPath "$INSTDIR\git\usr"
+    File /r "..\build\staging\git\usr\*.*"
+    SetOutPath "$INSTDIR\git\mingw64"
+    File /r "..\build\staging\git\mingw64\*.*"
+    SetOutPath "$INSTDIR\git\etc"
+    File /r "..\build\staging\git\etc\*.*"
 
-    SetOutPath "$INSTDIR\mingw64"
-    File /r "..\build\staging\mingw64\*.*"
-
-    SetOutPath "$INSTDIR\etc"
-    File /r "..\build\staging\etc\*.*"
-
-    ; PortableGit's cmd/ directory (git.cmd, etc.) contains Windows CMD
-    ; wrappers; gbot invokes bash.exe directly via bin/, so cmd/ is omitted.
-
-    ; Plugins install to the user profile, not $INSTDIR: gbot scans
-    ; %USERPROFILE%\.gbot\plugins. Mirror semantics — RMDir before each copy
-    ; so files renamed or removed upstream never linger in the installed copy
-    ; (matches the rm+cp install-plugin behavior on Linux). data/ is user
-    ; data (OC data dir/secrets) and is never touched here.
+    ; Plugins install to the user profile: gbot scans %USERPROFILE%\.gbot\plugins.
+    ; Mirror semantics — RMDir before each copy so files renamed or removed
+    ; upstream never linger (matches the rm+cp install-plugin on Linux). data/
+    ; is user data (OC data dir/secrets) and is never touched here.
     CreateDirectory "$PROFILE\.gbot"
     CreateDirectory "$PROFILE\.gbot\plugins"
     RMDir /r "$PROFILE\.gbot\plugins\apps"
@@ -63,14 +69,9 @@ Section "Install"
     SetOutPath "$PROFILE\.gbot\plugins\browser"
     File /r "..\build\staging\plugins\browser\*.*"
 
-    ; The connector ships beside node.exe in $INSTDIR\bin: only the elevated
-    ; installer writes it, and the daemon resolves it through GBOT_BIN_DIR.
-    SetOutPath "$INSTDIR\bin"
-    File "..\build\staging\oc-cache\bin\open-connector\${OC_VERSION}\open-connector.exe"
-
     ; Start Menu shortcut — runs gbot.exe -d (Wails GUI mode)
     CreateDirectory "$SMPROGRAMS\GBot"
-    CreateShortCut "$SMPROGRAMS\GBot\GBot.lnk" "$INSTDIR\gbot.exe" "-d" "$INSTDIR\gbot.exe" 0
+    CreateShortCut "$SMPROGRAMS\GBot\GBot.lnk" "$INSTDIR\bin\gbot.exe" "-d" "$INSTDIR\bin\gbot.exe" 0
 
     ; "Open GBot Here" context-menu entries from earlier installers: the
     ; windowsgui build never gets a console, so the TUI they meant to open
@@ -78,48 +79,72 @@ Section "Install"
     DeleteRegKey HKCU "Software\Classes\Directory\Background\shell\GBot"
     DeleteRegKey HKCU "Software\Classes\Directory\shell\GBot"
 
-    ; Write PATH and GBOT_BASH_PATH to user environment (HKCU\Environment)
+    ; User environment (HKCU\Environment). PATH gains exactly bin\.
     EnVar::SetHKCU
+    ; Leftovers of the machine-wide installers, whose $INSTDIR default was
+    ; $PROGRAMFILES64\GBot: its PATH entry and GBOT_BIN_DIR.
+    EnVar::DeleteValue "PATH" "$PROGRAMFILES64\GBot\bin"
     EnVar::AddValue "PATH" "$INSTDIR\bin"
-    EnVar::AddValue "GBOT_BASH_PATH" "$INSTDIR\bin\bash.exe"
-    ; Where the daemon finds the connector binary (service_binary.go's lookup).
-    EnVar::AddValue "GBOT_BIN_DIR" "$INSTDIR\bin"
+    ; SetValue, not AddValue: an upgraded machine still carries the old
+    ; "C:\Program Files\GBot\bin\bash.exe" and AddValue would append to it.
+    ; The daemon Stats the whole value (shell_windows.go), so "<old>;<new>"
+    ; fails that check and the lookup drifts to WSL's bash.exe.
+    EnVar::SetValue "GBOT_BASH_PATH" "$INSTDIR\git\bin\bash.exe"
+    ; Retired: the daemon resolves ~/.gbot/bin/<name>.exe on its own.
+    DeleteRegValue HKCU "Environment" "GBOT_BIN_DIR"
     SendMessage ${HWND_BROADCAST} ${WM_SETTINGCHANGE} 0 "STR:Environment" /TIMEOUT=5000
 
-    ; Uninstaller
-    WriteUninstaller "$INSTDIR\uninstall-gbot.exe"
-    WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\GBot" "DisplayName" "GBot"
-    WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\GBot" "UninstallString" "$INSTDIR\uninstall-gbot.exe"
-    WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\GBot" "InstallLocation" "$INSTDIR"
+    ; The uninstaller sits with the rest of the program files, so the .gbot
+    ; root stays identical to the Linux layout.
+    WriteUninstaller "$INSTDIR\bin\uninstall-gbot.exe"
+    WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\GBot" "DisplayName" "GBot"
+    WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\GBot" "UninstallString" "$INSTDIR\bin\uninstall-gbot.exe"
+    WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\GBot" "InstallLocation" "$INSTDIR"
 SectionEnd
 
 Section "Uninstall"
-    ; Remove PATH entries
+    SetShellVarContext current
+    ; In uninstaller code NSIS derives $INSTDIR from the directory the
+    ; uninstaller itself lies in — here bin\, one level below the root the
+    ; installer used — so every path below would resolve to .gbot\bin\bin\…
+    ; without this. Fixed root by design (no directory page), not a registry
+    ; read: the key may be gone when bin\uninstall-gbot.exe is run directly.
+    ; $PROFILE needs the shell-var context set on the line above.
+    StrCpy $INSTDIR "$PROFILE\.gbot"
     EnVar::SetHKCU
     EnVar::DeleteValue "PATH" "$INSTDIR\bin"
     DeleteRegValue HKCU "Environment" "GBOT_BASH_PATH"
     DeleteRegValue HKCU "Environment" "GBOT_BIN_DIR"
     SendMessage ${HWND_BROADCAST} ${WM_SETTINGCHANGE} 0 "STR:Environment" /TIMEOUT=5000
 
-    ; Remove files
-    Delete "$INSTDIR\gbot.exe"
-    RMDir /r "$INSTDIR\bin"
-    RMDir /r "$INSTDIR\usr"
-    RMDir /r "$INSTDIR\mingw64"
-    RMDir /r "$INSTDIR\etc"
+    ; Program files only, by name: whatever else sits in bin\ — and everything
+    ; else under .gbot (settings, sessions, plugins\data) — is the user's.
+    ; node_modules goes whole: the installer shipped npm's tree there and that
+    ; is also where a later "npm i -g" lands.
+    Delete "$INSTDIR\bin\gbot.exe"
+    Delete "$INSTDIR\bin\node.exe"
+    Delete "$INSTDIR\bin\npm"
+    Delete "$INSTDIR\bin\npm.cmd"
+    Delete "$INSTDIR\bin\npx"
+    Delete "$INSTDIR\bin\npx.cmd"
+    Delete "$INSTDIR\bin\rg.exe"
+    Delete "$INSTDIR\bin\${OC_NAME}.exe"
+    Delete "$INSTDIR\bin\LICENSE"
+    RMDir /r "$INSTDIR\bin\node_modules"
+    RMDir /r "$INSTDIR\git"
+    ; The uninstaller runs from a temp copy, so it can delete itself here.
+    Delete "$INSTDIR\bin\uninstall-gbot.exe"
+    ; Non-recursive: each goes only when nothing of the user's is left.
+    RMDir "$INSTDIR\bin"
+    RMDir "$INSTDIR"
 
-    ; Remove plugin code dirs only: plugins\data (OC data dir/secrets) and
-    ; .gbot itself (settings/sessions live there) must survive the uninstall.
+    ; Plugin code dirs only: plugins\data and the rest of .gbot must survive.
     RMDir /r "$PROFILE\.gbot\plugins\apps"
     RMDir /r "$PROFILE\.gbot\plugins\terminal"
     RMDir /r "$PROFILE\.gbot\plugins\browser"
 
-
-    ; Remove shortcuts
     Delete "$SMPROGRAMS\GBot\GBot.lnk"
     RMDir "$SMPROGRAMS\GBot"
 
-    ; Remove uninstaller + registry
-    Delete "$INSTDIR\uninstall-gbot.exe"
-    DeleteRegKey HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\GBot"
+    DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\GBot"
 SectionEnd

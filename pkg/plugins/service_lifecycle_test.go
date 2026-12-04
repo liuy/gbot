@@ -247,7 +247,7 @@ func TestServiceLifecycle_Failures(t *testing.T) {
 		}
 	})
 
-	// The daemon never fetches: a binary missing from GBOT_BIN_DIR is a
+	// The daemon never fetches: a binary missing from ~/.gbot/bin is a
 	// user-actionable row, and no listener is created for it to leak.
 	t.Run("binary missing", func(t *testing.T) {
 		mgr, rec, _, piece, statePath := newServiceFixture(t, "")

@@ -22,6 +22,7 @@ import (
 	"github.com/dop251/goja_nodejs/buffer"
 
 	"github.com/liuy/gbot/pkg/mcp"
+	"github.com/liuy/gbot/pkg/tool/bash"
 	"github.com/liuy/gbot/pkg/utils/proc"
 )
 
@@ -41,6 +42,7 @@ var (
 	spawnPTYNew       = func() (pty.Pty, error) { return pty.New() }
 	spawnPipe         = os.Pipe
 	spawnPTYSupported = detectSpawnPTY()
+	spawnShellCommand = bash.ShellCommand
 	errRunnerClosed   = errors.New("spawn: runner closed")
 	errResizePositive = errors.New("spawn: resize requires positive integer cols and rows")
 	errResizeMax      = errors.New("spawn: resize requires cols and rows <= 32767")
@@ -268,6 +270,12 @@ func newHostProc(r *ProtocolRunner, pid int, cmd procWaiter) *hostProc {
 }
 
 func (r *ProtocolRunner) spawnGo(opts spawnOpts) (*hostProc, error) {
+	// A bare "bash" is "the shell gbot runs commands with", not a PATH
+	// lookup: the per-user Windows install keeps its bundled bash off PATH,
+	// and only the Bash tool's resolver knows where it is.
+	if opts.cmd == "bash" {
+		opts.cmd = spawnShellCommand()
+	}
 	if opts.pty && spawnPTYSupported {
 		return r.spawnPTY(opts)
 	}

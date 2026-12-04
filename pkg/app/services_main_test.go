@@ -164,7 +164,7 @@ var (
 )
 
 // installFakeBinary stages the fakesvc test double where the daemon resolves it
-// (binDir, wired through GBOT_BIN_DIR): hard link, byte copy when the link
+// (binDir, ~/.gbot/bin under the pinned HOME): hard link, byte copy when the link
 // fails. One binary per name — the runtime never downloads.
 func installFakeBinary(t *testing.T, binDir, name string) {
 	t.Helper()

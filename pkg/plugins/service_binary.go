@@ -36,19 +36,16 @@ func exeName(name, goos string) string {
 	return name + exeSuffix(goos)
 }
 
-// binDir is where managed service binaries live. The Windows installer points
-// GBOT_BIN_DIR at $INSTDIR\bin (only its elevated setup ever writes there);
-// elsewhere make install fetches the pinned release into ~/.gbot/bin.
+// binDir is where managed service binaries live: ~/.gbot/bin on every
+// platform, filled by the Windows installer or make install — the only
+// fetchers.
 func binDir() string {
-	if dir := os.Getenv(EnvVarBinDir); dir != "" {
-		return dir
-	}
 	home, _ := os.UserHomeDir()
 	return filepath.Join(home, ".gbot", "bin")
 }
 
 // Path is where the managed binary for b is looked up on goos: the same path
-// the Windows installer pre-fills and make install fetches into. A miss is a
+// the Windows installer and make install put the binary in. A miss is a
 // user-actionable "missing" state — the daemon never downloads.
 func (b *ServiceBinary) Path(goos string) string {
 	return filepath.Join(binDir(), exeName(b.Name, goos))
