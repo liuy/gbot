@@ -1911,19 +1911,32 @@ func detectToolGroups(blocks []ContentBlock) []toolGroup {
 }
 
 // groupSummaryText generates a summary for a tool group: counted by tool
-// name in first-seen order — "2 Bash, 1 Read", no verb, no pluralization.
-// Format matches the web frontend's summarize() byte for byte; isActive only
-// appends the running ellipsis.
+// name in first-seen order, pluralized — "2 Bashes, 1 Read". Format matches
+// the web frontend's summarize() byte for byte (utils.pluralize is the same
+// rule); isActive only appends the running ellipsis.
 func groupSummaryText(g toolGroup, isActive bool) string {
 	parts := make([]string, 0, len(g.counts))
 	for _, c := range g.counts {
-		parts = append(parts, fmt.Sprintf("%d %s", c.n, c.name))
+		parts = append(parts, pluralize(c.name, c.n))
 	}
 	text := strings.Join(parts, ", ")
 	if isActive {
 		text += "…"
 	}
 	return text
+}
+
+// pluralize mirrors web/ui/src/utils.ts: s/ch/sh endings take "es"
+// (Bash→Bashes is why sh is here), everything else takes "s", and n<=1
+// stays singular. Case-sensitive: "LSP" ends in "P", so it takes plain "s".
+func pluralize(noun string, n int) string {
+	if n <= 1 {
+		return fmt.Sprintf("%d %s", n, noun)
+	}
+	if strings.HasSuffix(noun, "ch") || strings.HasSuffix(noun, "sh") || strings.HasSuffix(noun, "s") {
+		return fmt.Sprintf("%d %ses", n, noun)
+	}
+	return fmt.Sprintf("%d %ss", n, noun)
 }
 
 // collapseSummary generates a one-line summary from full tool output:

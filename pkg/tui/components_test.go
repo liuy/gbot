@@ -4025,6 +4025,30 @@ func TestGroupSummaryText(t *testing.T) {
 	}
 }
 
+// pluralize must mirror web/ui/src/utils.ts byte for byte — the two surfaces
+// render the same group summary, so the rules cannot be allowed to drift.
+func TestPluralizeMatchesWuiRule(t *testing.T) {
+	cases := []struct {
+		noun string
+		n    int
+		want string
+	}{
+		{"Bash", 4, "4 Bashes"},   // sh → es
+		{"Patch", 2, "2 Patches"}, // ch → es
+		{"Grep", 2, "2 Greps"},    // …p → plain s, despite the e
+		{"Gauss", 2, "2 Gausses"}, // bare-s ending → es
+		{"Read", 3, "3 Reads"},
+		{"Task", 1, "1 Task"},      // n<=1 stays singular
+		{"script", 2, "2 scripts"}, // lowercase noun
+		{"LSP", 2, "2 LSPs"},       // case-sensitive: ends in P → plain s
+	}
+	for _, c := range cases {
+		if got := pluralize(c.noun, c.n); got != c.want {
+			t.Fatalf("pluralize(%q, %d) = %q, want %q", c.noun, c.n, got, c.want)
+		}
+	}
+}
+
 // ---------------------------------------------------------------------------
 // Group rendering tests (Phase 2)
 // ---------------------------------------------------------------------------
