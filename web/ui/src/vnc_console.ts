@@ -381,14 +381,15 @@ export function createVNCSheet(opts: { onSelfClose?: () => void } = {}): VNCShee
     if (document.fullscreenElement && sheet.contains(document.fullscreenElement)) {
       document.exitFullscreen?.()
     }
-    // The shell's undock hook: every close path (back ‹, veil tap, close())
-    // runs through here, so one firing point covers them all.
+    // The shell's undock hook: every close path (back ‹, close()) runs
+    // through here, so one firing point covers them all.
     opts.onSelfClose?.()
   }
   backBtn.addEventListener('click', closeSheet)
-  root.addEventListener('click', (e) => {
-    if (e.target === root) closeSheet()
-  })
+  // No outside-tap close on the veil: the phone card leaves a thumb-wide
+  // veil strip at the bottom, and one stray tap there would tear down a
+  // LIVE console session. The plugin and artifact sheets don't dismiss on
+  // outside taps either — ‹ stays the explicit close.
 
   return { root, open: openSheet, close: closeSheet, isOpen: () => root.style.display !== 'none' }
 }

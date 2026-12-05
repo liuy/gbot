@@ -385,7 +385,7 @@ describe('createVNCSheet', () => {
     }
   })
 
-  it('back and veil-background clicks disconnect and hide the sheet', async () => {
+  it('back closes; a veil-background tap does not close a live session', async () => {
     const sheet = await openWin11()
     ;(sheet.root.querySelector('[data-vnc-back]') as HTMLElement).click()
     expect(instances()[0].disconnectCalls).toBe(1)
@@ -394,9 +394,12 @@ describe('createVNCSheet', () => {
 
     sheet.open(WIN11)
     await vi.waitFor(() => expect(instances()).toHaveLength(2))
+    // The bottom veil strip is thumb territory beside a live console — a
+    // stray tap there must not tear the session down.
     sheet.root.click()
-    expect(instances()[1].disconnectCalls).toBe(1)
-    expect(sheet.root.style.display).toBe('none')
+    expect(instances()[1].disconnectCalls).toBe(0)
+    expect(sheet.root.style.display).toBe('')
+    expect(sheet.isOpen()).toBe(true)
   })
 
   it('onSelfClose fires once per back close and once per close() call', async () => {
