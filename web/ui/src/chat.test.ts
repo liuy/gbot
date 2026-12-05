@@ -4554,8 +4554,21 @@ describe('artifact integration', () => {
     artifactCards()[0].click()
     expect(document.querySelectorAll('.share-dl')).toHaveLength(0)
     expect((document.querySelector('.artifact-sheet') as HTMLElement).style.height).toBe('70%')
-    const btn = document.querySelector('.sheet-download') as HTMLElement
-    expect(btn.classList.contains('hidden')).toBe(false)
+    // Images bypass the confirm gate, so the bar's download chip is their
+    // affordance: clicking it must produce the artifact anchor, not nothing.
+    const clicked: HTMLAnchorElement[] = []
+    const clickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, 'click')
+      .mockImplementation(function (this: HTMLAnchorElement) {
+        clicked.push(this)
+      })
+    try {
+      ;(document.querySelector('[data-artifact-download]') as HTMLElement).click()
+    } finally {
+      clickSpy.mockRestore()
+    }
+    expect(clicked).toHaveLength(1)
+    expect(clicked[0].getAttribute('href')).toBe('/artifacts/pic.png')
   })
   it('query_end does not reload the open sheet', () => {
     stubFetchLength('14541')

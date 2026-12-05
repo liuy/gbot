@@ -383,28 +383,30 @@ describe('createArtifactSheet', () => {
     expect(__record.loads).toEqual([])
   })
 
-  it('download button starts hidden and is labeled', () => {
+  it('the download chip is permanent bar chrome, ghost-styled, and labeled', () => {
     stubViewportHeight(768)
     const { sheet } = makeSheet()
-    const btn = sheet.root.querySelector('.sheet-download') as HTMLElement
+    const btn = sheet.root.querySelector('[data-artifact-download]') as HTMLElement
     expect(btn).not.toBeNull()
-    expect(btn.classList.contains('hidden')).toBe(true)
+    // No per-type .hidden toggling exists anymore — the chip rides the bar
+    // visibly even on a never-opened sheet.
+    expect(btn.classList.contains('hidden')).toBe(false)
+    expect(btn.className).toBe('text-t2 cursor-pointer select-none flex items-center p-2')
+    expect((btn as HTMLButtonElement).type).toBe('button')
     expect(btn.getAttribute('aria-label')).toBe(t('artifactDownload'))
   })
 
-  it('image open shows the download button; html and glTF opens hide it', () => {
+  it('every open type keeps the download button visible', () => {
     stubViewportHeight(768)
     const { sheet } = makeSheet()
-    const btn = () => sheet.root.querySelector('.sheet-download') as HTMLElement
-    sheet.open('pic.png')
-    expect(btn().classList.contains('hidden')).toBe(false)
-    sheet.open('game.html')
-    expect(btn().classList.contains('hidden')).toBe(true)
-    sheet.open('model.glb')
-    expect(btn().classList.contains('hidden')).toBe(true)
+    const btn = () => sheet.root.querySelector('[data-artifact-download]') as HTMLElement
+    for (const name of ['pic.png', 'game.html', 'model.glb']) {
+      sheet.open(name)
+      expect(btn().classList.contains('hidden')).toBe(false)
+    }
   })
 
-  it('download button click downloads the open image, not a stale one', () => {
+  it('download button click downloads the artifact actually open, retargeted per open', () => {
     stubViewportHeight(768)
     const clicked: HTMLAnchorElement[] = []
     const clickSpy = vi
@@ -415,16 +417,19 @@ describe('createArtifactSheet', () => {
     try {
       const { sheet } = makeSheet()
       sheet.open('sub/pic.png')
-      ;(sheet.root.querySelector('.sheet-download') as HTMLElement).click()
-      // A later html open retires the button — clicking again downloads nothing.
+      ;(sheet.root.querySelector('[data-artifact-download]') as HTMLElement).click()
+      // A later open retargets the chip — clicking again downloads the new
+      // open artifact, not the previous one.
       sheet.open('game.html')
-      ;(sheet.root.querySelector('.sheet-download') as HTMLElement).click()
+      ;(sheet.root.querySelector('[data-artifact-download]') as HTMLElement).click()
     } finally {
       clickSpy.mockRestore()
     }
-    expect(clicked).toHaveLength(1)
+    expect(clicked).toHaveLength(2)
     expect(clicked[0].getAttribute('href')).toBe('/artifacts/sub/pic.png')
     expect(clicked[0].getAttribute('download')).toBe('sub/pic.png')
+    expect(clicked[1].getAttribute('href')).toBe('/artifacts/game.html')
+    expect(clicked[1].getAttribute('download')).toBe('game.html')
   })
 
   it('glTF → HTML switch tears the model-viewer down and restores the iframe', async () => {
@@ -555,10 +560,9 @@ describe('createArtifactSheet', () => {
       'walk-loading',
       'walk-hint',
     ])
-    expect(Array.from(actions.children).map((c) => c.classList[0])).toEqual([
-      'sheet-download',
-      'walk-toggle',
-    ])
+    const [dlChip, walkChip] = Array.from(actions.children) as HTMLElement[]
+    expect(dlChip.getAttribute('data-artifact-download')).toBe('')
+    expect(walkChip.classList.contains('walk-toggle')).toBe(true)
     // The overlay stack is gone: the bar is the controls' only home.
     expect(sheet.root.querySelector('.sheet-ui')).toBeNull()
     // The phone handle stays the last child — primary dismissal; the
@@ -726,11 +730,10 @@ describe('createArtifactSheet hosted in the desktop pane', () => {
     sheet.open('pic.png', { hosted: true })
     const bar = barOf(sheet)
     const actions = bar.querySelector('[data-artifact-actions]') as HTMLElement
-    expect(Array.from(actions.children).map((c) => c.classList[0])).toEqual([
-      'sheet-download',
-      'walk-toggle',
-    ])
-    expect(actions.querySelector('.sheet-download')?.classList.contains('hidden')).toBe(false)
+    const [dlChip, walkChip] = Array.from(actions.children) as HTMLElement[]
+    expect(dlChip.getAttribute('data-artifact-download')).toBe('')
+    expect(dlChip.classList.contains('hidden')).toBe(false)
+    expect(walkChip.classList.contains('walk-toggle')).toBe(true)
     const meta = bar.querySelector('[data-artifact-meta]') as HTMLElement
     expect(Array.from(meta.children).map((c) => c.classList[0])).toEqual(['walk-loading', 'walk-hint'])
     expect(sheet.root.querySelector('.sheet-ui')).toBeNull()
@@ -783,8 +786,8 @@ describe('createArtifactSheet hosted in the desktop pane', () => {
     const meta = bar.querySelector('[data-artifact-meta]') as HTMLElement
     expect(meta.querySelector('.walk-loading')?.textContent).toBe(t('walkIndexing'))
     expect(meta.querySelector('.walk-hint.visible')).not.toBeNull()
-    // glTF never shows the download button — in the bar too.
-    expect(bar.querySelector('.sheet-download')?.classList.contains('hidden')).toBe(true)
+    // Every type downloads from the bar — glTF included.
+    expect((bar.querySelector('[data-artifact-download]') as HTMLElement).classList.contains('hidden')).toBe(false)
   })
 })
 
@@ -1522,22 +1525,24 @@ describe('createArtifactSheet mutation kills', () => {
     sheet.root.remove()
   })
 
-  it('glTF open leaves the download button disarmed even when clicked', async () => {
+  it('glTF open arms the download button — clicking downloads the glb', async () => {
     stubViewportHeight(768)
     const { clicked, restore } = anchorClicks()
     try {
       const sheet = createArtifactSheet()
       document.body.appendChild(sheet.root)
       sheet.open('model.glb')
-      ;(sheet.root.querySelector('.sheet-download') as HTMLElement).click()
-      expect(clicked).toHaveLength(0)
+      ;(sheet.root.querySelector('[data-artifact-download]') as HTMLElement).click()
+      expect(clicked).toHaveLength(1)
+      expect(clicked[0].getAttribute('href')).toBe('/artifacts/model.glb')
+      expect(clicked[0].getAttribute('download')).toBe('model.glb')
       sheet.root.remove()
     } finally {
       restore()
     }
   })
 
-  it('close disarms the sheet download button against a stale click', () => {
+  it('close disarms the download button against a stale click', () => {
     stubViewportHeight(768)
     const { clicked, restore } = anchorClicks()
     try {
@@ -1545,7 +1550,7 @@ describe('createArtifactSheet mutation kills', () => {
       document.body.appendChild(sheet.root)
       sheet.open('pic.png')
       sheet.close()
-      ;(sheet.root.querySelector('.sheet-download') as HTMLElement).click()
+      ;(sheet.root.querySelector('[data-artifact-download]') as HTMLElement).click()
       expect(clicked).toHaveLength(0)
       sheet.root.remove()
     } finally {
@@ -1968,16 +1973,16 @@ describe('createArtifactSheet construction pins', () => {
     sheet.root.remove()
   })
 
-  it('the download button icon is the size-16 download glyph', () => {
+  it('the download chip icon is the size-16 download glyph', () => {
     stubViewportHeight(768)
     const sheet = createArtifactSheet()
     document.body.appendChild(sheet.root)
-    const btn = sheet.root.querySelector('.sheet-download') as HTMLElement
+    const btn = sheet.root.querySelector('[data-artifact-download]') as HTMLElement
     expect(btn.querySelector('svg')?.outerHTML).toBe(renderIcon('download', { size: 16 }).outerHTML)
     sheet.root.remove()
   })
 
-  it('the download button on a never-opened sheet fires nothing', () => {
+  it('the download chip on a never-opened sheet fires nothing', () => {
     stubViewportHeight(768)
     const clicked: HTMLAnchorElement[] = []
     const clickSpy = vi
@@ -1988,7 +1993,7 @@ describe('createArtifactSheet construction pins', () => {
     try {
       const sheet = createArtifactSheet()
       document.body.appendChild(sheet.root)
-      ;(sheet.root.querySelector('.sheet-download') as HTMLElement).click()
+      ;(sheet.root.querySelector('[data-artifact-download]') as HTMLElement).click()
       expect(clicked).toHaveLength(0)
       sheet.root.remove()
     } finally {

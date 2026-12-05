@@ -199,14 +199,17 @@ export function createArtifactSheet(opts: { onSelfClose?: () => void } = {}): Ar
   walkToggle.type = 'button'
   const walkSpinner = createElement('div', 'walk-loading')
   const walkHint = createElement('div', 'walk-hint')
-  // Downloadable-but-previewable artifacts (images): the sheet's only
-  // download affordance. glTF never shows it — the model viewer owns that
-  // surface — so the name rides a dedicated variable set at open() instead
-  // of currentName, keeping a collapsed-then-reopened sheet from firing on
-  // a stale frame target.
-  const downloadBtn = createElement('button', 'sheet-download')
+  // The bar's download chip: one affordance for every openable type on both
+  // surfaces (phone sheet and desktop pane) — the type-gated floating glass
+  // button it replaced was invisible-on-light-theme liability. The target
+  // name rides a dedicated variable set at open() instead of currentName
+  // (which survives close), so a click on a closed sheet downloads nothing.
+  // p-2 makes a 32px touch target — the same stray-thumb-tap class of risk
+  // the vnc veil-tap close carried: a bare 16px glyph on the phone band is
+  // too easy to hit while reaching for the walk toggle.
+  const downloadBtn = createElement('button', 'text-t2 cursor-pointer select-none flex items-center p-2')
   downloadBtn.type = 'button'
-  downloadBtn.classList.add('hidden')
+  downloadBtn.setAttribute('data-artifact-download', '')
   downloadBtn.setAttribute('aria-label', t('artifactDownload'))
   downloadBtn.replaceChildren(renderIcon('download', { size: 16 }))
   let downloadName = ''
@@ -454,6 +457,7 @@ export function createArtifactSheet(opts: { onSelfClose?: () => void } = {}): Ar
     setHosted(opts.hosted === true)
     currentName = name
     barName.textContent = name
+    downloadName = name
     opened = true
     root.classList.remove('dragging')
     setHeight(SHEET_DEFAULT_H)
@@ -466,8 +470,6 @@ export function createArtifactSheet(opts: { onSelfClose?: () => void } = {}): Ar
       // reset is explicit — the bar chrome survives the remount.
       resetWalkUi()
       syncWalkToggle(true)
-      downloadName = ''
-      downloadBtn.classList.add('hidden')
       loadModelViewer()
         .then(() => {
           // Close clears currentName; a collapse (close) during the
@@ -482,8 +484,6 @@ export function createArtifactSheet(opts: { onSelfClose?: () => void } = {}): Ar
     } else {
       resetWalkUi()
       syncWalkToggle(false)
-      downloadName = isDownloadableArtifact(name) ? name : ''
-      downloadBtn.classList.toggle('hidden', downloadName === '')
       // A non-glTF open retires any mounted model-viewer element.
       modelHost.replaceChildren()
       showFrame(true)
@@ -505,10 +505,9 @@ export function createArtifactSheet(opts: { onSelfClose?: () => void } = {}): Ar
     modelHost.replaceChildren()
     resetWalkUi()
     syncWalkToggle(false)
-    // Disarm locally instead of relying on the sheet's overflow clip to
-    // hide the button — the invariant lives with its state, not its style.
+    // Disarm the chip against a stale click: the guard lives in the state
+    // variable — the button itself stays mounted bar chrome.
     downloadName = ''
-    downloadBtn.classList.add('hidden')
     // A closed sheet is phone-shaped: the hosted class leaves here, before
     // the shell reparents the root back home.
     setHosted(false)
@@ -588,22 +587,23 @@ export function createArtifactSheet(opts: { onSelfClose?: () => void } = {}): Ar
 }
 
 // Installers, archives and office/document types cannot render in the preview
-// iframe (blank sheet at best, a WebView download at worst), so they open a
+// iframe (blank sheet at best, a WebView download at worst), so they take the
+// confirm-then-download path instead of the sheet.
 // Shared so the two memberships can never drift: an extension added to one
 // list but not the other silently flips images to the confirm gate or drops
 // their thumbnails.
 const IMAGE_RE = /\.(png|jpe?g|webp|gif|svg)$/i
 // centered confirm instead and go through a top-level anchor hit. glb/gltf
-// stay out — the model-viewer path renders those. Images are in the list for
-// the sheet download button but preview natively, so they keep the frame path
-// (thumbnail and sheet) and the confirm gate excludes them.
+// stay out — the model-viewer path renders those. Images are inert members
+// now that the bar's download chip no longer gates by type: they preview
+// natively (thumbnail and sheet) and the confirm gate excludes them.
 export function isDownloadableArtifact(name: string): boolean {
   return /\.(apk|zip|gz|tgz|xz|7z|rar|tar|deb|rpm|dmg|exe|iso|jar|csv|xlsx|xls|docx|doc|pptx|ppt|bin)$/i.test(name) || IMAGE_RE.test(name)
 }
 
 // isImageArtifact reports whether an artifact renders as an image in a frame
 // (card thumbnail and sheet preview) — true even though the name also counts
-// as downloadable for the sheet button.
+// as a download type for the confirm gate.
 export function isImageArtifact(name: string): boolean {
   return IMAGE_RE.test(name)
 }

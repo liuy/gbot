@@ -1049,8 +1049,8 @@ export function createChat(initial: { connected: boolean }): ChatHandles {
   // One gate for both entry points (message cards and sidebar rows): a
   // download-type name needs an explicit yes before the anchor click,
   // everything else previews in the sheet. Images are downloadable but
-  // preview natively — the sheet's download button is their affordance, so
-  // they bypass the confirm.
+  // preview natively — the sheet bar's download chip is their affordance,
+  // so they bypass the confirm.
   const openArtifact = async (name: string) => {
     if (isDownloadableArtifact(name) && !isImageArtifact(name)) {
       if (await confirmArtifactDownload(name)) downloadArtifact(name)
