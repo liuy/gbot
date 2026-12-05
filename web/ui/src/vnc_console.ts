@@ -35,9 +35,9 @@ export function createVNCSheet(opts: { onSelfClose?: () => void } = {}): VNCShee
   const sheet = createElement('div', 'vnc-sheet')
   sheet.setAttribute('data-vnc-sheet', '')
 
-  // One compact toolbar row — device name, mode chips, then latency and
-  // close right-aligned. Vertical space is the scarcest resource in the
-  // sheet, so the old two-row header (title row + chip row) was merged.
+  // One compact toolbar row — ‹ back, device name, mode chips, then latency
+  // right-aligned. Vertical space is the scarcest resource in the sheet, so
+  // the old two-row header (title row + chip row) was merged.
   // Fixed h-11 (the chat header's 44px): one bar standard across VNC,
   // plugin and artifact bars, phone sheet and pane alike.
   const bar = createElement(
@@ -45,6 +45,14 @@ export function createVNCSheet(opts: { onSelfClose?: () => void } = {}): VNCShee
     'flex items-center gap-[7px] px-3.5 h-11 text-[11px] text-t2',
   )
   bar.setAttribute('data-vnc-bar', '')
+  // Close lives top-left (左上=关闭自己), mirroring the plugin card's back
+  // span (plugin_host.ts); the window's top-right corner is reserved for the
+  // frameless shell's min/max/close trio.
+  const backBtn = createNode('span', {
+    className: 'text-t2 cursor-pointer select-none flex items-center',
+    attrs: { 'data-vnc-back': '' },
+  })
+  backBtn.append(renderIcon('chevron-left', { size: 16 }))
   const titleEl = createNode('span', {
     className: 'min-w-0 truncate text-[13px] font-semibold text-t1',
     attrs: { 'data-vnc-title': '' },
@@ -53,11 +61,6 @@ export function createVNCSheet(opts: { onSelfClose?: () => void } = {}): VNCShee
   const dotEl = createNode('span', {
     className: 'h-[4px] w-[4px] shrink-0 rounded-full bg-t3',
     attrs: { 'data-vnc-dot': '' },
-  })
-  const closeBtn = createNode('span', {
-    className: 'text-t3 cursor-pointer px-2 text-[15px]',
-    text: '✕',
-    attrs: { 'data-vnc-close': '' },
   })
   const iconBtn = (id: string, icon: IconName, labelKey: StaticKey): HTMLElement => {
     const el = createNode('span', {
@@ -81,7 +84,7 @@ export function createVNCSheet(opts: { onSelfClose?: () => void } = {}): VNCShee
   keyboardBtn.append(renderIcon('keyboard', { size: 15 }))
   keyboardBtn.setAttribute('data-i18n-title', 'rdChipKeyboard')
   keyboardBtn.setAttribute('title', t('rdChipKeyboard'))
-  bar.append(titleEl, dotEl, controlChip, viewChip, keyboardBtn, fullscreenChip, latencyEl, closeBtn)
+  bar.append(backBtn, titleEl, dotEl, controlChip, viewChip, keyboardBtn, fullscreenChip, latencyEl)
 
   const screen = createElement('div', 'vnc-screen')
   screen.setAttribute('data-vnc-screen', '')
@@ -378,11 +381,11 @@ export function createVNCSheet(opts: { onSelfClose?: () => void } = {}): VNCShee
     if (document.fullscreenElement && sheet.contains(document.fullscreenElement)) {
       document.exitFullscreen?.()
     }
-    // The shell's undock hook: every close path (✕, veil tap, close()) runs
-    // through here, so one firing point covers them all.
+    // The shell's undock hook: every close path (back ‹, veil tap, close())
+    // runs through here, so one firing point covers them all.
     opts.onSelfClose?.()
   }
-  closeBtn.addEventListener('click', closeSheet)
+  backBtn.addEventListener('click', closeSheet)
   root.addEventListener('click', (e) => {
     if (e.target === root) closeSheet()
   })

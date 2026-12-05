@@ -156,11 +156,20 @@ export interface ChatHandles {
 
 // Wails v3 desktop runtime, injected when the compiled runtime script
 // (asset: internal/runtime/desktop/compiled/main.js, `window.wails = Runtime`)
-// is loaded into the page. Only the Browser.OpenURL slice is declared —
-// that's the one this file touches.
+// is loaded into the page. Only the slices this codebase touches are
+// declared: Browser.OpenURL (external links) and the Window trio
+// (win_controls.ts's frameless min/max/close, British spellings per the
+// runtime's own API).
 declare global {
   interface Window {
-    wails?: { Browser?: { OpenURL?: (url: string) => Promise<void> } }
+    wails?: {
+      Browser?: { OpenURL?: (url: string) => Promise<void> }
+      Window?: {
+        Minimise(): Promise<void>
+        ToggleMaximise(): Promise<void>
+        Close(): Promise<void>
+      }
+    }
   }
 }
 

@@ -33,6 +33,13 @@ func wailsWindowURL(wsPort string) string {
 // starts the message loop immediately, so the options are built separately.
 // StartState stays maximised so the first paint covers the screen; the
 // restore size only shows once the user un-maximizes.
+//
+// Frameless: the wui's own top bands (chat header, sessions band, sheet
+// bars) are the titlebar — a native one would duplicate them. The webview's
+// non-client region support turns CSS app-region: drag (painted by the wui
+// on those bands) into HTCAPTION hit testing, so drag-move and double-click
+// maximize stay native while the min/max/close trio is plain DOM calling
+// window.wails.Window (see web/ui/src/win_controls.ts).
 func windowOptions(wsPort string) application.WebviewWindowOptions {
 	return application.WebviewWindowOptions{
 		Title:      "",
@@ -40,6 +47,10 @@ func windowOptions(wsPort string) application.WebviewWindowOptions {
 		Height:     defaultRestoreHeight,
 		StartState: application.WindowStateMaximised,
 		URL:        wailsWindowURL(wsPort),
+		Frameless:  true,
+		Windows: application.WindowsWindow{
+			NonClientRegionSupport: true,
+		},
 	}
 }
 

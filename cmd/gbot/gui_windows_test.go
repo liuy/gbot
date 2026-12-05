@@ -16,6 +16,13 @@ import (
 // prefixed "wails.localhost" (webview_window_windows.go) and serves them
 // in-process, which is what makes window.wails — and the wui's dormant
 // BrowserOpenURL link bridge (chat.ts) — come alive.
+//
+// Frameless + NonClientRegionSupport: the wui's own 44px top bands are the
+// titlebar (a native one would duplicate them), and the WebView2 non-client
+// region support is what turns the wui's CSS app-region: drag into native
+// HTCAPTION hit testing — without it a frameless window has no drag-move at
+// all. The frameless behaviors themselves prove out in the win11 e2e; this
+// test pins that the options reach the window at all.
 func TestWindowOptionsStartMaximised(t *testing.T) {
 	opts := windowOptions("1234")
 	if opts.StartState != application.WindowStateMaximised {
@@ -28,5 +35,11 @@ func TestWindowOptionsStartMaximised(t *testing.T) {
 	}
 	if opts.Width != 960 || opts.Height != 680 {
 		t.Fatalf("restore size = %dx%d, want 960x680", opts.Width, opts.Height)
+	}
+	if !opts.Frameless {
+		t.Fatal("Frameless = false, want true (the wui's top bands are the titlebar)")
+	}
+	if !opts.Windows.NonClientRegionSupport {
+		t.Fatal("Windows.NonClientRegionSupport = false, want true (CSS app-region needs it)")
 	}
 }

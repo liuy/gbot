@@ -13,6 +13,7 @@
 // Trust model: plugin UI modules run with full page access — installing a
 // plugin is VSCode-extension-grade trust (v1: first-party plugins only).
 import { createElement } from './dom'
+import { renderIcon } from './icons'
 import { getConnection } from './ws'
 import type { Channel } from './transport'
 
@@ -99,10 +100,17 @@ export async function openPluginCard(
   veil.style.display = ''
   const sheet = createElement('div', hosted ? 'vnc-sheet pane-hosted' : 'vnc-sheet')
   // Bar mirrors the VNC console toolbar's design language (vnc_console.ts):
-  // one compact row whose right side is the plugin slot, then ✕. Fixed h-11
-  // (the chat header's 44px): one bar standard across VNC, plugin and
-  // artifact bars.
+  // one compact row whose first child is the ‹ back, then the plugin slot.
+  // Fixed h-11 (the chat header's 44px): one bar standard across VNC, plugin
+  // and artifact bars.
   const bar = createElement('div', 'flex items-center gap-[7px] px-3.5 h-11 text-[11px] text-t2')
+  bar.setAttribute('data-plugin-bar', '')
+  // Close lives top-left (左上=关闭自己): the window's top-right corner is
+  // reserved for the frameless shell's min/max/close trio.
+  const backBtn = createElement('span', 'text-t2 cursor-pointer select-none flex items-center')
+  backBtn.setAttribute('data-plugin-back', '')
+  backBtn.append(renderIcon('chevron-left', { size: 16 }))
+  backBtn.addEventListener('click', closePluginCard)
   // capitalize is visual only: the id (browser, apps) stays the DOM text.
   const title = createElement('span', 'min-w-0 truncate text-[13px] font-semibold text-t1 capitalize')
   title.textContent = card.name
@@ -115,10 +123,7 @@ export async function openPluginCard(
   // module's decisions, same trust boundary as the rest of the plugin UI;
   // mount() hands the element over via ctx.headerSlot.
   const slot = createElement('span', 'flex items-center flex-1 min-w-0')
-  const closeBtn = createElement('span', 'text-t3 cursor-pointer px-2 text-[15px]')
-  closeBtn.textContent = '✕'
-  closeBtn.addEventListener('click', closePluginCard)
-  bar.append(title, dot, slot, closeBtn)
+  bar.append(backBtn, title, dot, slot)
   // Transparent: the sheet's themed surface is the card's background. The
   // VNC screen's dark bezel (.vnc-screen) is that console's, not a plugin
   // card's — a plugin paints what it wants over the theme.

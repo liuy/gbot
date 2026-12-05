@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { initLocale, retranslate, t } from './i18n'
 import { createVNCSheet } from './vnc_console'
+import { renderIcon } from './icons'
 import type { RemoteDevice } from './vnc'
 import { instances } from '@novnc/novnc'
 import { loadRFB } from './rfb_loader'
@@ -187,20 +188,35 @@ describe('createVNCSheet', () => {
     expect(chip.getAttribute('title')).toBe('接管')
   })
 
-  it('toolbar row keeps title, chips, latency, close order', () => {
+  it('toolbar row keeps back, title, chips, latency order', () => {
     const sheet = mount()
     const row = sheet.root.querySelector('[data-vnc-bar]') as HTMLElement
     // The keyboard chip predates iconBtn and carries its own attribute, so
     // children are classified by attribute rather than one selector.
     const ids = Array.from(row.children).map((el) => {
+      if (el.hasAttribute('data-vnc-back')) return 'back'
       if (el.hasAttribute('data-vnc-title')) return 'title'
       if (el.hasAttribute('data-vnc-dot')) return 'dot'
       if (el.hasAttribute('data-vnc-latency')) return 'latency'
-      if (el.hasAttribute('data-vnc-close')) return 'close'
       if (el.hasAttribute('data-vnc-keyboard')) return 'keyboard'
       return el.getAttribute('data-vnc-chip')
     })
-    expect(ids).toEqual(['title', 'dot', 'control', 'view', 'keyboard', 'fullscreen', 'latency', 'close'])
+    expect(ids).toEqual(['back', 'title', 'dot', 'control', 'view', 'keyboard', 'fullscreen', 'latency'])
+  })
+
+  it('back is the bar\u2019s first child ahead of the title, and no ✕ remains in the bar', () => {
+    const sheet = mount()
+    const bar = sheet.root.querySelector('[data-vnc-bar]') as HTMLElement
+    const back = bar.firstElementChild as HTMLElement
+    expect(back.getAttribute('data-vnc-back')).toBe('')
+    expect(back.className).toBe('text-t2 cursor-pointer select-none flex items-center')
+    expect(back.nextElementSibling?.hasAttribute('data-vnc-title')).toBe(true)
+    // Full-SVG pin: the icon name and its 16px size both matter (a default
+    // 24px chevron would blow the 44px bar's optical balance).
+    expect(back.querySelector('svg')?.outerHTML).toBe(
+      renderIcon('chevron-left', { size: 16 }).outerHTML,
+    )
+    expect(bar.textContent).not.toContain('✕')
   })
 
   it('toolbar is a fixed 44px row (h-11), content centered by the row, no vertical padding', () => {
@@ -369,9 +385,9 @@ describe('createVNCSheet', () => {
     }
   })
 
-  it('✕ and veil-background clicks disconnect and hide the sheet', async () => {
+  it('back and veil-background clicks disconnect and hide the sheet', async () => {
     const sheet = await openWin11()
-    ;(sheet.root.querySelector('[data-vnc-close]') as HTMLElement).click()
+    ;(sheet.root.querySelector('[data-vnc-back]') as HTMLElement).click()
     expect(instances()[0].disconnectCalls).toBe(1)
     expect(sheet.root.style.display).toBe('none')
     expect(sheet.isOpen()).toBe(false)
@@ -383,13 +399,13 @@ describe('createVNCSheet', () => {
     expect(sheet.root.style.display).toBe('none')
   })
 
-  it('onSelfClose fires once per ✕ close and once per close() call', async () => {
+  it('onSelfClose fires once per back close and once per close() call', async () => {
     const onSelfClose = vi.fn()
     const sheet = createVNCSheet({ onSelfClose })
     document.body.appendChild(sheet.root)
     sheet.open(WIN11)
     await vi.waitFor(() => expect(instances()).toHaveLength(1))
-    ;(sheet.root.querySelector('[data-vnc-close]') as HTMLElement).click()
+    ;(sheet.root.querySelector('[data-vnc-back]') as HTMLElement).click()
     expect(sheet.root.style.display).toBe('none')
     expect(onSelfClose).toHaveBeenCalledTimes(1)
     sheet.close()

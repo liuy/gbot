@@ -311,7 +311,7 @@ describe('chat desktop shell (integration)', () => {
     expect(sheet.style.height).toBe('0px')
   })
 
-  it('artifact docks with the hosted bar (pane-hosted, no phone chrome visible to the shell) and its ✕ closes the whole pane', async () => {
+  it('artifact docks with the hosted bar (pane-hosted, no phone chrome visible to the shell) and its ‹ back closes the whole pane', async () => {
     const h = await mountDesktop()
     await clickArtifactRow(h.chat, 'game.html')
     await flushMicrotasks()
@@ -320,10 +320,10 @@ describe('chat desktop shell (integration)', () => {
     const bar = sheet.querySelector('[data-artifact-bar]') as HTMLElement
     expect(bar).not.toBeNull()
     expect((bar.querySelector('[data-artifact-name]') as HTMLElement).textContent).toBe('game.html')
-    // The hosted bar is the sheet's own close affordance: ✕ → close() →
+    // The hosted bar is the sheet's own close affordance: ‹ → close() →
     // onSelfClose → the shell tears the surface down and the root returns
     // home in its phone shape (no pane-hosted, no bar).
-    ;(bar.lastElementChild as HTMLButtonElement).click()
+    ;(bar.querySelector('[data-artifact-back]') as HTMLElement).click()
     expect(paneOf(h.chat).classList.contains('open')).toBe(false)
     expect(sheet.parentElement).toBe(h.chat.root)
     expect(sheet.style.height).toBe('0px')
@@ -332,12 +332,12 @@ describe('chat desktop shell (integration)', () => {
     expect(paneBodyOf(h.chat).children.length).toBe(0)
   })
 
-  it('VNC self-close (✕) closes the whole pane and hides the veil', async () => {
+  it('VNC self-close (‹ back) closes the whole pane and hides the veil', async () => {
     const h = await mountDesktop()
     ;(h.chat.root.querySelector('[data-device-row="e5"]') as HTMLElement).click()
     await flushMicrotasks()
     const veil = h.chat.root.querySelector('.vnc-veil') as HTMLElement
-    ;(veil.querySelector('[data-vnc-close]') as HTMLElement).click()
+    ;(veil.querySelector('[data-vnc-back]') as HTMLElement).click()
     expect(paneOf(h.chat).classList.contains('open')).toBe(false)
     expect(veil.parentElement).toBe(h.chat.root)
     expect(veil.style.display).toBe('none')

@@ -1,7 +1,6 @@
 import type { Block } from './model'
 import type { ArtifactListItem } from './types'
 import { createElement } from './dom'
-import { createIconButton } from './buttons'
 import { renderIcon } from './icons'
 import { loadModelViewer } from './model_viewer_loader'
 import { t } from './i18n'
@@ -413,11 +412,20 @@ export function createArtifactSheet(opts: { onSelfClose?: () => void } = {}): Ar
   setHeight(0)
 
   // Hosted (desktop pane) chrome: a 44px bar in the plugin/VNC bar geometry
-  // (plugin_host.ts) — file icon · name · meta · actions · ✕. Built once;
+  // (plugin_host.ts) — ‹ back · file icon · name · meta · actions. Built once;
   // it enters the DOM only while hosted, so a phone-opened sheet's DOM stays
   // byte-identical to a never-hosted one.
   const bar = createElement('div', 'flex items-center gap-[7px] px-3.5 h-11 text-[11px] text-t2')
   bar.setAttribute('data-artifact-bar', '')
+  // Close lives top-left (左上=关闭自己), mirroring the plugin card's back
+  // span; the window's top-right corner is reserved for the frameless shell's
+  // min/max/close trio.
+  const barBack = createElement('span', 'text-t2 cursor-pointer select-none flex items-center')
+  barBack.setAttribute('data-artifact-back', '')
+  barBack.append(renderIcon('chevron-left', { size: 16 }))
+  // The one close every path shares: the shell's onSelfClose chain owns the
+  // undock from here.
+  barBack.addEventListener('click', () => close())
   const barIcon = createElement('span', 'flex shrink-0 items-center text-t3')
   barIcon.append(renderIcon('file', { size: 15 }))
   const barName = createElement('span', 'min-w-0 truncate text-[13px] font-semibold text-t1')
@@ -428,17 +436,7 @@ export function createArtifactSheet(opts: { onSelfClose?: () => void } = {}): Ar
   barMeta.setAttribute('data-artifact-meta', '')
   const barActions = createElement('span', 'flex shrink-0 items-center gap-1')
   barActions.setAttribute('data-artifact-actions', '')
-  const barClose = createIconButton({
-    icon: 'x',
-    label: t('artifactClose'),
-    variant: 'ghost',
-    size: 'sm',
-    iconSize: 16,
-    // The one close every path shares: the shell's onSelfClose chain owns
-    // the undock from here.
-    onClick: () => close(),
-  })
-  bar.append(barIcon, barName, barMeta, barActions, barClose)
+  bar.append(barBack, barIcon, barName, barMeta, barActions)
 
   // pane-hosted on the root is the CSS anchor that hides the handle. The
   // same four controls move between the phone overlay stack and the bar;
@@ -518,7 +516,7 @@ export function createArtifactSheet(opts: { onSelfClose?: () => void } = {}): Ar
     // leave here, before the shell reparents the root back home.
     setHosted(false)
     // The shell's undock hook: handle tap (slop path), drag-to-collapse, the
-    // hosted bar's ✕ and shell teardown all run through this one close, so
+    // hosted bar's ‹ and shell teardown all run through this one close, so
     // one firing point covers them all.
     opts.onSelfClose?.()
   }

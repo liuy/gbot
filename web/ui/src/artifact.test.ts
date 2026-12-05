@@ -12,9 +12,8 @@ import {
   isGLTFArtifactName,
   isWalkToggleEnabled,
 } from './artifact'
-import { setLocale, t } from './i18n'
+import { t } from './i18n'
 import { renderIcon } from './icons'
-import { createIconButton } from './buttons'
 import { __record } from './model_viewer_loader'
 import type { Block } from './model'
 
@@ -635,7 +634,7 @@ describe('createArtifactSheet hosted in the desktop pane', () => {
       (c) => c.classList[0],
     )
 
-  it('hosted open marks the root pane-hosted and prepends a 44px bar: file icon · name · meta · actions · ✕', () => {
+  it('hosted open marks the root pane-hosted and prepends a 44px bar: ‹ back · file icon · name · meta · actions', () => {
     stubViewportHeight(768)
     const sheet = makeHosted()
     sheet.open('sub/game.html', { hosted: true })
@@ -644,7 +643,13 @@ describe('createArtifactSheet hosted in the desktop pane', () => {
     expect(sheet.root.firstElementChild).toBe(bar)
     expect(bar.className).toBe('flex items-center gap-[7px] px-3.5 h-11 text-[11px] text-t2')
     expect(bar.getAttribute('data-artifact-bar')).toBe('')
-    const [icon, name, meta, actions, close] = Array.from(bar.children) as HTMLElement[]
+    const [back, icon, name, meta, actions] = Array.from(bar.children) as HTMLElement[]
+    expect(back.tagName).toBe('SPAN')
+    expect(back.getAttribute('data-artifact-back')).toBe('')
+    expect(back.className).toBe('text-t2 cursor-pointer select-none flex items-center')
+    expect(back.querySelector('svg')?.outerHTML).toBe(
+      renderIcon('chevron-left', { size: 16 }).outerHTML,
+    )
     expect(icon.className).toBe('flex shrink-0 items-center text-t3')
     expect(icon.querySelector('svg')?.outerHTML).toBe(renderIcon('file', { size: 15 }).outerHTML)
     expect(name.textContent).toBe('sub/game.html')
@@ -654,19 +659,12 @@ describe('createArtifactSheet hosted in the desktop pane', () => {
     expect(meta.className).toBe('flex min-w-0 flex-1 items-center gap-2')
     expect(actions.getAttribute('data-artifact-actions')).toBe('')
     expect(actions.className).toBe('flex shrink-0 items-center gap-1')
-    expect(close.tagName).toBe('BUTTON')
-    expect(close.className).toBe(
-      createIconButton({ icon: 'x', label: 'x', variant: 'ghost', size: 'sm' }).className,
-    )
-    expect(close.querySelector('svg')?.outerHTML).toBe(renderIcon('x', { size: 16 }).outerHTML)
-    expect(close.getAttribute('aria-label')).toBe(t('artifactClose'))
-    expect(t('artifactClose')).toBe('Close')
-    // No pre-existing close key to reuse: the new one is three-locale.
-    setLocale('zh')
-    expect(t('artifactClose')).toBe('关闭')
-    setLocale('zh-TW')
-    expect(t('artifactClose')).toBe('關閉')
-    setLocale('en')
+    // The ✕ close button is gone: no BUTTON among the bar's direct children
+    // (the walk/download buttons live inside the actions span), the old
+    // close affordance's label appears nowhere, and no ✕ glyph remains.
+    expect(Array.from(bar.children).some((c) => c.tagName === 'BUTTON')).toBe(false)
+    expect(bar.querySelector(`[aria-label="${t('artifactClose')}"]`)).toBeNull()
+    expect(bar.textContent).not.toContain('✕')
     // Sheet state is the phone path's otherwise.
     expect(sheet.root.style.height).toBe('70%')
     expect((sheet.root.querySelector('iframe') as HTMLIFrameElement).getAttribute('src')).toBe(
@@ -692,12 +690,12 @@ describe('createArtifactSheet hosted in the desktop pane', () => {
     expect(sheet.root.lastElementChild).toBe(sheet.root.querySelector('.sheet-handle'))
   })
 
-  it('✕ runs close(): onSelfClose fires exactly once and the sheet returns to the phone shape', () => {
+  it('‹ runs close(): onSelfClose fires exactly once and the sheet returns to the phone shape', () => {
     stubViewportHeight(768)
     const onSelfClose = vi.fn()
     const sheet = makeHosted(onSelfClose)
     sheet.open('game.html', { hosted: true })
-    ;(barOf(sheet).lastElementChild as HTMLButtonElement).click()
+    ;(barOf(sheet).querySelector('[data-artifact-back]') as HTMLElement).click()
     expect(sheet.isOpen()).toBe(false)
     expect(sheet.root.style.height).toBe('0px')
     expect(onSelfClose).toHaveBeenCalledTimes(1)

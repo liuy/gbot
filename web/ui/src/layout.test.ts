@@ -42,9 +42,10 @@ describe('desktop three-column shell CSS', () => {
 		expect(css.match(/\.desktop-shell\s+\.chat-scroll/)).toBeNull()
 	})
 
-	it('the header hamburger stays visible on desktop (it toggles the nav) and no rule keys the fold on pane-open', () => {
+	it('the header hamburger stays visible on desktop (it toggles the nav); the fold keys on nav-collapsed, never on pane state', () => {
 		expect(css.match(/\.desktop-shell\s*\[data-hamburger\]\s*\{[^}]*display:\s*none/)).toBeNull()
-		expect(css).not.toContain('pane-open')
+		expect(css.match(/\.desktop-shell\.nav-collapsed\s*>\s*\[data-sidebar\]/)).not.toBeNull()
+		expect(css).not.toMatch(/nav-collapsed[^\n]*pane-open|pane-open[^\n]*nav-collapsed/)
 	})
 
 		it('nav-collapsed folds the sidebar to the 52px rail and swaps in the rail icons', () => {
@@ -96,12 +97,25 @@ describe('desktop three-column shell CSS', () => {
 		const m = css.match(/\.desktop-shell\s+\.header-col\s*\{([^}]*)\}/)
 		expect(m).not.toBeNull()
 		expect(m![1].replace(/\s+/g, ' ').trim()).toBe('max-width: none;')
-		// One rule, shell-scoped: nothing unscoped may override the
-		// max-w-2xl utility the phone path relies on.
-		expect(css.match(/\.header-col\s*\{/g)).toEqual(['.header-col {'])
+		// Three shell-scoped rules total, nothing unscoped: the desktop-shell
+		// max-width lift, the frameless winpad reservation, and its pane-open
+		// override — an unscoped one would override the max-w-2xl utility the
+		// phone path relies on.
+		expect(css.match(/\.header-col\s*\{/g)).toEqual([
+			'.header-col {',
+			'.header-col {',
+			'.header-col {',
+		])
 		// The same cap as the chat column, or the header controls drift off
 		// the timeline edges; inside the shell block, riding its gate.
 		expect(css.indexOf('.desktop-shell {')).toBeLessThan(css.indexOf('.desktop-shell .header-col {'))
+		// The winpad reservation must drop while a pane is open (the trio sits
+		// over the pane's corner, not the chat column's): the override carries
+		// BOTH classes — a carrier-only :not(.pane-open) would never observe
+		// the chat root's class.
+		const ov = css.match(/\.win-shell\s+\.desktop-shell\.pane-open\s+\.header-col\s*\{([^}]*)\}/)
+		expect(ov).not.toBeNull()
+		expect(ov![1].replace(/\s+/g, ' ').trim()).toBe('padding-right: 1rem;')
 	})
 
 	it('composer column: the shell lifts the input bar cap to match the chat column, and only under .desktop-shell', () => {

@@ -98,6 +98,13 @@ export function createDesktopShell(opts: DesktopShellOpts): DesktopShellHandles 
     navCollapsed = on
     chatRoot.classList.toggle('nav-collapsed', on)
   }
+  // Mirrors paneRoot's 'open' class onto the chat root: the frameless
+  // reservation (--winpad-right on .header-col) only applies while the chat
+  // column reaches the window's right edge — with a pane open the trio sits
+  // over the pane's corner and the stats right-align normally.
+  const setPaneOpen = (on: boolean) => {
+    chatRoot.classList.toggle('pane-open', on)
+  }
   // Expanded nav + min chat + the smallest pane worth showing: below this the
   // shell folds the nav on its own. The user's toggle can still re-expand it.
   const fitsExpanded = () => window.innerWidth - NAV_W - CHAT_MIN >= PANE_MIN
@@ -177,6 +184,7 @@ export function createDesktopShell(opts: DesktopShellOpts): DesktopShellHandles 
       teardown()
       current = null
       paneRoot.classList.remove('open')
+      setPaneOpen(false)
       syncRows()
     } finally {
       closing = false
@@ -214,6 +222,7 @@ export function createDesktopShell(opts: DesktopShellOpts): DesktopShellHandles 
       // resize): size the pane before it shows.
       applyWidth()
       paneRoot.classList.add('open')
+      setPaneOpen(true)
       syncRows()
     } finally {
       switching = false
@@ -261,6 +270,7 @@ export function createDesktopShell(opts: DesktopShellOpts): DesktopShellHandles 
     setNavCollapsed(false)
     navPinned = false
     paneRoot.classList.remove('open')
+    setPaneOpen(false)
     // A drag in flight dies with the pane: its release would land on the
     // hidden grip and persist the width clamped against the narrow viewport
     // the crossing implies (down to the dynamic floor).

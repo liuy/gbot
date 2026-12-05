@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { openPluginCard, closePluginCard, fetchPluginList } from './plugin_host'
+import { renderIcon } from './icons'
 import type { Channel } from './transport'
 
 const fakeChannel: Channel = {
@@ -90,25 +91,49 @@ describe('plugin host', () => {
     })
     expect(slotA).not.toBeNull()
     expect(slotB).toBe(slotA)
-    const bar = document.querySelector('.vnc-sheet')!.firstElementChild as HTMLElement
+    const sheet = document.querySelector('.vnc-sheet') as HTMLElement
+    const bar = sheet.querySelector('[data-plugin-bar]') as HTMLElement
+    expect(bar).not.toBeNull()
+    // Value pin, not just presence: the attribute is the CSS drag-band hook
+    // (index.css .win-shell rules) and the tests' structural anchor.
+    expect(bar.getAttribute('data-plugin-bar')).toBe('')
     // Fixed 44px row (h-11) matching the chat header; no vertical padding.
     expect(bar.className).toBe('flex items-center gap-[7px] px-3.5 h-11 text-[11px] text-t2')
-    const close = bar.lastElementChild as HTMLElement
-    expect(close.textContent).toBe('✕')
-    // Slot sits right after the separator dot: name · dot · slot · ✕.
-    const dot = slotA!.previousElementSibling as HTMLElement
-    expect(dot.className).toBe('h-[4px] w-[4px] shrink-0 rounded-full bg-t3')
+    // Child order exactly back · title · dot · slot; the close is a top-left
+    // ‹ (左上=关闭自己), so no ✕ glyph exists anywhere in the bar.
+    expect(Array.from(bar.children)).toHaveLength(4)
+    const [back, title, dot, slotEl] = Array.from(bar.children) as HTMLElement[]
+    expect(back.getAttribute('data-plugin-back')).toBe('')
+    expect(back.className).toBe('text-t2 cursor-pointer select-none flex items-center')
+    // Full-SVG pin: the icon name and its 16px size both matter (a default
+    // 24px chevron would blow the 44px bar's optical balance).
+    expect(back.querySelector('svg')?.outerHTML).toBe(
+      renderIcon('chevron-left', { size: 16 }).outerHTML,
+    )
     // The title is the raw plugin id (browser, apps): capitalized in CSS
     // only, so the DOM text stays the identifier.
-    const title = dot.previousElementSibling as HTMLElement
     expect(title.textContent).toBe('browser')
     expect(title.className).toBe('min-w-0 truncate text-[13px] font-semibold text-t1 capitalize')
-    // The slot fills the bar between the dot and ✕ (flex-1, min-w-0 so a
-    // module may scroll inside it) with a bare flex+items-center default so
-    // a plain append lines up with the title; the module may override its
-    // interior layout.
+    expect(dot.className).toBe('h-[4px] w-[4px] shrink-0 rounded-full bg-t3')
+    // The slot fills the bar after the dot (flex-1, min-w-0 so a module may
+    // scroll inside it) with a bare flex+items-center default so a plain
+    // append lines up with the title; the module may override its interior
+    // layout.
+    expect(slotEl).toBe(slotA)
     expect(slotA!.className).toBe('flex items-center flex-1 min-w-0')
-    expect(slotA!.nextElementSibling).toBe(close)
+    expect(bar.textContent).not.toContain('✕')
+  })
+
+  it('clicking the top-left back closes the phone card: the veil leaves document.body', async () => {
+    await openPluginCard({ name: 'browser', ui: '/x.js', running: true }, {
+      loader: async () => ({ mount: () => {} }),
+    })
+    const veil = document.querySelector('.vnc-veil') as HTMLElement
+    expect(veil).not.toBeNull()
+    const back = veil.querySelector('[data-plugin-back]') as HTMLElement
+    expect(back).not.toBeNull()
+    back.click()
+    expect(document.querySelector('.vnc-veil')).toBeNull()
   })
 
   it('ctx.setFullscreen enters the browser fullscreen on the veil with the keyboard locked, and leaves it with the lock released', async () => {
@@ -348,6 +373,21 @@ describe('hosted pane mode', () => {
     closePluginCard()
     expect(onClosed).toHaveBeenCalledTimes(1)
     expect(cleanup).toHaveBeenCalledTimes(1)
+  })
+
+  it('hosted back click: onClosed fires exactly once and the sheet is detached from the host', async () => {
+    const onClosed = vi.fn()
+    const host = makeHost()
+    await openPluginCard({ name: 'browser', ui: '/x.js', running: true }, {
+      host,
+      onClosed,
+      loader: async () => ({ mount: () => {} }),
+    })
+    const back = host.querySelector('[data-plugin-back]') as HTMLElement
+    expect(back).not.toBeNull()
+    back.click()
+    expect(onClosed).toHaveBeenCalledTimes(1)
+    expect(host.querySelector('.vnc-sheet')).toBeNull()
   })
 
   it('hosted reopen swaps: the old card fires onClosed once, exactly one sheet stays in the host', async () => {

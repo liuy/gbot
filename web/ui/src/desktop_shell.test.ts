@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { createDesktopShell, clampPaneWidth } from './desktop_shell'
 import { setPopupBoundary, placePopupInBoundary, createPopupPanel } from './utils'
+import { openPluginCard, closePluginCard } from './plugin_host'
 import type { PluginCard } from './plugin_host'
 import type { RemoteDevice } from './vnc'
 
@@ -299,15 +300,18 @@ describe('desktop_shell', () => {
     it('dock plugin: openPlugin gets the pane body as host, onClosed undocks', () => {
       restoreW = stubInnerWidth(1200)
       const h = makeShell()
+      expect(h.chatRoot.classList.contains('pane-open')).toBe(false)
       h.shell.openSurface({ kind: 'plugin', card: CARD_A })
       expect(h.openPlugin).toHaveBeenCalledTimes(1)
       const [card, o] = h.openPlugin.mock.calls[0]
       expect(card).toBe(CARD_A)
       expect(o.host).toBe(h.paneBody)
       expect(h.paneRoot.classList.contains('open')).toBe(true)
+      expect(h.chatRoot.classList.contains('pane-open')).toBe(true)
       expect(h.paneBody.querySelector('.plugin-probe')).not.toBeNull()
       o.onClosed()
       expect(h.paneRoot.classList.contains('open')).toBe(false)
+      expect(h.chatRoot.classList.contains('pane-open')).toBe(false)
     })
 
     it('switch plugin → vnc: old card dies, vnc root lands in the pane body', () => {
@@ -636,6 +640,7 @@ describe('desktop_shell', () => {
       h.shell.openSurface({ kind: 'vnc', device: DEVICE })
       h.mm.set(WIDE, false)
       expect(h.chatRoot.classList.contains('desktop-shell')).toBe(false)
+      expect(h.chatRoot.classList.contains('pane-open')).toBe(false)
       expect(h.paneRoot.classList.contains('open')).toBe(false)
       expect(h.vncSheet.root.parentElement).toBe(h.chatRoot)
       expect(h.vncSheet.close).not.toHaveBeenCalled()
@@ -843,5 +848,64 @@ describe('desktop_shell', () => {
       h.shell.destroy()
       expect(placedLeft(h.mainEl)).toBe('')
     })
+  })
+})
+
+// Full undock chain with the real card host: shell → openPluginCard → the
+// sheet's DOM → the card's own top-left ‹ → onClosed → hostedSelfClosed.
+// The fakes above stub openPluginCard; this path is where that stub could
+// hide a broken card-shell contract.
+describe('desktop_shell hosts a real plugin card', () => {
+  let restoreW: (() => void) | null = null
+
+  beforeEach(() => {
+    localStorage.removeItem('gbot-pane-width')
+    closePluginCard()
+  })
+  afterEach(() => {
+    closePluginCard()
+    restoreW?.()
+    restoreW = null
+    vi.unstubAllGlobals()
+    localStorage.removeItem('gbot-pane-width')
+    document.body.innerHTML = ''
+    setPopupBoundary(null)
+  })
+
+  it('docking a plugin docks its row, and the card\u2019s top-left ‹ undocks the pane', async () => {
+    stubMatchMedia({ [WIDE]: true, [FINE]: true })
+    restoreW = stubInnerWidth(2000)
+    const chatRoot = document.createElement('div')
+    document.body.appendChild(chatRoot)
+    const mainEl = document.createElement('div')
+    mainEl.setAttribute('data-main', '')
+    chatRoot.appendChild(mainEl)
+    const row = document.createElement('div')
+    row.setAttribute('data-plugin-row', CARD_A.name)
+    chatRoot.appendChild(row)
+
+    const shell = createDesktopShell({
+      chatRoot,
+      mainEl,
+      vncSheet: { root: document.createElement('div'), open: () => {}, close: () => {} },
+      artifactSheet: { root: document.createElement('div'), open: () => {}, close: () => {} },
+      settingsPage: { root: document.createElement('div'), open: () => {}, close: () => {} },
+      openPlugin: (card, o) => {
+        void openPluginCard(card, { ...o, loader: async () => ({ mount: () => undefined }) })
+      },
+      closePlugin: closePluginCard,
+    })
+    shell.openSurface({ kind: 'plugin', card: CARD_A })
+    await Promise.resolve()
+    const paneBody = shell.paneRoot.querySelector('[data-pane-body]') as HTMLElement
+    expect(shell.paneRoot.classList.contains('open')).toBe(true)
+    expect(row.classList.contains('docked')).toBe(true)
+    const sheet = paneBody.querySelector('.vnc-sheet') as HTMLElement
+    expect(sheet).not.toBeNull()
+
+    ;(sheet.querySelector('[data-plugin-back]') as HTMLElement).click()
+    expect(shell.paneRoot.classList.contains('open')).toBe(false)
+    expect(row.classList.contains('docked')).toBe(false)
+    expect(paneBody.querySelector('.vnc-sheet')).toBeNull()
   })
 })
