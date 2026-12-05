@@ -107,7 +107,7 @@ export async function openPluginCard(
   bar.setAttribute('data-plugin-bar', '')
   // Close lives top-left (左上=关闭自己): the window's top-right corner is
   // reserved for the frameless shell's min/max/close trio.
-  const backBtn = createElement('span', 'text-t2 cursor-pointer select-none flex items-center')
+  const backBtn = createElement('span', 'text-t2 cursor-pointer select-none -ml-1.5 flex items-center')
   backBtn.setAttribute('data-plugin-back', '')
   backBtn.append(renderIcon('chevron-left', { size: 16 }))
   backBtn.addEventListener('click', closePluginCard)

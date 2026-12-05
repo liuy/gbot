@@ -198,19 +198,35 @@ describe('one 44px bar standard', () => {
 		expect(css.match(/\n\.sheet-handle\s*\{[^}]*display:\s*none/)).toBeNull()
 	})
 
-	it('hosted artifact bar: download and walk controls drop the floating glass for the bar ghost idiom', () => {
-		// White icon on a 10%-white circle over the light theme's near-white
-		// pane is invisible — in the bar they follow the text color instead.
-		const m = css.match(/\.artifact-bar \.sheet-download,\s*\.artifact-bar \.walk-toggle\s*\{([^}]*)\}/)
-		expect(m).not.toBeNull()
-		expect(m![1]).toContain('height: 28px')
-		expect(m![1]).toContain('background: none')
-		expect(m![1]).toContain('color: var(--color-t2)')
-		expect(m![1]).toContain('backdrop-filter: none')
+	it('hosted artifact sheet hides the phone drag handle (the pane owns the geometry)', () => {
+		expect(css).toContain('.artifact-sheet.pane-hosted .sheet-handle { display: none; }')
+		// The .artifact-bar restyle rules stay dead: the bar never carried that
+		// class, and re-pointing them would change hosted visuals.
+		expect(css).not.toContain('.artifact-bar')
 	})
 
-	it('hosted artifact bar: the walk hint leaves its fixed viewport pill and flows in the meta slot', () => {
-		const m = css.match(/\.artifact-bar \.walk-hint\s*\{([^}]*)\}/)
+	it('phone artifact bar: full-bleed band like the plugin/VNC panels', () => {
+		// Attribute selector: the bar carries data-artifact-bar only — a class
+		// selector here would be dead text (and the legacy .artifact-bar rules
+		// upstream must stay dead).
+		const bar = css.match(/\.artifact-sheet:not\(\.pane-hosted\) > \[data-artifact-bar\]\s*\{([^}]*)\}/)
+		expect(bar).not.toBeNull()
+		// Full-bleed band: safe-area above, no side margins — the chevron
+		// geometry (px-3.5 + shared -ml-1.5) then matches the plugin bar
+		// pixel for pixel, with no card corner to confuse the eye's ruler.
+		expect(bar![1].replace(/\s+/g, ' ')).toContain('margin-top: env(safe-area-inset-top, 0px);')
+		expect(bar![1].replace(/\s+/g, ' ')).not.toContain('margin-left')
+		// The frame goes edge-to-edge under the band (the floating-card
+		// margins live on the desktop hosted pane only).
+		const frames = css.match(
+			/\.artifact-sheet:not\(\.pane-hosted\) > iframe,\s*\.artifact-sheet:not\(\.pane-hosted\) > \.gltf-host\s*\{([^}]*)\}/,
+		)
+		expect(frames).not.toBeNull()
+		expect(frames![1].replace(/\s+/g, ' ').trim()).toBe('margin: 0; border-radius: 0;')
+	})
+
+	it('phone artifact bar: the walk hint re-flows static in the meta slot', () => {
+		const m = css.match(/\.artifact-sheet:not\(\.pane-hosted\) \.walk-hint\s*\{([^}]*)\}/)
 		expect(m).not.toBeNull()
 		expect(m![1]).toContain('position: static')
 		expect(m![1]).toContain('transform: none')

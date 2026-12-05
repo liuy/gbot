@@ -322,13 +322,13 @@ describe('chat desktop shell (integration)', () => {
     expect((bar.querySelector('[data-artifact-name]') as HTMLElement).textContent).toBe('game.html')
     // The hosted bar is the sheet's own close affordance: ‹ → close() →
     // onSelfClose → the shell tears the surface down and the root returns
-    // home in its phone shape (no pane-hosted, no bar).
+    // home in its phone shape (no pane-hosted; the bar stays, phone-shaped).
     ;(bar.querySelector('[data-artifact-back]') as HTMLElement).click()
     expect(paneOf(h.chat).classList.contains('open')).toBe(false)
     expect(sheet.parentElement).toBe(h.chat.root)
     expect(sheet.style.height).toBe('0px')
     expect(sheet.classList.contains('pane-hosted')).toBe(false)
-    expect(sheet.querySelector('[data-artifact-bar]')).toBeNull()
+    expect(sheet.querySelector('[data-artifact-bar]')).not.toBeNull()
     expect(paneBodyOf(h.chat).children.length).toBe(0)
   })
 
@@ -801,15 +801,16 @@ describe('chat desktop shell (integration)', () => {
       expect(sheet.querySelector('model-viewer')).not.toBeNull()
     })
 
-    it('artifact rows keep the phone sheet chrome: no pane-hosted class, no bar, handle last', async () => {
+    it('artifact rows keep the phone sheet chrome: no pane-hosted class, bar mounted, handle last', async () => {
       const h = await mountMobile()
       await clickArtifactRow(h.chat, 'game.html')
       await flushMicrotasks()
       const sheet = h.chat.root.querySelector('.artifact-sheet') as HTMLElement
       expect(sheet.classList.contains('pane-hosted')).toBe(false)
-      expect(sheet.querySelector('[data-artifact-bar]')).toBeNull()
+      const bar = sheet.querySelector('[data-artifact-bar]') as HTMLElement
+      expect((bar.querySelector('[data-artifact-name]') as HTMLElement).textContent).toBe('game.html')
       expect(sheet.lastElementChild).toBe(sheet.querySelector('.sheet-handle'))
-      expect((sheet.querySelector('.sheet-ui') as HTMLElement).children.length).toBe(4)
+      expect(sheet.querySelector('.sheet-ui')).toBeNull()
     })
   })
 })

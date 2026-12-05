@@ -209,7 +209,7 @@ describe('createVNCSheet', () => {
     const bar = sheet.root.querySelector('[data-vnc-bar]') as HTMLElement
     const back = bar.firstElementChild as HTMLElement
     expect(back.getAttribute('data-vnc-back')).toBe('')
-    expect(back.className).toBe('text-t2 cursor-pointer select-none flex items-center')
+    expect(back.className).toBe('text-t2 cursor-pointer select-none -ml-1.5 flex items-center')
     expect(back.nextElementSibling?.hasAttribute('data-vnc-title')).toBe(true)
     // Full-SVG pin: the icon name and its 16px size both matter (a default
     // 24px chevron would blow the 44px bar's optical balance).

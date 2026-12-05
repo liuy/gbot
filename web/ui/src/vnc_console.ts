@@ -49,7 +49,7 @@ export function createVNCSheet(opts: { onSelfClose?: () => void } = {}): VNCShee
   // span (plugin_host.ts); the window's top-right corner is reserved for the
   // frameless shell's min/max/close trio.
   const backBtn = createNode('span', {
-    className: 'text-t2 cursor-pointer select-none flex items-center',
+    className: 'text-t2 cursor-pointer select-none -ml-1.5 flex items-center',
     attrs: { 'data-vnc-back': '' },
   })
   backBtn.append(renderIcon('chevron-left', { size: 16 }))

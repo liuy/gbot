@@ -531,6 +531,61 @@ describe('createArtifactSheet', () => {
     expect(sheet.root.classList.contains('pane-hosted-page')).toBe(false)
   })
 
+  it('phone open mounts the bar: ‹ back first, file icon, name, meta, actions; handle stays last', () => {
+    stubViewportHeight(768)
+    const sheet = createArtifactSheet()
+    document.body.appendChild(sheet.root)
+    sheet.open('sub/game.html')
+    expect(sheet.root.classList.contains('pane-hosted')).toBe(false)
+    const bar = sheet.root.querySelector('[data-artifact-bar]') as HTMLElement
+    expect(sheet.root.firstElementChild).toBe(bar)
+    expect(bar.className).toBe('flex items-center gap-[7px] px-3.5 h-11 text-[11px] text-t2')
+    const [back, icon, name, meta, actions] = Array.from(bar.children) as HTMLElement[]
+    expect(back.tagName).toBe('SPAN')
+    expect(back.getAttribute('data-artifact-back')).toBe('')
+    expect(back.className).toBe('text-t2 cursor-pointer select-none -ml-1.5 flex items-center')
+    expect(back.querySelector('svg')?.outerHTML).toBe(
+      renderIcon('chevron-left', { size: 16 }).outerHTML,
+    )
+    expect(icon.className).toBe('flex shrink-0 items-center text-t3')
+    expect(icon.querySelector('svg')?.outerHTML).toBe(renderIcon('file', { size: 15 }).outerHTML)
+    expect(name.textContent).toBe('sub/game.html')
+    expect(name.getAttribute('data-artifact-name')).toBe('')
+    expect(Array.from(meta.children).map((c) => c.classList[0])).toEqual([
+      'walk-loading',
+      'walk-hint',
+    ])
+    expect(Array.from(actions.children).map((c) => c.classList[0])).toEqual([
+      'sheet-download',
+      'walk-toggle',
+    ])
+    // The overlay stack is gone: the bar is the controls' only home.
+    expect(sheet.root.querySelector('.sheet-ui')).toBeNull()
+    // The phone handle stays the last child — primary dismissal; the
+    // pane-hosted rule hides it only in the desktop pane.
+    expect(sheet.root.lastElementChild).toBe(sheet.root.querySelector('.sheet-handle'))
+    expect(Array.from(sheet.root.children).map((c) => c.className)).toEqual([
+      'flex items-center gap-[7px] px-3.5 h-11 text-[11px] text-t2',
+      '',
+      'gltf-host',
+      'sheet-handle',
+    ])
+  })
+
+  it('the phone bar ‹ runs close(): onSelfClose fires once and the sheet collapses', () => {
+    stubViewportHeight(768)
+    const onSelfClose = vi.fn()
+    const sheet = createArtifactSheet({ onSelfClose })
+    document.body.appendChild(sheet.root)
+    sheet.open('game.html')
+    ;(sheet.root.querySelector('[data-artifact-back]') as HTMLElement).click()
+    expect(sheet.isOpen()).toBe(false)
+    expect(sheet.root.style.height).toBe('0px')
+    expect(onSelfClose).toHaveBeenCalledTimes(1)
+    expect(sheet.root.classList.contains('pane-hosted')).toBe(false)
+    expect(sheet.root.querySelector('[data-artifact-bar]')).not.toBeNull()
+  })
+
   it('dragging down grows height continuously and stays open on release', () => {
     stubViewportHeight(768)
     const { sheet, handle, pointer } = makeSheet()
@@ -626,13 +681,6 @@ describe('createArtifactSheet hosted in the desktop pane', () => {
   }
   const barOf = (sheet: ReturnType<typeof createArtifactSheet>) =>
     sheet.root.querySelector('[data-artifact-bar]') as HTMLElement
-  // The phone overlay stack's order: the bar borrows its four controls and
-  // must hand them back in exactly this order.
-  const PHONE_STACK = ['walk-toggle', 'walk-loading', 'walk-hint', 'sheet-download']
-  const stackClasses = (sheet: ReturnType<typeof createArtifactSheet>) =>
-    Array.from((sheet.root.querySelector('.sheet-ui') as HTMLElement).children).map(
-      (c) => c.classList[0],
-    )
 
   it('hosted open marks the root pane-hosted and prepends a 44px bar: ‹ back · file icon · name · meta · actions', () => {
     stubViewportHeight(768)
@@ -646,7 +694,7 @@ describe('createArtifactSheet hosted in the desktop pane', () => {
     const [back, icon, name, meta, actions] = Array.from(bar.children) as HTMLElement[]
     expect(back.tagName).toBe('SPAN')
     expect(back.getAttribute('data-artifact-back')).toBe('')
-    expect(back.className).toBe('text-t2 cursor-pointer select-none flex items-center')
+    expect(back.className).toBe('text-t2 cursor-pointer select-none -ml-1.5 flex items-center')
     expect(back.querySelector('svg')?.outerHTML).toBe(
       renderIcon('chevron-left', { size: 16 }).outerHTML,
     )
@@ -656,7 +704,7 @@ describe('createArtifactSheet hosted in the desktop pane', () => {
     expect(name.className).toBe('min-w-0 truncate text-[13px] font-semibold text-t1')
     expect(name.getAttribute('data-artifact-name')).toBe('')
     expect(meta.getAttribute('data-artifact-meta')).toBe('')
-    expect(meta.className).toBe('flex min-w-0 flex-1 items-center gap-2')
+    expect(meta.className).toBe('flex min-w-0 flex-1 items-center gap-2 overflow-hidden')
     expect(actions.getAttribute('data-artifact-actions')).toBe('')
     expect(actions.className).toBe('flex shrink-0 items-center gap-1')
     // The ✕ close button is gone: no BUTTON among the bar's direct children
@@ -672,7 +720,7 @@ describe('createArtifactSheet hosted in the desktop pane', () => {
     )
   })
 
-  it('hosted open moves download + walk into the bar and empties the phone overlay stack', () => {
+  it('hosted open shows download + walk in the bar and no overlay stack', () => {
     stubViewportHeight(768)
     const sheet = makeHosted()
     sheet.open('pic.png', { hosted: true })
@@ -685,7 +733,7 @@ describe('createArtifactSheet hosted in the desktop pane', () => {
     expect(actions.querySelector('.sheet-download')?.classList.contains('hidden')).toBe(false)
     const meta = bar.querySelector('[data-artifact-meta]') as HTMLElement
     expect(Array.from(meta.children).map((c) => c.classList[0])).toEqual(['walk-loading', 'walk-hint'])
-    expect((sheet.root.querySelector('.sheet-ui') as HTMLElement).children.length).toBe(0)
+    expect(sheet.root.querySelector('.sheet-ui')).toBeNull()
     // The phone handle stays the last child; the pane-hosted CSS rule hides it.
     expect(sheet.root.lastElementChild).toBe(sheet.root.querySelector('.sheet-handle'))
   })
@@ -700,17 +748,17 @@ describe('createArtifactSheet hosted in the desktop pane', () => {
     expect(sheet.root.style.height).toBe('0px')
     expect(onSelfClose).toHaveBeenCalledTimes(1)
     expect(sheet.root.classList.contains('pane-hosted')).toBe(false)
-    expect(sheet.root.querySelector('[data-artifact-bar]')).toBeNull()
-    expect(stackClasses(sheet)).toEqual(PHONE_STACK)
+    // The bar is permanent chrome — hosted or phone, it rides along.
+    expect(sheet.root.querySelector('[data-artifact-bar]')).not.toBeNull()
     expect(Array.from(sheet.root.children).map((c) => c.className)).toEqual([
+      'flex items-center gap-[7px] px-3.5 h-11 text-[11px] text-t2',
       '',
       'gltf-host',
-      'sheet-ui',
       'sheet-handle',
     ])
   })
 
-  it('a phone open after a hosted one drops the bar; the DOM is byte-identical to a never-hosted sheet', () => {
+  it('a phone open after a hosted one keeps the bar; the DOM is byte-identical to a never-hosted sheet', () => {
     stubViewportHeight(768)
     const sheet = makeHosted()
     sheet.open('game.html', { hosted: true })
@@ -718,7 +766,7 @@ describe('createArtifactSheet hosted in the desktop pane', () => {
     const fresh = createArtifactSheet()
     fresh.open('game.html')
     expect(sheet.root.className).toBe('artifact-sheet')
-    expect(sheet.root.querySelector('[data-artifact-bar]')).toBeNull()
+    expect(sheet.root.querySelector('[data-artifact-bar]')).not.toBeNull()
     expect(sheet.root.innerHTML).toBe(fresh.root.innerHTML)
   })
 
@@ -1905,13 +1953,13 @@ describe('createArtifactSheet construction pins', () => {
     vi.unstubAllGlobals()
   })
 
-  it('a fresh sheet hides the 3D host, carries the sheet-ui overlay, and starts orbit-labeled', () => {
+  it('a fresh sheet hides the 3D host, mounts the top bar, and starts orbit-labeled', () => {
     stubViewportHeight(768)
     const sheet = createArtifactSheet()
     document.body.appendChild(sheet.root)
     expect(sheet.root.className).toBe('artifact-sheet')
     expect((sheet.root.querySelector('.gltf-host') as HTMLElement).style.display).toBe('none')
-    expect(sheet.root.querySelector('.sheet-ui')).not.toBeNull()
+    expect(sheet.root.querySelector('[data-artifact-bar]')).not.toBeNull()
     const toggle = sheet.root.querySelector('.walk-toggle') as HTMLElement
     expect(toggle.textContent).toBe(t('walkEnter'))
     expect(toggle.classList.contains('icon-only')).toBe(false)

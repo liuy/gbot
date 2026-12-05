@@ -190,11 +190,11 @@ export function createArtifactSheet(opts: { onSelfClose?: () => void } = {}): Ar
   const modelHost = createElement('div', 'gltf-host')
   modelHost.style.display = 'none'
 
-  // Walk-mode overlay (the forked <model-viewer walk> attribute): sibling of
-  // modelHost so modelHost.replaceChildren() can never wipe it. dataset.walk
-  // on the sheet root — '' (orbit) | 'entering' | 'active' — is the CSS and
-  // test anchor; the walkFailed notice is spinner-only state.
-  const sheetUi = createElement('div', 'sheet-ui')
+  // Walk-mode state rides dataset.walk on the sheet root — '' (orbit) |
+  // 'entering' | 'active' — which is the CSS and test anchor; the walkFailed
+  // notice is spinner-only state. The four controls below live in the top
+  // bar (appended there with it), itself a root child, so a
+  // modelHost.replaceChildren() remount can never wipe them.
   const walkToggle = createElement('button', 'walk-toggle')
   walkToggle.type = 'button'
   const walkSpinner = createElement('div', 'walk-loading')
@@ -214,8 +214,7 @@ export function createArtifactSheet(opts: { onSelfClose?: () => void } = {}): Ar
     if (downloadName === '') return
     downloadArtifact(downloadName)
   })
-  sheetUi.append(walkToggle, walkSpinner, walkHint, downloadBtn)
-  root.append(frame, modelHost, sheetUi, handle)
+  root.append(frame, modelHost, handle)
 
   // Entry: text CTA naming the mode. Inside: exit icon only (label kept for
   // a11y). Same vertical padding as .walk-hint so the capsules align.
@@ -411,16 +410,17 @@ export function createArtifactSheet(opts: { onSelfClose?: () => void } = {}): Ar
   }
   setHeight(0)
 
-  // Hosted (desktop pane) chrome: a 44px bar in the plugin/VNC bar geometry
-  // (plugin_host.ts) — ‹ back · file icon · name · meta · actions. Built once;
-  // it enters the DOM only while hosted, so a phone-opened sheet's DOM stays
-  // byte-identical to a never-hosted one.
+  // The sheet's 44px top bar in the plugin/VNC bar geometry (plugin_host.ts)
+  // — ‹ back · file icon · name · meta · actions. A permanent first child on
+  // every surface: the phone sheet carries the same band as the desktop pane,
+  // the plugin and VNC sheets being the precedent, while the bottom handle
+  // stays the phone's primary dismissal (‹ is the explicit fallback).
   const bar = createElement('div', 'flex items-center gap-[7px] px-3.5 h-11 text-[11px] text-t2')
   bar.setAttribute('data-artifact-bar', '')
   // Close lives top-left (左上=关闭自己), mirroring the plugin card's back
   // span; the window's top-right corner is reserved for the frameless shell's
   // min/max/close trio.
-  const barBack = createElement('span', 'text-t2 cursor-pointer select-none flex items-center')
+  const barBack = createElement('span', 'text-t2 cursor-pointer select-none -ml-1.5 flex items-center')
   barBack.setAttribute('data-artifact-back', '')
   barBack.append(renderIcon('chevron-left', { size: 16 }))
   // The one close every path shares: the shell's onSelfClose chain owns the
@@ -431,26 +431,23 @@ export function createArtifactSheet(opts: { onSelfClose?: () => void } = {}): Ar
   const barName = createElement('span', 'min-w-0 truncate text-[13px] font-semibold text-t1')
   barName.setAttribute('data-artifact-name', '')
   // flex-1 pushes the actions right; the spinner and hint copy sit in it as
-  // meta text right after the name.
-  const barMeta = createElement('span', 'flex min-w-0 flex-1 items-center gap-2')
+  // meta text right after the name. overflow-hidden clips the transient
+  // chip/hint on narrow phones instead of bleeding into the actions.
+  const barMeta = createElement('span', 'flex min-w-0 flex-1 items-center gap-2 overflow-hidden')
   barMeta.setAttribute('data-artifact-meta', '')
   const barActions = createElement('span', 'flex shrink-0 items-center gap-1')
   barActions.setAttribute('data-artifact-actions', '')
   bar.append(barBack, barIcon, barName, barMeta, barActions)
+  // One home for the four controls on every surface: spinner/hint in the
+  // meta slot, download/walk in actions — no re-stacking on re-host.
+  barMeta.append(walkSpinner, walkHint)
+  barActions.append(downloadBtn, walkToggle)
+  root.prepend(bar)
 
-  // pane-hosted on the root is the CSS anchor that hides the handle. The
-  // same four controls move between the phone overlay stack and the bar;
-  // re-hosting re-appends in the same order, so repeated calls are stable.
+  // pane-hosted on the root is the CSS anchor that hides the phone handle
+  // and re-anchors the sheet into the desktop pane (index.css).
   const setHosted = (on: boolean) => {
     root.classList.toggle('pane-hosted', on)
-    if (!on) {
-      sheetUi.append(walkToggle, walkSpinner, walkHint, downloadBtn)
-      bar.remove()
-      return
-    }
-    barMeta.append(walkSpinner, walkHint)
-    barActions.append(downloadBtn, walkToggle)
-    root.prepend(bar)
   }
 
   const open = (name: string, opts: { hosted?: boolean } = {}) => {
@@ -466,7 +463,7 @@ export function createArtifactSheet(opts: { onSelfClose?: () => void } = {}): Ar
       frame.src = 'about:blank'
       showFrame(false)
       // A fresh mount never carries the walk attribute, so the walk state
-      // reset is explicit — the sheetUi overlay survives the remount.
+      // reset is explicit — the bar chrome survives the remount.
       resetWalkUi()
       syncWalkToggle(true)
       downloadName = ''
@@ -512,8 +509,8 @@ export function createArtifactSheet(opts: { onSelfClose?: () => void } = {}): Ar
     // hide the button — the invariant lives with its state, not its style.
     downloadName = ''
     downloadBtn.classList.add('hidden')
-    // A closed sheet is phone-shaped: the pane's bar and the hosted class
-    // leave here, before the shell reparents the root back home.
+    // A closed sheet is phone-shaped: the hosted class leaves here, before
+    // the shell reparents the root back home.
     setHosted(false)
     // The shell's undock hook: handle tap (slop path), drag-to-collapse, the
     // hosted bar's ‹ and shell teardown all run through this one close, so
@@ -573,8 +570,8 @@ export function createArtifactSheet(opts: { onSelfClose?: () => void } = {}): Ar
     if (!opened) return
     if (isGLTFArtifactName(currentName)) {
       // Reload always lands in orbit: the fresh element mounts without the
-      // walk attribute, and the sheetUi overlay survives the remount as a
-      // sibling — only this explicit reset clears walk state.
+      // walk attribute, and the bar chrome survives the remount — only this
+      // explicit reset clears walk state.
       resetWalkUi()
       // Remounting the element refetches the model — that IS the reload
       // for the viewer (no frame src to self-assign).

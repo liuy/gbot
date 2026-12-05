@@ -104,7 +104,7 @@ describe('plugin host', () => {
     expect(Array.from(bar.children)).toHaveLength(4)
     const [back, title, dot, slotEl] = Array.from(bar.children) as HTMLElement[]
     expect(back.getAttribute('data-plugin-back')).toBe('')
-    expect(back.className).toBe('text-t2 cursor-pointer select-none flex items-center')
+    expect(back.className).toBe('text-t2 cursor-pointer select-none -ml-1.5 flex items-center')
     // Full-SVG pin: the icon name and its 16px size both matter (a default
     // 24px chevron would blow the 44px bar's optical balance).
     expect(back.querySelector('svg')?.outerHTML).toBe(

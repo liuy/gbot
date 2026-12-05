@@ -502,27 +502,14 @@ body {
 }
 .sheet-handle:hover::after { background: var(--color-t2); }
 .sheet-handle:active { cursor: grabbing; }
-/* Walk-mode overlay, top-right of the glTF sheet. Sibling of .gltf-host so
-   viewer remounts (open/reload) never wipe it. pointer-events pass through
-   the column except on the interactive children themselves. */
-.sheet-ui {
-  position: absolute;
-  top: calc(18px + env(safe-area-inset-top, 0px));
-  right: 18px;
-  z-index: 3;
-  display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: 8px;
-  pointer-events: none;
-}
 /* Recolor the model-viewer loading bar to the theme accent — custom
    properties inherit through the shadow root, so one line covers every
    artifact's progress bar. */
 model-viewer { --progress-bar-color: var(--color-blue); }
 
-.sheet-ui > * { pointer-events: auto; }
-/* Image-sheet download: 36px round glass button in the top-right stack.
+/* Image-sheet download: 36px round glass button, carried in the bar's
+   actions slot (on the phone too — the chat background behind the
+   transparent sheet is the dark surface the glass was tuned against).
    The .hidden guard must outrank the base display:flex — unlayered CSS
    beats Tailwind's layered utilities, so the class pair alone is not enough. */
 .sheet-download {
@@ -540,7 +527,7 @@ model-viewer { --progress-bar-color: var(--color-blue); }
 }
 .sheet-download.hidden { display: none; }
 .sheet-download svg { display: block; }
-/* Modern glass look; stays in the top-right stack — the stack position was
+/* Modern glass look; rides the bar's actions slot now — the position was
    never the problem, the near-black fill was. */
 .walk-toggle {
   border: 1px solid rgba(255,255,255,.09);
@@ -595,9 +582,11 @@ model-viewer { --progress-bar-color: var(--color-blue); }
 }
 .walk-loading.failed::before { animation: none; border-top-color: #ff8a80; }
 .walk-loading.notice::before { display: none; }
-/* Walk hint: top-center glass pill (same slot on phone and desktop); retires
-   on the first real input. Fixed to the viewport — the sheet frame is a
-   zero-height coordinate anchor, not a box. */
+/* Walk hint: top-center glass pill; retires on the first real input. The
+   base pins it to the viewport (the sheet frame is a zero-height
+   coordinate anchor, not a box) — from its bar meta slot the bar contexts
+   re-flow it static (phone block at the end of file; the hosted block
+   pins the same intent). */
 .walk-hint {
   position: fixed;
   left: 50%;
@@ -933,31 +922,30 @@ model-viewer { --progress-bar-color: var(--color-blue); }
    own overflow-y-auto stays the scroll container (sticky header keeps working). */
 .pane-body > .pane-hosted-page { position: absolute; z-index: auto; }
 
-/* Hosted artifact bar (artifact.ts sets .pane-hosted at a hosted open): the
-   pane pins the geometry, so the drag handle has nothing to size and the
-   44px bar — plugin/VNC bar geometry — takes its place. The download and
-   walk controls move into it and drop their floating-glass looks: a white
-   icon on a 10%-white circle is invisible over the light theme's near-white
-   pane, so they take the bar's text color and the ✕'s ghost idiom instead.
-   The spinner and hint keep their chip looks (transient status, legible on
-   both themes) but the hint must stop being the fixed viewport pill or it
-   would render over the chat column instead of in the bar. */
+/* Hosted artifact sheet: the pane owns the geometry, so the phone drag
+   handle has nothing to size and gets hidden — the top band is the bar.
+   (The class-scoped bar restyle rules that used to live here were dead
+   text: the bar never carried that class, so hosted still renders the
+   floating download button and the viewport-pill hint.) */
 .artifact-sheet.pane-hosted .sheet-handle { display: none; }
-.artifact-bar .sheet-download,
-.artifact-bar .walk-toggle {
-  width: 28px; height: 28px; padding: 0;
-  border-color: transparent; background: none; color: var(--color-t2);
-  border-radius: 6px;
-  backdrop-filter: none;
-  -webkit-backdrop-filter: none;
-  transition: color .15s ease;
+
+.artifact-sheet:not(.pane-hosted) > [data-artifact-bar] {
+  /* Full-bleed like the plugin/VNC panels: the sheet root is a transparent
+     frame, so the bar IS the sheet's top band — safe-area above, px-3.5 +
+     the shared -ml-1.5 chevron geometry identical to the plugin bar. The
+     floating-card margins live on the desktop hosted pane only. */
+  margin-top: env(safe-area-inset-top, 0px);
+  background: #ffffff;
 }
-/* Labeled walk state needs room for its text; the icon-only exit state
-   stays square like the download and ✕. */
-.artifact-bar .walk-toggle:not(.icon-only) { width: auto; padding: 0 8px; }
-.artifact-bar .sheet-download:hover,
-.artifact-bar .walk-toggle:hover { background: none; color: var(--color-t1); }
-.artifact-bar .walk-hint { position: static; transform: none; animation: none; }
+[data-theme="dark"] .artifact-sheet:not(.pane-hosted) > [data-artifact-bar] {
+  background: var(--color-ink2, #0c1018);
+}
+.artifact-sheet:not(.pane-hosted) > iframe,
+.artifact-sheet:not(.pane-hosted) > .gltf-host { margin: 0; border-radius: 0; }
+/* The hint's fixed viewport pill must stand down or it draws over the bar
+   band; static puts it in the meta slot where the hosted block above wants
+   it too. */
+.artifact-sheet:not(.pane-hosted) .walk-hint { position: static; transform: none; animation: none; }
 
 /* Frameless Windows shell (win_controls.ts adds .win-shell to <html> when
    window.wails exists; phone/plain browser never gains the class, so every
