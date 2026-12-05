@@ -74,6 +74,23 @@ vi.mock('./model_viewer_loader', () => ({
   loadModelViewer: () => Promise.resolve(),
 }))
 
+// The artifact sheet stays real (it is the surface under test); the wrapper
+// only captures its handles so a test can spy on reload / close.
+const artifactProbe = vi.hoisted(
+  () => ({ sheet: null as { reload: () => void; close: () => void } | null }),
+)
+vi.mock('./artifact', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./artifact')>()
+  return {
+    ...actual,
+    createArtifactSheet: (opts: Parameters<typeof actual.createArtifactSheet>[0]) => {
+      const sheet = actual.createArtifactSheet(opts)
+      artifactProbe.sheet = sheet
+      return sheet
+    },
+  }
+})
+
 // Gate = pointer:fine AND width ≥ 768 (nav 288 + minimal chat 480).
 const WIDE = '(min-width: 768px)'
 const FINE = '(pointer: fine)'
@@ -340,6 +357,42 @@ describe('chat desktop shell (integration)', () => {
     expect(sheet.classList.contains('pane-hosted')).toBe(false)
     expect(sheet.querySelector('[data-artifact-bar]')).not.toBeNull()
     expect(paneBodyOf(h.chat).children.length).toBe(0)
+  })
+
+  it('clicking the docked artifact\u2019s chat card reloads it in place; another card switches, its row still toggles closed', async () => {
+    const h = await mountDesktop()
+    runWriteQuery('w-1', '/home/u/.gbot/projects/abc/artifacts/game.html')
+    await flushMicrotasks()
+    // The pane shows a different artifact first: that card must still switch.
+    await clickArtifactRow(h.chat, 'model.glb')
+    await flushMicrotasks()
+    const sheetEl = h.chat.root.querySelector('.artifact-sheet') as HTMLElement
+    const barName = () =>
+      (sheetEl.querySelector('[data-artifact-name]') as HTMLElement).textContent
+    const reload = vi.spyOn(artifactProbe.sheet!, 'reload')
+    const close = vi.spyOn(artifactProbe.sheet!, 'close')
+    const card = h.chat.root.querySelector('.artifact-card') as HTMLElement
+    card.click()
+    expect(reload).not.toHaveBeenCalled()
+    expect(close).toHaveBeenCalledTimes(1)
+    expect(paneOf(h.chat).classList.contains('open')).toBe(true)
+    expect(barName()).toBe('game.html')
+
+    // Same artifact as the docked one: a reload, never the row toggle.
+    card.click()
+    expect(reload).toHaveBeenCalledTimes(1)
+    expect(close).toHaveBeenCalledTimes(1)
+    expect(paneOf(h.chat).classList.contains('open')).toBe(true)
+    expect(sheetEl.parentElement).toBe(paneBodyOf(h.chat))
+    expect(sheetEl.style.height).toBe('70%')
+    // The row is the toggle: the same artifact re-requested there closes.
+    await clickArtifactRow(h.chat, 'game.html')
+    expect(paneOf(h.chat).classList.contains('open')).toBe(false)
+    expect(sheetEl.parentElement).toBe(h.chat.root)
+    expect(sheetEl.style.height).toBe('0px')
+    expect(reload).toHaveBeenCalledTimes(1)
+    reload.mockRestore()
+    close.mockRestore()
   })
 
   it('VNC self-close (‹ back) closes the whole pane and hides the veil', async () => {

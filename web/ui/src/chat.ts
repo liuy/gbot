@@ -1076,13 +1076,24 @@ export function createChat(initial: { connected: boolean }): ChatHandles {
     }
     artifactSheet.open(name)
   }
+  // A chat card is "show me this", not a row: with the same artifact already
+  // docked that means a reload (an Updated card invites exactly that), never
+  // the row toggle. Rows route through openSurface above and keep it.
+  const openArtifactFromCard = (name: string) => {
+    const c = shell.current()
+    if (c?.kind === 'artifact' && c.name === name) {
+      artifactSheet.reload()
+      return
+    }
+    void openArtifact(name)
+  }
 
   // Live path and history replay share this derivation — replay has no
   // separate artifact logic.
   const appendArtifactCards = (blocks: Block[], content: HTMLElement) => {
     const writes = collectArtifactWrites(blocks)
     for (const w of writes) {
-      content.appendChild(createArtifactCard(w, openArtifact))
+      content.appendChild(createArtifactCard(w, openArtifactFromCard))
     }
     // A new artifact on a desktop shell is one pane switch away — keep the
     // nav list honest when the directory it reads from just changed.

@@ -8,6 +8,7 @@ import type { RemoteDevice } from './vnc'
 const CARD_A: PluginCard = { name: 'terminal', ui: '/plugins/terminal/ui', running: true }
 const CARD_B: PluginCard = { name: 'browser', ui: '/plugins/browser/ui', running: true }
 const DEVICE: RemoteDevice = { name: 'e5', addr: 'ws://127.0.0.1:8006', pass: '' }
+const DEVICE_B: RemoteDevice = { name: 'win11', addr: 'ws://127.0.0.1:8007', pass: '' }
 // Gate = pointer:fine AND width ≥ 768 (NAV_W + CHAT_MIN: nav + minimal chat).
 const WIDE = '(min-width: 768px)'
 const FINE = '(pointer: fine)'
@@ -594,6 +595,145 @@ describe('desktop_shell', () => {
       h.shell.hostedSelfClosed()
       expect(h.paneRoot.classList.contains('open')).toBe(false)
       expect(h.closePlugin).toHaveBeenCalledTimes(1)
+    })
+  })
+
+  describe('toggle: re-requesting the open surface closes the pane', () => {
+    const paneClosed = (h: ReturnType<typeof makeShell>) => {
+      expect(h.paneRoot.classList.contains('open')).toBe(false)
+      expect(h.chatRoot.classList.contains('pane-open')).toBe(false)
+      expect(h.shell.current()).toBeNull()
+    }
+    const paneOpen = (h: ReturnType<typeof makeShell>) => {
+      expect(h.paneRoot.classList.contains('open')).toBe(true)
+      expect(h.chatRoot.classList.contains('pane-open')).toBe(true)
+    }
+
+    it('plugin: re-requesting the docked card closes the pane through closePlugin exactly once', () => {
+      const h = makeShell()
+      h.shell.openSurface({ kind: 'plugin', card: CARD_A })
+      h.shell.openSurface({ kind: 'plugin', card: CARD_A })
+      paneClosed(h)
+      expect(h.closePlugin).toHaveBeenCalledTimes(1)
+      expect(h.paneBody.querySelector('.plugin-probe')).toBeNull()
+    })
+
+    it('plugin: a different card while one is docked switches, it does not toggle', () => {
+      const h = makeShell()
+      h.shell.openSurface({ kind: 'plugin', card: CARD_A })
+      h.shell.openSurface({ kind: 'plugin', card: CARD_B })
+      paneOpen(h)
+      expect(h.shell.current()).toEqual({ kind: 'plugin', card: CARD_B })
+      expect(h.closePlugin).toHaveBeenCalledTimes(1)
+      expect(h.openPlugin).toHaveBeenCalledTimes(2)
+      expect(h.paneBody.querySelector('.plugin-probe')?.textContent).toBe('browser')
+    })
+
+    it('vnc: the same device toggles closed (root home, closed once); another device switches', () => {
+      const h = makeShell()
+      h.shell.openSurface({ kind: 'vnc', device: DEVICE })
+      h.shell.openSurface({ kind: 'vnc', device: DEVICE })
+      paneClosed(h)
+      expect(h.vncSheet.close).toHaveBeenCalledTimes(1)
+      expect(h.vncSheet.root.parentElement).toBe(h.chatRoot)
+
+      h.shell.openSurface({ kind: 'vnc', device: DEVICE })
+      h.shell.openSurface({ kind: 'vnc', device: DEVICE_B })
+      paneOpen(h)
+      expect(h.shell.current()).toEqual({ kind: 'vnc', device: DEVICE_B })
+      expect(h.vncSheet.open).toHaveBeenLastCalledWith(DEVICE_B)
+      expect(h.vncSheet.root.parentElement).toBe(h.paneBody)
+      expect(h.vncSheet.close).toHaveBeenCalledTimes(2)
+    })
+
+    it('artifact: the same name toggles closed (root home, closed once); another name switches', () => {
+      const h = makeShell()
+      h.shell.openSurface({ kind: 'artifact', name: 'report.pdf' })
+      h.shell.openSurface({ kind: 'artifact', name: 'report.pdf' })
+      paneClosed(h)
+      expect(h.artifactSheet.close).toHaveBeenCalledTimes(1)
+      expect(h.artifactSheet.root.parentElement).toBe(h.chatRoot)
+
+      h.shell.openSurface({ kind: 'artifact', name: 'report.pdf' })
+      h.shell.openSurface({ kind: 'artifact', name: 'a.html' })
+      paneOpen(h)
+      expect(h.shell.current()).toEqual({ kind: 'artifact', name: 'a.html' })
+      expect(h.artifactSheet.open).toHaveBeenLastCalledWith('a.html', { hosted: true })
+      expect(h.artifactSheet.close).toHaveBeenCalledTimes(2)
+    })
+
+    it('settings: the gear on an open settings pane closes it (kind alone is the identity)', () => {
+      const h = makeShell()
+      h.shell.openSurface({ kind: 'settings' })
+      h.shell.openSurface({ kind: 'settings' })
+      paneClosed(h)
+      expect(h.settingsPage.close).toHaveBeenCalledTimes(1)
+      expect(h.settingsPage.open).toHaveBeenCalledTimes(1)
+      expect(h.settingsPage.root.classList.contains('pane-hosted-page')).toBe(false)
+      expect(h.settingsPage.root.parentElement).toBe(h.chatRoot)
+    })
+
+    it('a toggle-close leaves no stuck flag: reopen, self-close, reopen, close all work after it', () => {
+      const h = makeShell()
+      h.shell.openSurface({ kind: 'plugin', card: CARD_A })
+      h.shell.openSurface({ kind: 'plugin', card: CARD_A })
+      paneClosed(h)
+
+      h.shell.openSurface({ kind: 'plugin', card: CARD_A })
+      paneOpen(h)
+      expect(h.openPlugin).toHaveBeenCalledTimes(2)
+      h.shell.hostedSelfClosed()
+      paneClosed(h)
+      expect(h.closePlugin).toHaveBeenCalledTimes(2)
+
+      h.shell.openSurface({ kind: 'plugin', card: CARD_A })
+      h.shell.close()
+      paneClosed(h)
+      expect(h.closePlugin).toHaveBeenCalledTimes(3)
+    })
+
+    it('a same-surface request from inside the switch is not a toggle (the switching guard)', () => {
+      const h = makeShell()
+      h.shell.openSurface({ kind: 'plugin', card: CARD_A })
+      // By the time the module's open runs, `current` already IS the new card;
+      // a nested request for it from inside openPlugin must fall through to
+      // the open, not close the pane out from under the switch.
+      let nested = false
+      h.openPlugin.mockImplementation(
+        (card: PluginCard, o: { host: HTMLElement; onClosed: () => void }) => {
+          if (!nested) {
+            nested = true
+            h.shell.openSurface({ kind: 'plugin', card })
+          }
+          o.host.appendChild(document.createElement('div'))
+        },
+      )
+      h.shell.openSurface({ kind: 'plugin', card: CARD_B })
+      paneOpen(h)
+      expect(h.shell.current()).toEqual({ kind: 'plugin', card: CARD_B })
+    })
+
+    it('a same-surface request from inside the close is inert (the closing guard): no re-open, one teardown', () => {
+      const h = makeShell()
+      h.shell.openSurface({ kind: 'plugin', card: CARD_A })
+      // closePlugin runs the card's onClosed mid-teardown; a re-request for
+      // the same card from that moment rides the close — it must die there,
+      // or it would re-open a card the rest of close() is about to orphan
+      // (current nulled, pane class dropped).
+      const realClose = h.closePlugin.getMockImplementation()!
+      let nested = false
+      h.closePlugin.mockImplementation(() => {
+        realClose()
+        if (!nested) {
+          nested = true
+          h.shell.openSurface({ kind: 'plugin', card: CARD_A })
+        }
+      })
+      h.shell.close()
+      paneClosed(h)
+      expect(h.closePlugin).toHaveBeenCalledTimes(1)
+      expect(h.openPlugin).toHaveBeenCalledTimes(1)
+      expect(h.paneBody.querySelector('.plugin-probe')).toBeNull()
     })
   })
 

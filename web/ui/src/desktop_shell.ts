@@ -33,6 +33,14 @@ export function clampPaneWidth(w: number, shellW: number, navW: number): number 
   return Math.min(avail, Math.max(PANE_MIN, w))
 }
 
+// Identity for the re-click toggle: the kind plus the key a caller re-requests
+// by (card / device / artifact name). Settings has none — its kind alone is it.
+const surfaceKey = (s: PaneSurface): string =>
+  s.kind === 'plugin' ? `plugin:${s.card.name}`
+  : s.kind === 'vnc' ? `vnc:${s.device.name}`
+  : s.kind === 'artifact' ? `artifact:${s.name}`
+  : s.kind
+
 export interface DesktopShellOpts {
   chatRoot: HTMLElement
   // The chat column ([data-main]): header popups center on it while the
@@ -202,7 +210,19 @@ export function createDesktopShell(opts: DesktopShellOpts): DesktopShellHandles 
   }
 
   const openSurface = (s: PaneSurface) => {
-    if (!enabled) return
+    // A request riding a close dies here: the teardown in flight still owns
+    // the pane, and anything opened now would be orphaned by the rest of
+    // close() nulling `current` a moment later — after re-running teardown
+    // on the surface it is still tearing down.
+    if (!enabled || closing) return
+    // Re-requesting the open surface toggles it closed. Every row's click
+    // lands here, so this one check makes all four surfaces toggle — a
+    // per-caller version would drift. `!switching` mirrors hostedSelfClosed:
+    // a request riding a switch is not a user's second click.
+    if (!switching && current && surfaceKey(current) === surfaceKey(s)) {
+      close()
+      return
+    }
     switching = true
     try {
       foldIfNoRoom()
