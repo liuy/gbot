@@ -408,6 +408,9 @@ export function createSidebar(opts: { mainContent: HTMLElement }): SidebarHandle
 
   const artifactFileRow = (a: ArtifactListItem, prefixLen: number, depth: number): HTMLElement => {
     const row = createElement('div', artifactRowClass + ' text-t2')
+    // Full path, the name the pane opens by: the shell's docked-row
+    // highlight keys on it exactly like data-plugin-row.
+    row.setAttribute('data-artifact-row', a.name)
     if (depth > 0) row.style.paddingLeft = 26 + (depth - 1) * 18 + 'px'
     row.appendChild(
       renderIcon(artifactIconFor(a.name), { size: 14, className: 'shrink-0 text-t3' }),

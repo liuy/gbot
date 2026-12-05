@@ -239,6 +239,20 @@ describe('createSidebar', () => {
       expect(rows[2].querySelector('.truncate')!.textContent).toBe('report.pdf')
     })
 
+    it('file rows carry data-artifact-row = full name (the docked key); directory rows carry none', () => {
+      const { sidebar } = setup()
+      sidebar.setArtifacts(artifacts)
+      const rows = sidebar.root.querySelectorAll('.sidebar-artifacts .artifact-row')
+      expect(rows[0].getAttribute('data-artifact-row')).toBe('game.html')
+      // A directory row expands in place: it is not a surface, so no key —
+      // and the same class means a "every .artifact-row" implementation
+      // would light it up.
+      expect(rows[1].hasAttribute('data-artifact-row')).toBe(false)
+      // Nested file: the full path, identical to the name its click hands
+      // onArtifactClick — the pane keys on that name.
+      expect(rows[2].getAttribute('data-artifact-row')).toBe('demos/report.pdf')
+    })
+
     it('clicking a nested file row calls onArtifactClick with the full path and closes', () => {
       const { mainContent, sidebar } = setup()
       const handler = vi.fn()

@@ -62,6 +62,11 @@ export interface DesktopShellHandles {
   close: () => void
   current: () => PaneSurface | null
   hostedSelfClosed: () => void
+  // Re-applies the docked bar after a sidebar list rebuild (the rows are
+  // rebuilt bare, so the open surface's bar would vanish otherwise). With
+  // nothing open it only strips stale marks; with the gate off there is
+  // never a current surface, so it is a no-op there.
+  syncRows: () => void
   // Header hamburger on desktop: expanded nav ↔ 52px rail.
   toggleNav: () => void
   destroy: () => void
@@ -169,6 +174,7 @@ export function createDesktopShell(opts: DesktopShellOpts): DesktopShellHandles 
       ['data-plugin-row', c?.kind === 'plugin' ? c.card.name : null],
       ['data-device-row', c?.kind === 'vnc' ? c.device.name : null],
       ['data-game-row', c?.kind === 'artifact' ? c.name : null],
+      ['data-artifact-row', c?.kind === 'artifact' ? c.name : null],
     ]
     for (const [attr, key] of marks) {
       for (const row of chatRoot.querySelectorAll(`[${attr}]`)) {
@@ -329,6 +335,7 @@ export function createDesktopShell(opts: DesktopShellOpts): DesktopShellHandles 
     close,
     current: () => current,
     hostedSelfClosed,
+    syncRows,
     toggleNav,
     destroy: () => {
       wide.removeEventListener('change', onGateChange)

@@ -141,10 +141,20 @@ function stubFetch() {
       counts.set(url, (counts.get(url) ?? 0) + 1)
       const body = bodies[url]
       if (body === undefined) return { ok: false, status: 404, json: async () => ({}) }
+      // A promise body defers json() until a test resolves it, so one list
+      // can be made the last of a refresh triple to land.
       return { ok: true, status: 200, json: async () => body }
     }),
   )
-  return { count: (url: string) => counts.get(url) ?? 0 }
+  return { count: (url: string) => counts.get(url) ?? 0, bodies }
+}
+
+function deferred<T>() {
+  let resolve!: (v: T) => void
+  const promise = new Promise<T>((r) => {
+    resolve = r
+  })
+  return { promise, resolve }
 }
 
 async function flushMicrotasks() {
@@ -451,6 +461,85 @@ describe('chat desktop shell (integration)', () => {
     runEmptyQuery()
     await flushMicrotasks()
     expect(h.fetchInfo.count('/api/artifacts')).toBe(1)
+  })
+
+  describe('docked row survives a list rebuild', () => {
+    const rowOf = (chat: { root: HTMLElement }, attr: string, key: string): HTMLElement =>
+      chat.root.querySelector(`[${attr}="${key}"]`) as HTMLElement
+
+    it('artifact row: a write lands while the artifact is docked — the rebuilt row keeps its bar', async () => {
+      const h = await mountDesktop()
+      await clickArtifactRow(h.chat, 'game.html')
+      await flushMicrotasks()
+      const before = rowOf(h.chat, 'data-artifact-row', 'game.html')
+      expect(before.classList.contains('docked')).toBe(true)
+      runWriteQuery('w-1', '/home/u/.gbot/projects/abc/artifacts/fresh.html')
+      await flushMicrotasks()
+      // setArtifacts rebuilt the tree (the old row is detached): the bar on
+      // the new row can only come from the shell re-syncing after it.
+      expect(before.isConnected).toBe(false)
+      expect(rowOf(h.chat, 'data-artifact-row', 'game.html').classList.contains('docked')).toBe(true)
+      expect(h.fetchInfo.count('/api/artifacts')).toBe(2)
+    })
+
+    it('artifact row: clear-all rebuilds the list — the rebuilt row keeps its bar', async () => {
+      const h = await mountDesktop()
+      await clickArtifactRow(h.chat, 'game.html')
+      await flushMicrotasks()
+      const before = rowOf(h.chat, 'data-artifact-row', 'game.html')
+      expect(before.classList.contains('docked')).toBe(true)
+      // Two-tap confirm: the first click arms, the second fires DELETE + refetch.
+      const trash = h.chat.root.querySelector('[data-clear-artifacts]') as HTMLElement
+      trash.click()
+      trash.click()
+      await flushMicrotasks()
+      expect(before.isConnected).toBe(false)
+      expect(rowOf(h.chat, 'data-artifact-row', 'game.html').classList.contains('docked')).toBe(true)
+      expect(paneOf(h.chat).classList.contains('open')).toBe(true)
+    })
+
+    // The plugin and device lists each rebuild through their own promise in
+    // refreshNavLists. The list under test is held back so it lands LAST:
+    // an earlier landing is masked by the other lists' own syncRows, and
+    // would hide a missing re-sync after that list's rebuild.
+    it('plugin row: the plugin list lands last — the rebuilt row keeps its bar', async () => {
+      const h = await mountDesktop()
+      const d = deferred<Array<{ name: string; ui: string; running: boolean }>>()
+      pluginHost.fetchPluginList.mockImplementationOnce(() => d.promise)
+      // A breakpoint round trip re-runs the nav refresh triple on re-entry;
+      // the user docks a surface while it is in flight.
+      h.mm.set(WIDE, false)
+      h.mm.set(WIDE, true)
+      const row = rowOf(h.chat, 'data-plugin-row', 'terminal')
+      row.click()
+      expect(row.classList.contains('docked')).toBe(true)
+      await flushMicrotasks()
+      expect(row.isConnected).toBe(true)
+      d.resolve([{ name: 'terminal', ui: '/plugins/terminal/ui', running: true }])
+      await flushMicrotasks()
+      expect(row.isConnected).toBe(false)
+      expect(rowOf(h.chat, 'data-plugin-row', 'terminal').classList.contains('docked')).toBe(true)
+      expect(paneOf(h.chat).classList.contains('open')).toBe(true)
+    })
+
+    it('device row: the device list lands last — the rebuilt row keeps its bar', async () => {
+      const h = await mountDesktop()
+      const d = deferred<{ devices: Array<{ name: string; addr: string; pass: string }> }>()
+      h.fetchInfo.bodies['/api/settings/remotedesktop'] = d.promise
+      h.mm.set(WIDE, false)
+      h.mm.set(WIDE, true)
+      expect(h.fetchInfo.count('/api/settings/remotedesktop')).toBe(2)
+      const row = rowOf(h.chat, 'data-device-row', 'e5')
+      row.click()
+      expect(row.classList.contains('docked')).toBe(true)
+      await flushMicrotasks()
+      expect(row.isConnected).toBe(true)
+      d.resolve({ devices: [{ name: 'e5', addr: 'ws://127.0.0.1:8006', pass: '' }] })
+      await flushMicrotasks()
+      expect(row.isConnected).toBe(false)
+      expect(rowOf(h.chat, 'data-device-row', 'e5').classList.contains('docked')).toBe(true)
+      expect(paneOf(h.chat).classList.contains('open')).toBe(true)
+    })
   })
 
   it('the timeline column is a shell descendant with the stable chat-col hook (the shell CSS widens it)', async () => {

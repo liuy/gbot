@@ -1001,20 +1001,32 @@ export function createChat(initial: { connected: boolean }): ChatHandles {
   // The nav refresh triple, extracted from the sidebar onOpen flow so
   // desktop activation can run the same loads. Declared before the shell
   // block: onModeChange fires synchronously during shell construction (the
-  // initial gate pass) and would hit the TDZ otherwise.
+  // initial gate pass) and would hit the TDZ otherwise — the syncRows calls
+  // inside the callbacks are safe because the fetches resolve later, after
+  // `shell` exists. Every setter rebuilds its rows bare, so each rebuild is
+  // followed by the shell re-applying the docked bar.
   const refreshArtifactsOnly = () => {
     // The promise is surfaced for the sidebar refresh button's spin state.
     return fetchArtifactList()
-      .then((items) => sidebar.setArtifacts(items))
+      .then((items) => {
+        sidebar.setArtifacts(items)
+        shell.syncRows()
+      })
       .catch(() => {})
   }
   const refreshNavLists = () => {
     refreshArtifactsOnly()
     fetchRemoteDevices()
-      .then((devices) => sidebar.setRemoteDevices(devices))
+      .then((devices) => {
+        sidebar.setRemoteDevices(devices)
+        shell.syncRows()
+      })
       .catch(() => {})
     fetchPluginList()
-      .then((cards) => sidebar.setPlugins(cards))
+      .then((cards) => {
+        sidebar.setPlugins(cards)
+        shell.syncRows()
+      })
       .catch(() => {})
   }
 
@@ -2765,7 +2777,10 @@ export function createChat(initial: { connected: boolean }): ChatHandles {
   // sidebar-open flow uses, so setArtifacts re-renders from disk truth.
   sidebar.onClearArtifacts(() => {
     fetchArtifactList()
-      .then((items) => sidebar.setArtifacts(items))
+      .then((items) => {
+        sidebar.setArtifacts(items)
+        shell.syncRows()
+      })
       .catch(() => {})
   })
   // Manual refresh: the list only refreshes on sidebar-open otherwise, so a

@@ -632,6 +632,82 @@ describe('desktop_shell', () => {
       h.shell.close()
       expect(pluginRow.classList.contains('docked')).toBe(false)
     })
+
+    it('artifact rows dock on their own name and undock on a sibling, another kind, or close', () => {
+      const h = makeShell()
+      const artifactRow = document.createElement('div')
+      artifactRow.setAttribute('data-artifact-row', 'report.pdf')
+      const otherArtifactRow = document.createElement('div')
+      otherArtifactRow.setAttribute('data-artifact-row', 'a.html')
+      const pluginRow = document.createElement('div')
+      pluginRow.setAttribute('data-plugin-row', 'terminal')
+      h.chatRoot.append(artifactRow, otherArtifactRow, pluginRow)
+
+      h.shell.openSurface({ kind: 'artifact', name: 'report.pdf' })
+      expect(artifactRow.classList.contains('docked')).toBe(true)
+      expect(otherArtifactRow.classList.contains('docked')).toBe(false)
+      expect(pluginRow.classList.contains('docked')).toBe(false)
+
+      h.shell.openSurface({ kind: 'artifact', name: 'a.html' })
+      expect(artifactRow.classList.contains('docked')).toBe(false)
+      expect(otherArtifactRow.classList.contains('docked')).toBe(true)
+
+      h.shell.openSurface({ kind: 'plugin', card: CARD_A })
+      expect(otherArtifactRow.classList.contains('docked')).toBe(false)
+      expect(pluginRow.classList.contains('docked')).toBe(true)
+
+      h.shell.openSurface({ kind: 'artifact', name: 'report.pdf' })
+      expect(artifactRow.classList.contains('docked')).toBe(true)
+      h.shell.close()
+      expect(artifactRow.classList.contains('docked')).toBe(false)
+    })
+
+    it('gate off: openSurface, self-close, close and syncRows all leave every row plain', () => {
+      const h = makeShell({ [WIDE]: false, [FINE]: true })
+      const artifactRow = document.createElement('div')
+      artifactRow.setAttribute('data-artifact-row', 'report.pdf')
+      const gameRow = document.createElement('div')
+      gameRow.setAttribute('data-game-row', 'chess')
+      h.chatRoot.append(artifactRow, gameRow)
+      h.shell.openSurface({ kind: 'artifact', name: 'report.pdf' })
+      h.shell.hostedSelfClosed()
+      h.shell.close()
+      h.shell.syncRows()
+      expect(artifactRow.classList.contains('docked')).toBe(false)
+      expect(gameRow.classList.contains('docked')).toBe(false)
+      expect(h.shell.current()).toBeNull()
+    })
+
+    it('syncRows re-marks a rebuilt row for the open surface and strips a stale mark with no surface', () => {
+      const h = makeShell()
+      const pluginRow = document.createElement('div')
+      pluginRow.setAttribute('data-plugin-row', 'terminal')
+      const otherPluginRow = document.createElement('div')
+      otherPluginRow.setAttribute('data-plugin-row', 'browser')
+      h.chatRoot.append(pluginRow, otherPluginRow)
+      h.shell.openSurface({ kind: 'plugin', card: CARD_A })
+      expect(pluginRow.classList.contains('docked')).toBe(true)
+      // A list rebuild swaps the row element for a fresh one with no bar.
+      const rebuilt = document.createElement('div')
+      rebuilt.setAttribute('data-plugin-row', 'terminal')
+      pluginRow.replaceWith(rebuilt)
+      expect(rebuilt.classList.contains('docked')).toBe(false)
+      h.shell.syncRows()
+      expect(rebuilt.classList.contains('docked')).toBe(true)
+      expect(otherPluginRow.classList.contains('docked')).toBe(false)
+
+      // Another rebuild landing after the pane closed carries no bar to
+      // strip — but a stale one (rebuilt while open, pane closed since)
+      // must go.
+      h.shell.close()
+      const stale = document.createElement('div')
+      stale.setAttribute('data-plugin-row', 'browser')
+      stale.classList.add('docked')
+      otherPluginRow.replaceWith(stale)
+      h.shell.syncRows()
+      expect(stale.classList.contains('docked')).toBe(false)
+      expect(rebuilt.classList.contains('docked')).toBe(false)
+    })
   })
 
   describe('breakpoint migration (recovery)', () => {
