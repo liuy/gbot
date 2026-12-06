@@ -604,3 +604,52 @@ describe('subtree fetch: nested truncation', () => {
     expect(occurrences('nested-orig0')).toBe(1)
   })
 })
+
+// ── auto-sync chain: pages chain on apply, not on scroll ─────────────────
+
+describe('subtree fetch: auto-sync chain', () => {
+  beforeEach(() => {
+    listeners.clear()
+    sent.length = 0
+    document.body.innerHTML = ''
+  })
+
+  it('hasMore pages chain automatically to the full group with no scroll or click', () => {
+    bootSubtree()
+    const page1Nonce = reqOf('agent1').nonce
+    sendSubtreePage({ nonce: page1Nonce, children: olderText('agent1', 30, 'p1'), nextAnchor: 's:940:5', hasMore: true, remaining: 940 })
+
+    // Page1's apply must itself fire the continuation request — nothing
+    // scrolled, nothing clicked.
+    const reqsAfterP1 = subtreeRequests().filter((r) => r.blockID === 'agent1')
+    expect(reqsAfterP1.length).toBe(2)
+    const chained = reqsAfterP1[reqsAfterP1.length - 1]
+    expect(chained.anchor).toBe('s:940:5')
+    expect(chained.nonce).not.toBe(page1Nonce)
+
+    const page2Nonce = chained.nonce
+    sendSubtreePage({ nonce: page2Nonce, children: olderText('agent1', 30, 'p2'), nextAnchor: 's:910:5', hasMore: true, remaining: 910 })
+    const reqsAfterP2 = subtreeRequests().filter((r) => r.blockID === 'agent1')
+    expect(reqsAfterP2.length).toBe(3)
+    expect(reqsAfterP2[reqsAfterP2.length - 1].anchor).toBe('s:910:5')
+
+    const page3Nonce = reqsAfterP2[reqsAfterP2.length - 1].nonce
+    sendSubtreePage({ nonce: page3Nonce, children: olderText('agent1', 30, 'p3'), nextAnchor: '', hasMore: false, remaining: 0 })
+
+    expect(subtreeRequests().filter((r) => r.blockID === 'agent1').length).toBe(3)
+    const container = containerOf(0)
+    expect(container.childElementCount).toBe(120)
+    expect(container.children[0].textContent).toContain('agent1-p30')
+    expect(container.children[30].textContent).toContain('agent1-p20')
+    expect(container.children[60].textContent).toContain('agent1-p10')
+    expect(container.children[90].textContent).toContain('agent1-orig0')
+  })
+
+  it('a same-anchor echo (zero progress) must not loop the chain', () => {
+    bootSubtree([agentTool('agent1', 30, 970, 's:970:5')])
+    sendSubtreePage({ nonce: reqOf('agent1').nonce, children: olderText('agent1', 30), nextAnchor: 's:970:5', hasMore: true, remaining: 970 })
+
+    expect(subtreeRequests().filter((r) => r.blockID === 'agent1').length).toBe(1)
+    expect(containerOf(0).childElementCount).toBe(60)
+  })
+})

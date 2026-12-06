@@ -6399,13 +6399,18 @@ describe('chat mutation kills: subtree auto-fetch geometry', () => {
   }
   const subtreeReqs = () => sent.filter((m) => (m as { type: string }).type === 'subtree_request')
 
-  it('fires only when the children container sits within the window, boundaries excluded', () => {
+  it('apply chains pages itself; scroll cannot double-fire or revive the chain', () => {
     const container = replayTruncated(2, 'a1')
     // The snapshot render already auto-fired one fetch — answer it to clear
     // the in-flight gate.
     expect(subtreeReqs().length).toBe(1)
     const nonce = (subtreeReqs()[0] as { nonce: number }).nonce
     dispatch({ type: 'subtree_page', nonce, blockID: 't1', children: [], remaining: 2, nextAnchor: 'a2' })
+    // The apply chained the continuation at the advanced anchor with no
+    // scroll dispatched — the fetch is already in flight, so no scroll top
+    // (inside or outside the window) can double-fire it.
+    expect(subtreeReqs().length).toBe(2)
+    expect((subtreeReqs()[1] as { anchor: string }).anchor).toBe('a2')
     const setTop = (top: number) => {
       Object.defineProperty(container, 'getBoundingClientRect', {
         configurable: true,
@@ -6416,20 +6421,26 @@ describe('chat mutation kills: subtree auto-fetch geometry', () => {
     const scroll = () => chat.dispatchEvent(new Event('scroll'))
     setTop(400)
     scroll()
-    expect(subtreeReqs().length).toBe(1)
+    expect(subtreeReqs().length).toBe(2)
     setTop(-400)
     scroll()
-    expect(subtreeReqs().length).toBe(1)
+    expect(subtreeReqs().length).toBe(2)
     setTop(300)
     scroll()
-    expect(subtreeReqs().length).toBe(1)
+    expect(subtreeReqs().length).toBe(2)
     setTop(-300)
     scroll()
-    expect(subtreeReqs().length).toBe(1)
+    expect(subtreeReqs().length).toBe(2)
     setTop(0)
     scroll()
     expect(subtreeReqs().length).toBe(2)
-    expect((subtreeReqs()[1] as { anchor: string }).anchor).toBe('a2')
+    // The chain's final page zeroes the cursor: terminal, and the scroll
+    // hook cannot revive it.
+    const nonce2 = (subtreeReqs()[1] as { nonce: number }).nonce
+    dispatch({ type: 'subtree_page', nonce: nonce2, blockID: 't1', children: [], remaining: 0, nextAnchor: '', hasMore: false })
+    expect(subtreeReqs().length).toBe(2)
+    scroll()
+    expect(subtreeReqs().length).toBe(2)
   })
 
   it('no subtree fetch without truncation markers or cursor', () => {

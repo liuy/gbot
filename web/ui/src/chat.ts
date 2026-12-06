@@ -3116,6 +3116,7 @@ export function createChat(initial: { connected: boolean }): ChatHandles {
           }
         }
         parent.children.unshift(...kept)
+        const prevAnchor = parent.truncatedCursor
         // Anchor advance writes the same object the send gate reads — the
         // next fetch sends msg.nextAnchor, not the stale cursor.
         parent.truncated = msg.remaining
@@ -3129,6 +3130,15 @@ export function createChat(initial: { connected: boolean }): ChatHandles {
         if (!isNearBottom) {
           scroll.scrollTop = prevTop + (scroll.scrollHeight - prevHeight)
         }
+        // Converge auto-sync with expand: continuation pages chain here so a
+        // truncated group completes regardless of where the viewport sits —
+        // the scroll hook's ±300px seam window only fires for groups the user
+        // is looking at. Strict progress only (nextAnchor !== prevAnchor):
+        // a server echoing the same anchor must not loop — buildSubtreePage
+        // guarantees nextAnchor < anchor (subtree_test.go pins it) — and the
+        // terminal gates (stale clears, hasMore:false zeroing) are owned by
+        // fireSubtreeFetch's own entry checks.
+        if (msg.nextAnchor !== prevAnchor) fireSubtreeFetch(parent)
         return
       }
       case 'error':
