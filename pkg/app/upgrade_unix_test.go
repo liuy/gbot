@@ -101,9 +101,19 @@ func TestNotifyUpgradeSignal_GatedByBusy(t *testing.T) {
 	t.Cleanup(func() { signal.Reset(syscall.SIGUSR2) })
 
 	// Busy case: signal arrives, upgrade must NOT fire.
+	busyPhase := &atomic.Bool{}
+	busyPhase.Store(true)
 	busyFake := &fakeUpgrader{}
+	// The busy probe flips off when the busy phase ends: BOTH registered
+	// handlers receive every SIGUSR2 (signal.Notify fans out), and the
+	// process-wide attempt record makes the later one join instead of
+	// double-launching — the refused handler must not hold the record
+	// hostage across phases.
 	notifyUpgradeSignal(busyFake, busyFake.Upgrade, func() wui.BusyReport {
-		return wui.BusyReport{Busy: true, Items: []wui.BusyItem{{Kind: "query"}}}
+		if busyPhase.Load() {
+			return wui.BusyReport{Busy: true, Items: []wui.BusyItem{{Kind: "query"}}}
+		}
+		return wui.BusyReport{Busy: false, Items: []wui.BusyItem{}}
 	}, false)
 	if err := syscall.Kill(os.Getpid(), syscall.SIGUSR2); err != nil {
 		t.Fatalf("kill SIGUSR2: %v", err)
@@ -125,7 +135,10 @@ func TestNotifyUpgradeSignal_GatedByBusy(t *testing.T) {
 		t.Fatalf("Upgrade called while busy — SIGUSR2 bypassed the busy gate")
 	}
 
-	// Idle case: signal arrives, upgrade MUST fire.
+	// Idle case: signal arrives, upgrade MUST fire. Both handlers receive
+	// this signal; the process-wide record lets exactly one launch (the
+	// other joins, so the count stays 1).
+	busyPhase.Store(false)
 	idleFake := &fakeUpgrader{}
 	notifyUpgradeSignal(idleFake, idleFake.Upgrade, func() wui.BusyReport {
 		return wui.BusyReport{Busy: false, Items: []wui.BusyItem{}}
@@ -145,10 +158,14 @@ func TestNotifyUpgradeSignal_GatedByBusy(t *testing.T) {
 	if !ok {
 		t.Fatal("Upgrade never called after idle SIGUSR2 within 2s")
 	}
+	if idleFake.upgradeCalls.Load() != 1 {
+		t.Fatalf("Upgrade called %d times, want exactly 1 (the other handler joins)", idleFake.upgradeCalls.Load())
+	}
 	// The accepted outcome is the only confirmation the operator gets that the
-	// restart actually started.
-	if recs := waitForAppLogCount(t, logs, "upgrade: sigusr2 accepted", 1); len(recs) != 1 {
-		t.Errorf("accepted logs = %d, want 1", len(recs))
+	// restart actually started. One or both handlers may report it (a join
+	// logs "joined" instead).
+	if recs := waitForAppLogCount(t, logs, "upgrade: sigusr2 accepted", 1); len(recs) < 1 {
+		t.Errorf("accepted logs = %d, want at least 1", len(recs))
 	} else if recs[0].level != slog.LevelInfo {
 		t.Errorf("accepted level = %v, want INFO", recs[0].level)
 	}

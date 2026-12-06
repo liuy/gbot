@@ -219,6 +219,15 @@ export function markUpgrading() {
   if (!state) return
   enterUpgrade(state)
 }
+// Exits upgrade mode without a handover: the daemon reported the attempt
+// failed and keeps serving on the same socket, so the capsule must stop
+// claiming "upgrading" and the page returns to its prior connection state
+// (a pending reconnect timer is still a reconnect, not a disconnect).
+export function failUpgrade(): void {
+  if (!state || !state.upgrading) return
+  state.upgrading = false
+  notifyState(state, state.connected ? 'connected' : state.reconnectTimer ? 'reconnecting' : 'disconnected')
+}
 
 function connFromState(s: InternalState): WebSocketConnection {
   return {

@@ -118,6 +118,10 @@ type Registry struct {
 	// Reconnect timers — Source: useManageMCPConnections.ts:28 reconnectTimersRef
 	reconnectTimers map[string]*time.Timer
 
+	// remoteWG tracks the detached remote batch from the latest ConnectAll —
+	// a determinism seam for tests only; boot deliberately never waits on it.
+	remoteWG sync.WaitGroup
+
 	// Shutdown
 	closeOnce sync.Once
 	closed    bool
@@ -188,7 +192,6 @@ func (r *Registry) ConnectAll(ctx context.Context, configs map[string]ScopedMcpS
 	r.mu.Unlock()
 
 	results := make(map[string]ServerConnection, len(configs))
-	var resultsMu sync.Mutex
 
 	// serverEntry holds a name+config pair for batch classification.
 	type serverEntry struct {
@@ -218,9 +221,15 @@ func (r *Registry) ConnectAll(ctx context.Context, configs map[string]ScopedMcpS
 		}
 	}
 
-	// processGroup connects a batch of servers with sliding-window concurrency.
+	// processGroup connects a batch of servers with sliding-window concurrency
+	// and reports which results were adopted — discovery must run only for
+	// those (a rejected ConnectedServer is closing; its tools would come back
+	// as ghosts).
 	// Source: client.ts:2212-2224 — processBatched (pMap-style concurrency)
-	processGroup := func(entries []serverEntry, batchSize int) {
+	processGroup := func(ctx context.Context, entries []serverEntry, batchSize int) (map[string]ServerConnection, map[string]bool) {
+		out := make(map[string]ServerConnection, len(entries))
+		adopted := make(map[string]bool, len(entries))
+		var mu sync.Mutex
 		sem := make(chan struct{}, batchSize)
 		var wg sync.WaitGroup
 		for _, e := range entries {
@@ -228,7 +237,7 @@ func (r *Registry) ConnectAll(ctx context.Context, configs map[string]ScopedMcpS
 			wg.Go(func() {
 				defer func() { <-sem }() // release slot
 
-				conn, err := r.manager.ConnectToServer(ctx, e.name, e.cfg)
+				conn, err := connectBounded(ctx, r.manager, e.name, e.cfg)
 
 				var result ServerConnection
 				if err != nil {
@@ -237,41 +246,81 @@ func (r *Registry) ConnectAll(ctx context.Context, configs map[string]ScopedMcpS
 					result = conn
 				}
 
-				resultsMu.Lock()
-				results[e.name] = result
-				resultsMu.Unlock()
-				r.adoptConnection(e.name, result, nil)
+				ok := r.adoptIfCurrent(e.name, e.cfg, result)
+				mu.Lock()
+				out[e.name] = result
+				adopted[e.name] = ok
+				mu.Unlock()
 			})
 		}
 		wg.Wait()
+		return out, adopted
 	}
-
-	// Run local and remote groups concurrently.
-	// Source: client.ts:2388-2402 — Promise.all([processBatched(local), processBatched(remote)])
-	var groupWg sync.WaitGroup
-	groupWg.Add(2)
-	go func() { defer groupWg.Done(); processGroup(local, GetLocalBatchSize()) }()
-	go func() { defer groupWg.Done(); processGroup(remote, GetRemoteBatchSize()) }()
-	groupWg.Wait()
-
-	// Batch discovery for all connected servers
-	var connected []*ConnectedServer
-	for _, conn := range results {
-		if cs, ok := conn.(*ConnectedServer); ok {
+	// discover batch-fetches tools/resources/commands for a connected batch.
+	// The aggregate is rebuilt from the caches (the idiom every other
+	// discovery path uses): a reload racing the detached batch would
+	// duplicate a server's entries under a plain append.
+	discover := func(ctx context.Context, conns map[string]ServerConnection, adopted map[string]bool) {
+		var connected []*ConnectedServer
+		for name, conn := range conns {
+			cs, ok := conn.(*ConnectedServer)
+			if !ok || !adopted[name] {
+				continue
+			}
 			connected = append(connected, cs)
 		}
-	}
-
-	if len(connected) > 0 {
-		discoveries := BatchDiscovery(ctx, connected, r.toolCache, r.resourceCache, r.commandCache)
-		r.mu.Lock()
-		for _, d := range discoveries {
-			r.tools = append(r.tools, d.Tools...)
-			r.resources = append(r.resources, d.Resources...)
-			r.commands = append(r.commands, d.Commands...)
+		if len(connected) == 0 {
+			return
 		}
+		BatchDiscovery(ctx, connected, r.toolCache, r.resourceCache, r.commandCache)
+		r.mu.Lock()
+		r.rebuildAggregatesLocked()
 		r.mu.Unlock()
 	}
+
+	// Remote servers are ENVIRONMENT, not initialization: boot must not wait
+	// on an endpoint that may be slow or down (2026-12-06: a wedged remote
+	// bridge hung every upgrade child until the parent's tableflip timeout —
+	// "restart failed"). The batch connects detached under the connection
+	// timeout — the knob the SDK's HTTP handshake ignores on its own (see
+	// connectBounded). Tools reach the model through the per-turn tool
+	// refresh when they land. A server that misses the deadline stays
+	// configured but unconnected: it has no tools to call, so nothing short
+	// of a config reload retries it — deliberate (no new retry machinery).
+	// Launched before the local batch so the two still overlap like they
+	// always did — only the waiting is gone.
+	if len(remote) > 0 {
+		names := make([]string, 0, len(remote))
+		for _, e := range remote {
+			names = append(names, e.name)
+		}
+		slog.Info("mcp: remote connects run in the background", "servers", names)
+		r.remoteWG.Go(func() {
+			rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), getConnectionTimeout())
+			defer cancel()
+			remoteResults, remoteAdopted := processGroup(rctx, remote, GetRemoteBatchSize())
+			// Discovery gets its own budget: a connect that barely beat the
+			// deadline must not leave BatchDiscovery starved.
+			dctx, dcancel := context.WithTimeout(context.WithoutCancel(ctx), getConnectionTimeout())
+			defer dcancel()
+			discover(dctx, remoteResults, remoteAdopted)
+			for _, e := range remote {
+				switch conn := remoteResults[e.name].(type) {
+				case nil:
+				case *ConnectedServer:
+					slog.Info("mcp: remote server connected", "server", e.name)
+				default:
+					slog.Warn("mcp: failed to connect (background)", "server", e.name, "result", conn)
+				}
+			}
+		})
+	}
+
+	// Local servers (stdio) are plugin INITIALIZATION — spawning the process
+	// is deterministic and fast, so boot waits for the batch.
+	localResults, localAdopted := processGroup(ctx, local, GetLocalBatchSize())
+	discover(ctx, localResults, localAdopted)
+	maps.Copy(results, localResults)
 
 	return results
 }
@@ -279,6 +328,65 @@ func (r *Registry) ConnectAll(ctx context.Context, configs map[string]ScopedMcpS
 // ---------------------------------------------------------------------------
 // Reconnect — Source: useManageMCPConnections.ts:1046-1070 + client.ts:2137-2214
 // ---------------------------------------------------------------------------
+
+// connectBounded runs ConnectToServer under a hard ctx bound. The streamable
+// HTTP handshake in the SDK issues its POST on an internal context, so the
+// connection timeout never reaches the wire on its own (2026-12-06: a wedged
+// endpoint held Connect forever and, through it, every upgrade child's
+// boot). On ctx expiry the attempt is abandoned: the single-flight cache
+// entry is evicted so the next attempt starts fresh instead of parking on
+// the abandoned one, and should the abandoned attempt still succeed later
+// its session is closed — nobody is left to receive it.
+func connectBounded(ctx context.Context, cm *ClientManager, name string, cfg ScopedMcpServerConfig) (ServerConnection, error) {
+	type outcome struct {
+		conn ServerConnection
+		err  error
+	}
+	ch := make(chan outcome) // unbuffered: a late success has no reader to land in
+	abandon := make(chan struct{})
+	go func() {
+		conn, err := cm.ConnectToServer(context.WithoutCancel(ctx), name, cfg)
+		select {
+		case ch <- outcome{conn: conn, err: err}:
+		case <-abandon:
+			if cs, ok := conn.(*ConnectedServer); ok {
+				go func() { _ = cs.Close() }()
+			}
+		}
+	}()
+	select {
+	case o := <-ch:
+		return o.conn, o.err
+	case <-ctx.Done():
+		close(abandon)
+		cm.mu.Lock()
+		delete(cm.cache, GetServerCacheKey(name, cfg))
+		cm.mu.Unlock()
+		return nil, fmt.Errorf("mcp: connect to %q exceeded its deadline: %w", name, ctx.Err())
+	}
+}
+
+// adoptIfCurrent adopts a connect result only while the server's config is
+// still the one the attempt was launched for. A detached batch can finish
+// hours after it started: a manual reload that changed the server must not
+// be undone by the stale result, and a removed server must not be
+// resurrected — both reject and close, like adoptConnection's closed branch.
+// Check and store share one write-lock section: a reload publishes configs
+// under the same lock, so a result can only land entirely before or after.
+func (r *Registry) adoptIfCurrent(name string, cfg ScopedMcpServerConfig, conn ServerConnection) bool {
+	r.mu.Lock()
+	current, configured := r.configs[name]
+	if r.closed || !configured || !AreMcpConfigsEqual(current, cfg) {
+		r.mu.Unlock()
+		if cs, ok := conn.(*ConnectedServer); ok {
+			go func() { _ = cs.Close() }()
+		}
+		return false
+	}
+	r.connections[name] = conn
+	r.mu.Unlock()
+	return true
+}
 
 // Reconnect reconnects a specific server by name with exponential backoff.
 // Source: useManageMCPConnections.ts:1046-1070 — reconnectMcpServer
@@ -525,7 +633,8 @@ func LoadAndConnectMCP(ctx context.Context, cwd string, provider TransportProvid
 			slog.Warn("mcp: failed to connect", "server", name, "result", conn)
 		}
 	}
-	slog.Info("mcp: startup complete", "connected", connected, "failed", failed, "total", len(configs))
+	slog.Info("mcp: startup complete", "connected", connected, "failed", failed,
+		"background", len(configs)-len(results), "total", len(configs))
 
 	// Start config watcher for hot-reload (TS: plugin config effect re-run).
 	// Safe to call even if configDir is empty; it handles that gracefully.
@@ -1174,6 +1283,16 @@ func (r *Registry) handleConfigReload() {
 
 	slog.Info("mcp: config reload", "added", len(added), "removed", len(removed), "changed", len(changed))
 
+	// Publish the new config set BEFORE touching connections (the diff above
+	// worked from the oldConfigs snapshot): a detached boot batch can land a
+	// stale result any moment, and adoptIfCurrent must already see the new
+	// truth or a result inside this window leaks a replaced session or
+	// resurrects a removed server.
+	r.mu.Lock()
+	r.configs = configs
+	r.rebuildAggregatesLocked()
+	r.mu.Unlock()
+
 	// Disconnect removed servers (best-effort, errors logged by Disconnect)
 	for _, name := range removed {
 		_ = r.Disconnect(name)
@@ -1193,9 +1312,9 @@ func (r *Registry) handleConfigReload() {
 		slog.Info("mcp: connected new server", "server", entry.name)
 	}
 
-	// Update configs and rebuild
+	// The connects above refetched discovery caches (and Disconnect cleared
+	// them); fold the final state into the aggregates.
 	r.mu.Lock()
-	r.configs = configs
 	r.rebuildAggregatesLocked()
 	r.mu.Unlock()
 
@@ -1355,6 +1474,15 @@ func (r *Registry) Reconcile(ctx context.Context, configs map[string]ScopedMcpSe
 
 	slog.Info("mcp: manual reconcile", "added", len(added), "removed", len(removed), "changed", len(changed))
 
+	// Publish the new config set BEFORE draining or touching connections
+	// (the diff above worked from the oldConfigs snapshot): a detached boot
+	// batch can land a stale result any moment, and adoptIfCurrent must
+	// already see the new truth — see handleConfigReload.
+	r.mu.Lock()
+	r.configs = configs
+	r.rebuildAggregatesLocked()
+	r.mu.Unlock()
+
 	// Drain, then disconnect removed and changed servers. Drain timeout does
 	// not abort the disconnect (accepted TOCTOU: a call starting between the
 	// idle return and Disconnect is killed; bounded to that one failed call).
@@ -1381,9 +1509,9 @@ func (r *Registry) Reconcile(ctx context.Context, configs map[string]ScopedMcpSe
 	}
 	sort.Strings(res.ReconnectFailed)
 
-	// Update configs and rebuild
+	// The connects above refetched discovery caches (and Disconnect cleared
+	// them); fold the final state into the aggregates.
 	r.mu.Lock()
-	r.configs = configs
 	r.rebuildAggregatesLocked()
 	r.mu.Unlock()
 

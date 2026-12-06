@@ -177,6 +177,7 @@ export const dict: Dict = {
   upgradeCapsuleText: '升级中…',
   upgradeRecoveredText: '已恢复',
   upgradeRefusedPrefix: '无法热重启 — ',
+  upgradeFailedPrefix: '升级失败 — ',
   refusalTuiMode: 'TUI 模式无法热重启 — 请退出后手动启动新版本',
   uiRefreshed: '已刷新',
   reconnecting: '连接已断开，正在重连',

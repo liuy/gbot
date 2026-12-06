@@ -1665,10 +1665,16 @@ func TestConnectAll_ConcurrentExecution(t *testing.T) {
 		}
 	}
 
-	results := r.ConnectAll(context.Background(), configs)
-
-	if len(results) != 5 {
-		t.Fatalf("expected 5 results, got %d", len(results))
+	// All five configs are remote: ConnectAll returns without them (boot never
+	// waits on environment) and the batch lands in the background.
+	if results := r.ConnectAll(context.Background(), configs); len(results) != 0 {
+		t.Fatalf("remote-only ConnectAll returned %d results, want 0 (background)", len(results))
+	}
+	r.waitRemoteForTest(t)
+	for i := range 5 {
+		if conn, ok := r.GetConnection(fmt.Sprintf("server-%d", i)); !ok || conn.ConnType() != "connected" {
+			t.Fatalf("server-%d not connected after the background batch", i)
+		}
 	}
 
 	// With remote batch=20, all 5 connect in parallel — the in-flight counter
@@ -1815,34 +1821,64 @@ func TestConnectAll_MixedResults(t *testing.T) {
 	}
 
 	results := r.ConnectAll(context.Background(), configs)
-	if len(results) != 2 {
-		t.Fatalf("expected 2 results, got %d", len(results))
+	if len(results) != 0 {
+		t.Fatalf("remote-only ConnectAll returned %d results, want 0 (background)", len(results))
 	}
+	r.waitRemoteForTest(t)
 
-	if _, ok := results["ok-server"].(*ConnectedServer); !ok {
-		t.Errorf("ok-server should be ConnectedServer, got %T", results["ok-server"])
+	if conn, ok := r.GetConnection("ok-server"); !ok {
+		t.Fatal("ok-server missing from connections")
+	} else if _, ok := conn.(*ConnectedServer); !ok {
+		t.Errorf("ok-server should be ConnectedServer, got %T", conn)
 	}
-	if _, ok := results["fail-server"].(*FailedServer); !ok {
-		t.Errorf("fail-server should be FailedServer, got %T", results["fail-server"])
+	if conn, ok := r.GetConnection("fail-server"); !ok {
+		t.Fatal("fail-server missing from connections")
+	} else if _, ok := conn.(*FailedServer); !ok {
+		t.Errorf("fail-server should be FailedServer, got %T", conn)
 	}
+}
+
+// setupInMemoryServerWithTool is setupInMemoryServer with the tool present
+// before the server session connects, so the SDK never queues a
+// tools/list_changed notification for it (that notification's async handler
+// races tool assertions made right after a connect).
+func setupInMemoryServerWithTool(t *testing.T, tool string) mcp.Transport {
+	t.Helper()
+	t1, t2 := mcp.NewInMemoryTransports()
+	server := mcp.NewServer(&mcp.Implementation{Name: "test-server", Version: "1.0.0"}, nil)
+	mcp.AddTool(server, &mcp.Tool{Name: tool, Description: "test"}, noopToolHandler)
+	sessionCh := make(chan *mcp.ServerSession, 1)
+	go func() {
+		s, err := server.Connect(context.Background(), t1, nil)
+		if err != nil {
+			return
+		}
+		sessionCh <- s
+	}()
+	select {
+	case s := <-sessionCh:
+		t.Cleanup(func() { _ = s.Close() })
+	case <-time.After(5 * time.Second): // REAL-TIME — in-memory server connect guard
+		t.Fatal("test server connect timed out")
+	}
+	return t2
 }
 
 func TestConnectAll_MixedLocalRemote(t *testing.T) {
 	prov := newInMemoryProvider()
 
-	// Pre-register 4 servers
+	// Tools are registered BEFORE the server session connects: adding one
+	// afterwards makes the SDK queue a tools/list_changed notification whose
+	// async handler (cache remove + refetch + rebuild) races the tool
+	// assertions below.
 	for i := range 2 {
-		srv, ct := setupInMemoryServer(t)
-		mcp.AddTool(srv, &mcp.Tool{Name: fmt.Sprintf("ltool-%d", i), Description: "test"}, noopToolHandler)
 		prov.mu.Lock()
-		prov.transports[fmt.Sprintf("local-%d", i)] = ct
+		prov.transports[fmt.Sprintf("local-%d", i)] = setupInMemoryServerWithTool(t, fmt.Sprintf("ltool-%d", i))
 		prov.mu.Unlock()
 	}
 	for i := range 2 {
-		srv, ct := setupInMemoryServer(t)
-		mcp.AddTool(srv, &mcp.Tool{Name: fmt.Sprintf("rtool-%d", i), Description: "test"}, noopToolHandler)
 		prov.mu.Lock()
-		prov.transports[fmt.Sprintf("remote-%d", i)] = ct
+		prov.transports[fmt.Sprintf("remote-%d", i)] = setupInMemoryServerWithTool(t, fmt.Sprintf("rtool-%d", i))
 		prov.mu.Unlock()
 	}
 
@@ -1858,13 +1894,33 @@ func TestConnectAll_MixedLocalRemote(t *testing.T) {
 	}
 
 	results := r.ConnectAll(context.Background(), configs)
-	if len(results) != 4 {
-		t.Fatalf("expected 4 results, got %d", len(results))
+	if len(results) != 2 {
+		t.Fatalf("expected 2 local results, got %d (remote runs in the background)", len(results))
 	}
 
 	for name, conn := range results {
 		if _, ok := conn.(*ConnectedServer); !ok {
 			t.Errorf("%s should be ConnectedServer, got %T", name, conn)
+		}
+	}
+	r.waitRemoteForTest(t)
+	for _, name := range []string{"remote-0", "remote-1"} {
+		if conn, ok := r.GetConnection(name); !ok {
+			t.Errorf("%s missing from connections after the background batch", name)
+		} else if _, ok := conn.(*ConnectedServer); !ok {
+			t.Errorf("%s should be ConnectedServer, got %T", name, conn)
+		}
+	}
+	// The detached batch must also run discovery: its tools reach the model
+	// through the per-turn refresh, so a batch that connects without
+	// discovering would leave the plugin permanently tool-less.
+	toolServers := map[string]bool{}
+	for _, tool := range r.GetTools() {
+		toolServers[tool.ServerName] = true
+	}
+	for _, name := range []string{"local-0", "local-1", "remote-0", "remote-1"} {
+		if !toolServers[name] {
+			t.Errorf("no tools discovered for %s (got servers %v)", name, toolServers)
 		}
 	}
 }

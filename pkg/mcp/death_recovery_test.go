@@ -503,6 +503,7 @@ func TestRemoteCallErrorClassifiedAsDead(t *testing.T) {
 		t.Fatalf("LoadAndConnectMCP: %v", err)
 	}
 	t.Cleanup(func() { _ = reg.Close() })
+	reg.waitRemoteForTest(t)
 	conn, ok := reg.GetConnection("remote")
 	if !ok || conn.ConnType() != "connected" {
 		t.Fatalf("remote server should be connected, got ok=%v", ok)

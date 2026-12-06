@@ -202,6 +202,7 @@ export const dict = {
   upgradeCapsuleText: 'Upgrading…',
   upgradeRecoveredText: 'Recovered',
   upgradeRefusedPrefix: 'Restart refused — ',
+  upgradeFailedPrefix: 'Upgrade failed — ',
   refusalTuiMode: 'TUI mode cannot hot-restart — exit and start the new binary manually',
   uiRefreshed: 'Refreshed',
   reconnecting: 'Connection lost, reconnecting',

@@ -132,9 +132,22 @@ func Start(opts Options) (*Instance, error) {
 		}
 	}
 
+	// Logging comes up FIRST, before the upgrader and the PID lock: a child
+	// dying anywhere in the handover/acquire window used to leave no trace
+	// except the parent's "timed out" (2026-12-06 restart-failure hunt).
+	_ = os.MkdirAll(projectDir, 0o755)
+	logLevel := slog.LevelInfo
+	if opts.Verbose {
+		logLevel = slog.LevelDebug
+	}
+	if f := setupLogFile(filepath.Join(projectDir, "gbot.log")); f != nil {
+		installLogHandler(f, logLevel)
+	}
+	logPath := filepath.Join(projectDir, "gbot.log")
 	upg := newUpgrader()
 	pidCleanup, err := acquirePID(projectDir, upg != nil && upg.HasParent())
 	if err != nil {
+		slog.Error("app: acquirePID failed", "error", err)
 		return nil, err
 	}
 
@@ -166,14 +179,6 @@ func Start(opts Options) (*Instance, error) {
 		handleDaemonSignal(&supervisedClose, &mcpExitClose, &servicesExitClose, &dreamCancelSlot, pidCleanup)
 	}()
 
-	logLevel := slog.LevelInfo
-	if opts.Verbose {
-		logLevel = slog.LevelDebug
-	}
-	logPath := filepath.Join(projectDir, "gbot.log")
-	if f := setupLogFile(logPath); f != nil {
-		installLogHandler(f, logLevel)
-	}
 	// The Android app passes the last cold-cycle exit reason here via
 	// ApplicationExitInfo (GBOT_PREV_EXIT): OOM/ANR/signal — answers
 	// "why did the previous instance die" right at the top of the log.
@@ -878,6 +883,7 @@ func Start(opts Options) (*Instance, error) {
 			if err := upg.Ready(); err != nil {
 				return nil, fmt.Errorf("upgrade ready: %w", err)
 			}
+			slog.Info("upgrade: child ready, listeners handed over")
 			go watchUpgradeExit(upg, srv, wc, dreamCancel, dreamDone, store, svcMgr.Close, mcpCloseFromHolder(holder))
 		}
 	}

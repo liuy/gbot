@@ -115,6 +115,41 @@ service.go:772 expression/errorf-wrap (%w -> %v on the compose.yml write
 failure): TestComposeServiceComposeFileWriteFailureCrashes now asserts
 errors.Is(err, os.ErrPermission), so a future scoring pass kills it.
 
+## boot-resilience: detached remote MCP batch (2026-12-06, blacklisted above)
+Twenty-one checksums: sixteen in pkg/mcp/registry.go, four in pkg/wui/admin.go,
+one in pkg/app/start.go.
+Four classes, none assertable in-process:
+- log-only (registry.go:294, 295, 297, 307, 311, 313, 637; start.go:150): the
+  names slice, the "remote connects run in the background" line, the
+  per-server connected/failed switch, the summary's `background` count and
+  the acquirePID failure line feed slog only;
+  admin.go:180 ×2 — the join branch's returned values only pick a log line on
+  the SIGUSR2 path (the admin route answers the same 202 for join and start).
+- equivalent (registry.go:272, 273, 292 ×2, 353, 382, 268): the
+  empty-connected guard in discover (BatchDiscovery on an empty list is a
+  no-op), `len(remote) > 0` in both its mutants (an empty batch spawns a
+  no-op goroutine), `go cs.Close()` made synchronous (same closure, only
+  scheduling differs), and the adopted filter's `continue` turned into
+  `break` (order-dependent: every adopted batch in the tests is uniformly
+  adopted, so the skip is never exercised ahead of a kept entry).
+- comment-only (registry.go:1293, 1483): go-mutesting scores deleted comment
+  lines as statement/remove.
+- race-only (admin.go:141, 169): upgradePhase's deferred Unlocks turned into
+  immediate ones read identically single-goroutine; only -race sees it.
+Closed by assertions or deletion across the two review rounds (no longer
+escaping): the discover call in the remote batch (TestConnectAll_MixedLocalRemote
+asserts tools per server), the deadline error's wrap chain (errors.Is
+DeadlineExceeded), adoptIfCurrent's closed-registry operand
+(TestAdoptIfCurrent_RejectsStaleConfig), and the join branch's early return
+(removed — the Started case already answers the same 202).
+
+Ledger-only, not checksummed: pkg/app/upgrade_unix.go:42 (branch/case, the
+`joined` log line of the SIGUSR2 path) is log-only and its kill is
+timing-dependent, so it surfaces in some runs only. Checksums are bound to
+line numbers and rot on every edit; harvesting them for log/comment classes
+costs a full run per batch for zero test value — those classes are recorded
+here as file:line at triage time instead.
+
 ## 5. --version hook in main() (2026-12-04, blacklisted above)
 cmd/gbot/main.go:40-41 (six checksums): no in-process test executes main()
 (test/ has no exec harness), so the os.Args index, the os.Exit code and the

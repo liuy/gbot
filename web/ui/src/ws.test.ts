@@ -226,6 +226,28 @@ describe('ws upgrading mode', () => {
     expect(states[states.length - 1]).toBe('connected')
   })
 
+  it('failUpgrade returns to the prior connection state (connected, or reconnecting while a timer is pending) and is a no-op when idle', async () => {
+    const { getConnection, markUpgrading, failUpgrade } = await import('./ws')
+    const conn = getConnection()
+    const states: string[] = []
+    conn.onStateChange((s) => states.push(s))
+
+    // Not upgrading: nothing to report.
+    failUpgrade()
+    expect(states).toEqual([])
+
+    // Connected socket (the failed handover left it open): back to connected.
+    MockWebSocket.instances[0].onopen!()
+    markUpgrading()
+    failUpgrade()
+    expect(states[states.length - 1]).toBe('connected')
+
+    // Socket dropped mid-attempt, reconnect timer pending: still a reconnect.
+    markUpgrading()
+    MockWebSocket.instances[0].onclose!({ code: 1006 } as CloseEvent)
+    failUpgrade()
+    expect(states[states.length - 1]).toBe('reconnecting')
+  })
   it('taken_over during upgrading still reconnects (not disconnected)', async () => {
     const { getConnection, markUpgrading } = await import('./ws')
     const conn = getConnection()

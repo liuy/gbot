@@ -47,6 +47,7 @@ func upgradeGate(upg Upgrader, daemonMode bool) func() error {
 	}
 	return func() error {
 		handedOver.Store(true)
+		slog.Info("upgrade: spawning replacement")
 		if err := upg.Upgrade(); err != nil {
 			handedOver.Store(false)
 			return err
@@ -165,6 +166,7 @@ var dreamJoinTimeout = 3 * time.Second
 func watchUpgradeExit(upg Upgrader, srv *http.Server, wc *wui.WUIConnector, dreamCancel context.CancelFunc, dreamDone <-chan struct{}, store *short.Store, servicesClose, mcpClose func()) {
 	<-upg.Exit()
 	handedOver.Store(true)
+	slog.Info("upgrade: replacement is serving, parent stepping down")
 	if dreamCancel != nil {
 		dreamCancel()
 	}

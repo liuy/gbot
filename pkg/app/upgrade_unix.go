@@ -33,13 +33,18 @@ func notifyUpgradeSignal(upg Upgrader, upgrade func() error, busy func() wui.Bus
 				slog.Warn("upgrade: sigusr2 refused — TUI mode cannot hot-restart (two processes cannot share one tty); exit and restart manually")
 				continue
 			}
-			outcome, report := wui.RequestRestart(busy, upgrade)
-			switch outcome {
-			case wui.RestartStarted:
+			// The same process-wide attempt record as the admin route: a
+			// signal-fired handover and a wui click must not launch twice or
+			// mislabel each other.
+			outcome, report, joined := wui.LaunchRestart(busy, upgrade)
+			switch {
+			case joined:
+				slog.Info("upgrade: sigusr2 joined an in-flight attempt")
+			case outcome == wui.RestartStarted:
 				slog.Info("upgrade: sigusr2 accepted")
-			case wui.RestartBusy:
+			case outcome == wui.RestartBusy:
 				slog.Warn("upgrade: sigusr2 refused — busy", "items", len(report.Items))
-			case wui.RestartUnsupported:
+			case outcome == wui.RestartUnsupported:
 				slog.Warn("upgrade: sigusr2 refused — unsupported")
 			}
 		}

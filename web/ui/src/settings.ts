@@ -15,7 +15,8 @@ import {
 } from './avatar'
 import { openAvatarCropper } from './avatar_crop'
 import { refuseUpgrade } from './upgrade_mode'
-import { markUpgrading } from './ws'
+import { notifyCapsule } from './capsule'
+import { markUpgrading, failUpgrade } from './ws'
 import { createTargetStore, isLoopbackHost } from './target_store'
 
 // Settings page — provider CRUD against /api/settings/*. The page is a
@@ -73,12 +74,51 @@ export interface AdminState {
   upgradable: boolean
   build: string
   reason?: string
+  // phase: '' no attempt, 'upgrading' in flight, 'failed' with lastError.
+  // A failed handover leaves the old daemon serving — no 1012 ever reaches
+  // the page — so this record is the only outcome signal.
+  phase?: string
+  lastError?: string
 }
 
 export async function fetchAdminState(): Promise<AdminState> {
   const res = await fetch('/api/admin/restart')
   if (!res.ok) throw new Error(`admin state fetch failed: ${res.status}`)
   return res.json()
+}
+
+// Learns a restart attempt's outcome when the handover FAILS: the 202 only
+// means the replacement was spawned, and a failed one leaves the old daemon
+// serving on the same socket, so no 1012 close ever arrives. The daemon's
+// own record decides: 'failed' → leave upgrade mode, show why, and let the
+// caller refresh its restart controls; anything else (the replacement
+// answering with a fresh record) → the 1012 path owns the rest. 120 polls
+// × 1s covers tableflip's own handover deadline. A joined second 202 must
+// not start a second poller: the failure notice would fire twice.
+let upgradePollInFlight = false
+export async function pollUpgradeOutcome(onFailed?: () => void): Promise<void> {
+  if (upgradePollInFlight) return
+  upgradePollInFlight = true
+  try {
+    for (let i = 0; i < 120; i++) {
+      await new Promise((r) => setTimeout(r, 1000))
+      let st: AdminState
+      try {
+        st = await fetchAdminState()
+      } catch {
+        continue
+      }
+      if (st.phase === 'failed') {
+        failUpgrade()
+        notifyCapsule(t('upgradeFailedPrefix') + (st.lastError ?? ''), { durationMs: 8000 })
+        onFailed?.()
+        return
+      }
+      if (st.phase !== 'upgrading') return
+    }
+  } finally {
+    upgradePollInFlight = false
+  }
 }
 
 // Status plus the 501 envelope on refusal-shaped replies: "reason" is the
@@ -1440,12 +1480,13 @@ export function createSettingsPage(
     try {
       const body = await fetchAdminState()
       buildValue.textContent = body.build
-      // Busy and platform-unsupported disable silently — the simplest
-      // truthful state. A refusal WITH a reason code stays clickable: the
-      // click surfaces the localized refusal through the status capsule.
-      // Supervised Android daemons report upgradable=false (no tableflip)
-      // but restart via the GBotNative bridge — keep the button alive.
-      restartBtn.disabled = body.busy ||
+      // Busy, an attempt already in flight, and platform-unsupported disable
+      // silently — the simplest truthful state. A refusal WITH a reason code
+      // stays clickable: the click surfaces the localized refusal through the
+      // status capsule. Supervised Android daemons report upgradable=false
+      // (no tableflip) but restart via the GBotNative bridge — keep the
+      // button alive.
+      restartBtn.disabled = body.busy || body.phase === 'upgrading' ||
         (!body.upgradable && !body.reason && !nativeRestartAvailable())
       restartBtn.classList.toggle('opacity-40', restartBtn.disabled)
       // A state turn that disables the button also disarms — never show a
@@ -1469,6 +1510,7 @@ export function createSettingsPage(
         // Arm upgrade mode before the 1012 arrives: capsule + fast
         // reconnect are then already in place when the socket drops.
         markUpgrading()
+        void pollUpgradeOutcome(refreshSystem)
       } else if (status === 409) {
         // Race: busy arrived after the GET. The refresh disables the
         // button; no notice — the state itself is the message.

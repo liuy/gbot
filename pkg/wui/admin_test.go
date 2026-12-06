@@ -8,7 +8,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -63,6 +65,8 @@ type adminStatePayloadResponse struct {
 	Upgradable bool          `json:"upgradable"`
 	Reason     string        `json:"reason"`
 	Build      string        `json:"build"`
+	Phase      string        `json:"phase"`
+	LastError  string        `json:"lastError"`
 }
 
 type busyItemRaw struct {
@@ -271,6 +275,151 @@ func TestAdminRestartPOST_Idle202TriggersUpgrade(t *testing.T) {
 	case <-upgraded:
 	case <-time.After(2 * time.Second): // REAL-TIME — async launch assertion
 		t.Fatal("Upgrade fake never fired within 2s after 202")
+	}
+}
+
+// A failed handover leaves this process serving with no 1012 for the page —
+// the GET payload's phase/lastError is the only way the wui learns the
+// outcome (2026-12-06: the restart spun "upgrading" forever on failure).
+// resetRestartRecord isolates the process-wide attempt record between tests
+// that read it (none of these run in parallel).
+func resetRestartRecord(t *testing.T) {
+	t.Helper()
+	restartRecord.set("", "")
+	t.Cleanup(func() { restartRecord.set("", "") })
+}
+
+func TestAdminRestart_FailedUpgradeSurfacesOnGET(t *testing.T) {
+	resetRestartRecord(t)
+	c := newTestConnector(t)
+	srv := newAdminTestServer(t, c, func() error {
+		return errors.New("new child pid=780099 timed out")
+	})
+
+	status, _ := postAdminRestart(t, srv.URL)
+	if status != http.StatusAccepted {
+		t.Fatalf("POST status = %d, want 202", status)
+	}
+	// The outcome callback runs right after upgrade() returns — a count-bounded
+	// retry keeps this off the clock while the goroutine lands the record.
+	var body adminStatePayloadResponse
+	for range 100 {
+		body = getAdminRestart(t, srv.URL)
+		if body.Phase == "failed" {
+			break
+		}
+		runtime.Gosched()
+	}
+	if body.Phase != "failed" {
+		t.Fatalf("phase = %q after the failed upgrade, want \"failed\" (body=%+v)", body.Phase, body)
+	}
+	if body.LastError != "new child pid=780099 timed out" {
+		t.Errorf("lastError = %q, want the upgrade error verbatim", body.LastError)
+	}
+}
+
+// Outcomes that start nothing must not leave a stale "upgrading" record —
+// nor erase the previous attempt's failure record.
+func TestAdminRestart_BusyDoesNotRecordUpgrading(t *testing.T) {
+	resetRestartRecord(t)
+	c := newTestConnector(t)
+	c.mock().isBusyFn = func() bool { return true }
+	srv := newAdminTestServer(t, c, func() error { return nil })
+
+	status, _ := postAdminRestart(t, srv.URL)
+	if status != http.StatusConflict {
+		t.Fatalf("POST status = %d, want 409", status)
+	}
+	if body := getAdminRestart(t, srv.URL); body.Phase != "" {
+		t.Errorf("phase = %q after a busy refusal, want empty (no attempt started)", body.Phase)
+	}
+}
+
+func TestAdminRestart_BusyKeepsFailedRecord(t *testing.T) {
+	resetRestartRecord(t)
+	c := newTestConnector(t)
+	srv := newAdminTestServer(t, c, func() error { return errors.New("child timed out") })
+
+	if status, _ := postAdminRestart(t, srv.URL); status != http.StatusAccepted {
+		t.Fatalf("POST status = %d, want 202", status)
+	}
+	var body adminStatePayloadResponse
+	for range 100 {
+		if body = getAdminRestart(t, srv.URL); body.Phase == "failed" {
+			break
+		}
+		runtime.Gosched()
+	}
+	if body.Phase != "failed" {
+		t.Fatalf("phase = %q after the failed upgrade, want \"failed\"", body.Phase)
+	}
+
+	c.mock().isBusyFn = func() bool { return true }
+	if status, _ := postAdminRestart(t, srv.URL); status != http.StatusConflict {
+		t.Fatalf("second POST status = %d, want 409", status)
+	}
+	body = getAdminRestart(t, srv.URL)
+	if body.Phase != "failed" || body.LastError != "child timed out" {
+		t.Errorf("busy refusal erased the failure record: phase=%q lastError=%q", body.Phase, body.LastError)
+	}
+}
+
+// A second POST while an attempt is in flight joins it: launching again only
+// draws tableflip's "upgrade in progress", which the outcome callback would
+// record as the LIVE attempt failing.
+func TestAdminRestart_SecondPostJoinsInFlightAttempt(t *testing.T) {
+	resetRestartRecord(t)
+	c := newTestConnector(t)
+	release := make(chan struct{})
+	var launches atomic.Int32
+	srv := newAdminTestServer(t, c, func() error {
+		launches.Add(1)
+		<-release
+		return nil
+	})
+
+	if status, _ := postAdminRestart(t, srv.URL); status != http.StatusAccepted {
+		t.Fatalf("first POST status = %d, want 202", status)
+	}
+	// The join branch keys on the record, not on the upgrade goroutine having
+	// run — but the launch count below is only meaningful once it has.
+	for launches.Load() == 0 {
+		runtime.Gosched()
+	}
+	resp, err := http.Post(srv.URL+"/api/admin/restart", "application/json", nil)
+	if err != nil {
+		t.Fatalf("second POST: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusAccepted {
+		t.Fatalf("second POST status = %d, want 202 (joins the in-flight attempt)", resp.StatusCode)
+	}
+	var joinBody struct {
+		Status string `json:"status"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&joinBody); err != nil {
+		t.Fatalf("decode join body: %v", err)
+	}
+	if joinBody.Status != "upgrading" {
+		t.Errorf("join body.status = %q, want \"upgrading\" (the page arms its outcome poll on it)", joinBody.Status)
+	}
+	if n := launches.Load(); n != 1 {
+		t.Fatalf("upgrade launched %d times, want 1", n)
+	}
+	if body := getAdminRestart(t, srv.URL); body.Phase != "upgrading" {
+		t.Fatalf("phase = %q while in flight, want \"upgrading\"", body.Phase)
+	}
+
+	close(release)
+	var body adminStatePayloadResponse
+	for range 100 {
+		if body = getAdminRestart(t, srv.URL); body.Phase == "" {
+			break
+		}
+		runtime.Gosched()
+	}
+	if body.Phase != "" || body.LastError != "" {
+		t.Errorf("record after a successful handover start = phase %q lastError %q, want both empty", body.Phase, body.LastError)
 	}
 }
 

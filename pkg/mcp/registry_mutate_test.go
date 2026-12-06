@@ -475,14 +475,18 @@ func TestConnectAllRealConnectErrorYieldsFailedServer(t *testing.T) {
 		"boom": {Config: &SSEConfig{URL: "http://example.com"}, Scope: ScopeUser},
 	})
 	results := r.ConnectAll(context.Background(), r.GetConfigs())
-
-	conn, ok := results["boom"]
-	if !ok {
-		t.Fatal("expected result entry for boom")
+	if len(results) != 0 {
+		t.Fatalf("remote-only ConnectAll returned %d results, want 0 (background)", len(results))
 	}
-	failed, ok := conn.(*FailedServer)
+	r.waitRemoteForTest(t)
+
+	stored, ok := r.GetConnection("boom")
 	if !ok {
-		t.Fatalf("result type = %T, want *FailedServer", conn)
+		t.Fatal("failed result must still be adopted into connections")
+	}
+	failed, ok := stored.(*FailedServer)
+	if !ok {
+		t.Fatalf("result type = %T, want *FailedServer", stored)
 	}
 	if failed.Name != "boom" {
 		t.Errorf("FailedServer.Name = %q, want boom", failed.Name)
@@ -492,10 +496,6 @@ func TestConnectAllRealConnectErrorYieldsFailedServer(t *testing.T) {
 	}
 	if !strings.Contains(failed.Error, "panic") {
 		t.Errorf("FailedServer.Error = %q, want panic trace", failed.Error)
-	}
-	stored, ok := r.GetConnection("boom")
-	if !ok {
-		t.Fatal("failed result must still be adopted into connections")
 	}
 	if stored.ConnType() != "failed" {
 		t.Errorf("stored conn type = %s, want failed", stored.ConnType())
@@ -543,10 +543,15 @@ func TestConnectAllOverlapsLocalAndRemoteGroups(t *testing.T) {
 		"l":  {Config: &StdioConfig{Command: "echo"}, Scope: ScopeUser},
 		"rr": {Config: &SSEConfig{URL: "http://example.com"}, Scope: ScopeUser},
 	})
-	if len(results) != 2 {
-		t.Fatalf("expected 2 results, got %d", len(results))
+	if len(results) != 1 {
+		t.Fatalf("expected 1 local result, got %d (remote runs in the background)", len(results))
 	}
-	for name, conn := range results {
+	r.waitRemoteForTest(t)
+	for _, name := range []string{"l", "rr"} {
+		conn, ok := r.GetConnection(name)
+		if !ok {
+			t.Fatalf("%s missing from connections", name)
+		}
 		if _, ok := conn.(*ConnectedServer); !ok {
 			t.Errorf("%s: conn type = %T, want *ConnectedServer (groups serialized — barrier missed)", name, conn)
 		}
@@ -572,10 +577,15 @@ func TestConnectAllRunsLocalAndRemoteGroups(t *testing.T) {
 		"l":  {Config: &StdioConfig{Command: "echo"}, Scope: ScopeUser},
 		"rr": {Config: &SSEConfig{URL: "http://example.com"}, Scope: ScopeUser},
 	})
-	if len(results) != 2 {
-		t.Fatalf("expected 2 results, got %d", len(results))
+	if len(results) != 1 {
+		t.Fatalf("expected 1 local result, got %d (remote runs in the background)", len(results))
 	}
-	for name, conn := range results {
+	r.waitRemoteForTest(t)
+	for _, name := range []string{"l", "rr"} {
+		conn, ok := r.GetConnection(name)
+		if !ok {
+			t.Fatalf("%s missing from connections", name)
+		}
 		if _, ok := conn.(*ConnectedServer); !ok {
 			t.Errorf("%s: conn type = %T, want *ConnectedServer (its group goroutine never ran)", name, conn)
 		}

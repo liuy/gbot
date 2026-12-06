@@ -3,6 +3,7 @@ package wui
 import (
 	"log/slog"
 	"net/http"
+	"sync"
 )
 
 // AdminVersion is the build identity reported by the admin restart endpoint:
@@ -46,6 +47,15 @@ const (
 // or fails, so callers must not wait on it; its error is logged here);
 // upgrade == nil → RestartUnsupported.
 func RequestRestart(busy func() BusyReport, upgrade func() error) (RestartOutcome, BusyReport) {
+	return RequestRestartNotify(busy, upgrade, nil)
+}
+
+// RequestRestartNotify is RequestRestart with an outcome callback: onDone
+// receives the upgrade's result (nil = the handover started and this process
+// is stepping down). The admin route records it so a failed attempt — which
+// leaves this process serving, with no 1012 for the page to learn from — is
+// still observable through GET /api/admin/restart.
+func RequestRestartNotify(busy func() BusyReport, upgrade func() error, onDone func(error)) (RestartOutcome, BusyReport) {
 	report := busy()
 	if report.Busy {
 		return RestartBusy, report
@@ -54,8 +64,12 @@ func RequestRestart(busy func() BusyReport, upgrade func() error) (RestartOutcom
 		return RestartUnsupported, report
 	}
 	go func() {
-		if err := upgrade(); err != nil {
+		err := upgrade()
+		if err != nil {
 			slog.Warn("upgrade: failed", "error", err)
+		}
+		if onDone != nil {
+			onDone(err)
 		}
 	}()
 	return RestartStarted, report
@@ -97,7 +111,79 @@ type adminStatePayload struct {
 	Upgradable bool   `json:"upgradable"`
 	Reason     string `json:"reason,omitempty"`
 	Pid        int    `json:"pid"`
+	// Phase is this process's latest restart attempt: "" none, "upgrading"
+	// in flight, "failed" with LastError. A failed handover leaves this
+	// process serving — no 1012 ever reaches the page — so the poll is the
+	// only way the wui learns the outcome.
+	Phase     string `json:"phase"`
+	LastError string `json:"lastError,omitempty"`
 	AdminVersion
+}
+
+// upgradePhase is the in-memory record behind the GET payload's Phase /
+// LastError. The process that fails is the process that keeps serving, so
+// the record always describes the right attempt; check-and-set runs under
+// one lock so two near-simultaneous triggers cannot both launch.
+type upgradePhase struct {
+	mu     sync.Mutex
+	phase  string
+	lastEr string
+}
+
+// restartRecord is process-wide: the admin route and the SIGUSR2 path drive
+// the same attempt, and the GET payload reports whichever fired.
+var restartRecord upgradePhase
+
+// begin marks an attempt in flight unless one already is. It returns the
+// record to restore when the gate then refuses to start anything.
+func (u *upgradePhase) begin() (started bool, prevPhase, prevErr string) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if u.phase == "upgrading" {
+		return false, "", ""
+	}
+	prevPhase, prevErr = u.phase, u.lastEr
+	u.phase, u.lastEr = "upgrading", ""
+	return true, prevPhase, prevErr
+}
+
+func (u *upgradePhase) set(phase, lastErr string) {
+	u.mu.Lock()
+	u.phase, u.lastEr = phase, lastErr
+	u.mu.Unlock()
+}
+
+// outcome records how the launched attempt ended: a failure keeps this
+// process serving and is what the wui poll reports; success means the
+// replacement takes over and this process exits.
+func (u *upgradePhase) outcome(err error) {
+	if err != nil {
+		u.set("failed", err.Error())
+		return
+	}
+	u.set("", "")
+}
+
+func (u *upgradePhase) get() (string, string) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return u.phase, u.lastEr
+}
+
+// LaunchRestart is the single launch path behind POST /api/admin/restart
+// and SIGUSR2. joined reports that an attempt was already in flight and
+// nothing was launched — launching again would only draw tableflip's
+// "upgrade in progress" and mislabel the LIVE attempt as failed.
+func LaunchRestart(busy func() BusyReport, upgrade func() error) (outcome RestartOutcome, report BusyReport, joined bool) {
+	started, prevPhase, prevErr := restartRecord.begin()
+	if !started {
+		return RestartStarted, BusyReport{}, true
+	}
+	outcome, report = RequestRestartNotify(busy, upgrade, restartRecord.outcome)
+	if outcome != RestartStarted {
+		restartRecord.set(prevPhase, prevErr)
+	}
+	return outcome, report, false
 }
 
 // RegisterAdminRoutes mounts:
@@ -111,11 +197,14 @@ type adminStatePayload struct {
 func RegisterAdminRoutes(mux *http.ServeMux, deps AdminDeps) {
 	mux.HandleFunc("GET /api/admin/restart", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
+		ph, lastErr := restartRecord.get()
 		writeJSON(w, http.StatusOK, adminStatePayload{
 			BusyReport:   deps.Probe(),
 			Upgradable:   deps.Upgrade != nil,
 			Reason:       deps.UnsupportedCode,
 			Pid:          deps.PID,
+			Phase:        ph,
+			LastError:    lastErr,
 			AdminVersion: deps.Version,
 		})
 	})
@@ -134,7 +223,9 @@ func RegisterAdminRoutes(mux *http.ServeMux, deps AdminDeps) {
 		writeJSON(w, http.StatusOK, map[string]any{"status": "stepped_down"})
 	})
 	mux.HandleFunc("POST /api/admin/restart", func(w http.ResponseWriter, r *http.Request) {
-		outcome, report := RequestRestart(deps.Probe, deps.Upgrade)
+		// A joined in-flight attempt reports RestartStarted like a fresh one —
+		// the same 202 is the right answer for both.
+		outcome, report, _ := LaunchRestart(deps.Probe, deps.Upgrade)
 		switch outcome {
 		case RestartBusy:
 			writeJSON(w, http.StatusConflict, report)
