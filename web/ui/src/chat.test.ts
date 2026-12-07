@@ -190,17 +190,25 @@ function dispatchEvents(events: unknown[]) {
   for (const e of events) dispatch({ type: 'event', event: e })
 }
 
+const mountedChats: ReturnType<typeof createChat>[] = []
+
 function mount() {
   document.body.innerHTML = ''
   const chat = createChat({ connected: true })
   document.body.appendChild(chat.root)
+  mountedChats.push(chat)
   return chat
 }
 
+// Streaming tests leave a 200ms progress interval behind — without this
+// sweep the timer fires into the torn-down jsdom environment after the
+// file ends ("document is not defined", unhandled, fails the run).
 // Every mount() boots initAvatars, and fetch spies in earlier tests (e.g.
 // the artifact integration Response mocks) can satisfy the probe — leaked
-// avatar state would flip later shells to <img> with no test opting in.
+// avatar state would flip later shells to <img> with no test opting in,
+// hence resetAvatarStateForTest.
 afterEach(() => {
+  while (mountedChats.length) mountedChats.pop()!.cleanup()
   vi.useRealTimers()
   resetAvatarStateForTest()
   delete (window as unknown as Record<string, unknown>).GBotShare

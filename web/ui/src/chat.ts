@@ -3194,6 +3194,9 @@ export function createChat(initial: { connected: boolean }): ChatHandles {
   const cleanup = () => {
     unsubscribe()
     shareMenu?.destroy()
+    // The sweep ticker must die with the instance even when no streaming
+    // path ever ran cleanupStreamingRefs (a bare mount + query_start race).
+    stopStatusSweep()
     if (refreshInterval !== null) clearInterval(refreshInterval)
   }
 
