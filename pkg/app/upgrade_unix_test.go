@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"os/signal"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -136,30 +137,48 @@ func TestNotifyUpgradeSignal_GatedByBusy(t *testing.T) {
 	}
 
 	// Idle case: signal arrives, upgrade MUST fire. Both handlers receive
-	// this signal; the process-wide record lets exactly one launch (the
-	// other joins, so the count stays 1).
+	// this signal and race restartRecord.begin(): whichever goroutine gets
+	// there first launches, the other must JOIN. The launched Upgrade blocks
+	// until the join has landed, because join only applies to an in-flight
+	// attempt — an instant fake would finish first and a second begin() on a
+	// completed record legitimately starts a new attempt (a completed
+	// restart is re-triggerable, that is prod behavior for a repeat signal).
+	// Which handler wins the race is scheduler luck and must not be pinned —
+	// if the busy handler wins, that is the very re-evaluation this phase
+	// exists to prove: the handler just refused on the busy gate succeeds.
 	busyPhase.Store(false)
-	idleFake := &fakeUpgrader{}
+	var launchedOnce, releaseOnce sync.Once
+	launched := make(chan struct{})
+	release := make(chan struct{})
+	blockingDuring := func() {
+		launchedOnce.Do(func() { close(launched) })
+		<-release
+	}
+	busyFake.during = blockingDuring
+	idleFake := &fakeUpgrader{during: blockingDuring}
 	notifyUpgradeSignal(idleFake, idleFake.Upgrade, func() wui.BusyReport {
 		return wui.BusyReport{Busy: false, Items: []wui.BusyItem{}}
 	}, false)
+	t.Cleanup(func() { releaseOnce.Do(func() { close(release) }) })
 	if err := syscall.Kill(os.Getpid(), syscall.SIGUSR2); err != nil {
 		t.Fatalf("kill SIGUSR2 (idle): %v", err)
 	}
-	ok := false
-	deadline = time.Now().Add(2 * time.Second) // REAL-TIME
-	for time.Now().Before(deadline) {
-		if idleFake.upgradeCalls.Load() > 0 {
-			ok = true
-			break
-		}
-		time.Sleep(10 * time.Millisecond) // REAL-TIME
+	select {
+	case <-launched:
+	case <-time.After(2 * time.Second): // REAL-TIME — signal handler goroutine
+		t.Fatalf("no handler launched after idle SIGUSR2 within 2s (busy %d, idle %d)",
+			busyFake.upgradeCalls.Load(), idleFake.upgradeCalls.Load())
 	}
-	if !ok {
-		t.Fatal("Upgrade never called after idle SIGUSR2 within 2s")
+	// The attempt is now in flight and parked inside Upgrade: the loser must
+	// have joined by now — a launch here instead would mean a double exec.
+	if recs := waitForAppLogCount(t, logs, "upgrade: sigusr2 joined an in-flight attempt", 1); len(recs) != 1 {
+		t.Fatalf("join logs = %d, want 1 — the second delivery launched alongside the in-flight attempt (busy %d, idle %d)",
+			len(recs), busyFake.upgradeCalls.Load(), idleFake.upgradeCalls.Load())
 	}
-	if idleFake.upgradeCalls.Load() != 1 {
-		t.Fatalf("Upgrade called %d times, want exactly 1 (the other handler joins)", idleFake.upgradeCalls.Load())
+	releaseOnce.Do(func() { close(release) })
+	if total := busyFake.upgradeCalls.Load() + idleFake.upgradeCalls.Load(); total != 1 {
+		t.Fatalf("Upgrade called %d times total (busy %d, idle %d), want exactly 1",
+			total, busyFake.upgradeCalls.Load(), idleFake.upgradeCalls.Load())
 	}
 	// The accepted outcome is the only confirmation the operator gets that the
 	// restart actually started. One or both handlers may report it (a join
