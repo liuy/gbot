@@ -10,14 +10,10 @@ import {
 } from './target_store'
 
 describe('target_store pure helpers', () => {
-  it('isLoopbackHost admits exactly the loopback names plus the wails shell origin', () => {
+  it('isLoopbackHost admits exactly the loopback names', () => {
     expect(isLoopbackHost('127.0.0.1')).toBe(true)
     expect(isLoopbackHost('localhost')).toBe(true)
     expect(isLoopbackHost('::1')).toBe(true)
-    // The Windows desktop shell serves the same local daemon from
-    // wails.localhost; it must not read as a remote endpoint.
-    expect(isLoopbackHost('wails.localhost')).toBe(true)
-    expect(isLoopbackHost('wails.localhost.evil.com')).toBe(false)
     // WHATWG URL keeps the brackets on IPv6 hostnames — location.hostname's real shape.
     expect(isLoopbackHost('[::1]')).toBe(true)
     // Half a bracket pair is not the browser's shape: nothing is stripped,

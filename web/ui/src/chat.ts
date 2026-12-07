@@ -154,25 +154,6 @@ export interface ChatHandles {
   cleanup: () => void
 }
 
-// Wails v3 desktop runtime, injected when the compiled runtime script
-// (asset: internal/runtime/desktop/compiled/main.js, `window.wails = Runtime`)
-// is loaded into the page. Only the slices this codebase touches are
-// declared: Browser.OpenURL (external links) and the Window trio
-// (win_controls.ts's frameless min/max/close, British spellings per the
-// runtime's own API).
-declare global {
-  interface Window {
-    wails?: {
-      Browser?: { OpenURL?: (url: string) => Promise<void> }
-      Window?: {
-        Minimise(): Promise<void>
-        ToggleMaximise(): Promise<void>
-        Close(): Promise<void>
-      }
-    }
-  }
-}
-
 export function mapHistoryToChatMessages(histMsgs: HistoryChatMsg[]): ChatMessage[] {
   const merged: HistoryChatMsg[] = []
   for (const h of histMsgs) {
@@ -1208,30 +1189,8 @@ export function createChat(initial: { connected: boolean }): ChatHandles {
     conn.reconnect?.()
   })
 
-  // External links (markdown gives them target=_blank, see markdown.ts) must
-  // not navigate the Wails WebView away from the app: hand them to the OS
-  // browser via the runtime's BrowserOpenURL bridge (Win11 default = Edge)
-  // instead. The wails shell serves this page through its asset host, which
-  // injects the runtime bootstrap (cmd/gbot/gui_bridge.go), so the global is
-  // present there. Everywhere else — plain browsers' native new tab,
-  // Android's shouldOverrideUrlLoading → Custom Tabs — the global is absent
-  // by design and the click falls through untouched. Delegated on the chat
-  // root because bubbles re-render constantly; per-anchor wiring would leak
-  // on every morph.
-  root.addEventListener('click', (e) => {
-    const anchor = (e.target as Element | null)?.closest('a[target="_blank"]') as HTMLAnchorElement | null
-    if (!anchor) return
-    if (!/^https?:/i.test(anchor.getAttribute('href') ?? '')) return
-    const openURL = window.wails?.Browser?.OpenURL
-    if (typeof openURL !== 'function') return
-    e.preventDefault()
-    openURL(anchor.getAttribute('href')!).catch(() => {})
-  })
-
   // Copy buttons stay per-wrapper (wireCopyButtons() after each
   // renderMarkdown call), not delegated: they only exist on fresh wrappers.
-  // The one root-level delegation above is for external anchors, which must
-  // survive every morph of the bubble they live in.
 
   let isNearBottom = true
   let lastScrollHeight = 0

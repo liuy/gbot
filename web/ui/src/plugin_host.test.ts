@@ -94,8 +94,8 @@ describe('plugin host', () => {
     const sheet = document.querySelector('.vnc-sheet') as HTMLElement
     const bar = sheet.querySelector('[data-plugin-bar]') as HTMLElement
     expect(bar).not.toBeNull()
-    // Value pin, not just presence: the attribute is the CSS drag-band hook
-    // (index.css .win-shell rules) and the tests' structural anchor.
+    // Value pin, not just presence: the attribute is the tests' structural
+    // anchor for the bar.
     expect(bar.getAttribute('data-plugin-bar')).toBe('')
     // Fixed 44px row (h-11) matching the chat header; no vertical padding.
     expect(bar.className).toBe('flex items-center gap-[7px] px-3.5 h-11 text-[11px] text-t2')

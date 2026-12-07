@@ -1012,8 +1012,8 @@ export function createHeader(opts: {
 
   // Local/remote target switch. The store hides where endpoints live: the
   // Android shell (GBotNative → Kotlin prefs, state injected through
-  // window.__gbotApplyTarget after every page load) or a browser / wails
-  // window (this origin's localStorage, navigation by location.assign and a
+  // window.__gbotApplyTarget after every page load) or a browser (this
+  // origin's localStorage, navigation by location.assign and a
   // #from= return path). The wordmark is the brand at home and the current
   // target elsewhere; a click rebuilds the popup from the store so freshly
   // saved endpoints appear without a reload.

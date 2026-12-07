@@ -1,8 +1,8 @@
 // Local/remote daemon target switch, shared by the header popup and the
 // settings card. Two storage backends behind one interface: the Android
-// shell (window.GBotNative → Kotlin prefs) and everything else (browser /
-// wails window → this origin's localStorage + location.assign with a
-// #from= return path). The two never sync — each origin owns its list.
+// shell (window.GBotNative → Kotlin prefs) and everything else (browser →
+// this origin's localStorage + location.assign with a #from= return path).
+// The two never sync — each origin owns its list.
 
 export interface RemoteTarget {
   name: string
@@ -16,10 +16,7 @@ export const LOCAL_TARGET = 'local'
 export function isLoopbackHost(hostname: string): boolean {
   // location.hostname keeps the brackets on IPv6 ('[::1]'); Kotlin's Uri.getHost() strips them.
   const h = hostname.startsWith('[') && hostname.endsWith(']') ? hostname.slice(1, -1) : hostname
-  // wails.localhost is the Windows desktop shell's origin for the same local
-  // daemon (Chromium resolves *.localhost to loopback); without it the shell
-  // reads as a remote endpoint.
-  return h === '127.0.0.1' || h === 'localhost' || h === '::1' || h === 'wails.localhost'
+  return h === '127.0.0.1' || h === 'localhost' || h === '::1'
 }
 
 /** '#from=<encoded origin>' → normalized origin; null when absent or not an http(s) origin. */

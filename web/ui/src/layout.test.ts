@@ -97,25 +97,12 @@ describe('desktop three-column shell CSS', () => {
 		const m = css.match(/\.desktop-shell\s+\.header-col\s*\{([^}]*)\}/)
 		expect(m).not.toBeNull()
 		expect(m![1].replace(/\s+/g, ' ').trim()).toBe('max-width: none;')
-		// Three shell-scoped rules total, nothing unscoped: the desktop-shell
-		// max-width lift, the frameless winpad reservation, and its pane-open
-		// override — an unscoped one would override the max-w-2xl utility the
-		// phone path relies on.
-		expect(css.match(/\.header-col\s*\{/g)).toEqual([
-			'.header-col {',
-			'.header-col {',
-			'.header-col {',
-		])
+		// One shell-scoped rule, nothing unscoped: an unscoped one would
+		// override the max-w-2xl utility the phone path relies on.
+		expect(css.match(/\.header-col\s*\{/g)).toEqual(['.header-col {'])
 		// The same cap as the chat column, or the header controls drift off
 		// the timeline edges; inside the shell block, riding its gate.
 		expect(css.indexOf('.desktop-shell {')).toBeLessThan(css.indexOf('.desktop-shell .header-col {'))
-		// The winpad reservation must drop while a pane is open (the trio sits
-		// over the pane's corner, not the chat column's): the override carries
-		// BOTH classes — a carrier-only :not(.pane-open) would never observe
-		// the chat root's class.
-		const ov = css.match(/\.win-shell\s+\.desktop-shell\.pane-open\s+\.header-col\s*\{([^}]*)\}/)
-		expect(ov).not.toBeNull()
-		expect(ov![1].replace(/\s+/g, ' ').trim()).toBe('padding-right: 1rem;')
 	})
 
 	it('composer column: the shell lifts the input bar cap to match the chat column, and only under .desktop-shell', () => {

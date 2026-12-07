@@ -1537,7 +1537,7 @@ export function createSettingsPage(
   // ------------------------------------------------------------ remote endpoints
   // Row list + detail form for the header's target-switch popup. WHERE the
   // list lives is the store's concern — Android prefs through the bridge,
-  // this origin's localStorage in a browser / wails window — so the daemon
+  // this origin's localStorage in a browser — so the daemon
   // API is never involved and the rows render everywhere. Same drill-in
   // idiom as the provider cards: the master list shows one row per
   // endpoint; a row (or the add action) opens a detail form whose save

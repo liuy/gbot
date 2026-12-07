@@ -24,11 +24,9 @@ for (const md of [mdHighlighted, mdPlain]) {
 }
 
 // External http(s) anchors opt into a new tab: browsers render one natively,
-// the Android shell's shouldOverrideUrlLoading still intercepts target=_blank
-// navigations (Custom Tabs), and under the Wails WebView the delegated click
-// listener in chat.ts hands the URL to the OS browser instead of navigating
-// the app window away — dormant until the wails runtime script is served to
-// this page (see chat.ts), so WebView2's bare popup is today's fallback.
+// the Android shell's shouldOverrideUrlLoading intercepts target=_blank
+// navigations (Custom Tabs), and the Windows desktop shell (plain WebView2,
+// no runtime injection) keeps WebView2's bare popup as the fallback.
 // Relative and artifact:// anchors keep the in-app behavior, so only the
 // scheme is tested here.
 function openExternalLinksInNewTab(md: MarkdownIt) {

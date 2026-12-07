@@ -927,34 +927,3 @@ model-viewer { --progress-bar-color: var(--color-blue); }
    it too. */
 .artifact-sheet:not(.pane-hosted) .walk-hint { position: static; transform: none; animation: none; }
 
-/* Frameless Windows shell (win_controls.ts adds .win-shell to <html> when
-   window.wails exists; phone/plain browser never gains the class, so every
-   rule below is dead there and those builds ship byte-identical CSS).
-   app-region needs WebView2's non-client region support (NonClientRegionSupport,
-   gui_windows.go): the bands become HTCAPTION drag regions natively — drag
-   to move, double-click to maximize-toggle — while every direct child is
-   punched out with no-drag so interactive content keeps its clicks (gaps
-   between children stay draggable). --winpad-right reserves the trio's
-   3×44px corner in every band that reaches the window's right edge: the
-   context stats (pane closed — see the :not(.pane-open) rule below) and
-   pane-bar content must never slide under the controls.
-   Sidebar sessions band is drag-only — it stops at the chat column. The
-   settings hosted header is skipped (nothing interactive in its top-right). */
-.win-shell { --winpad-right: 132px; }
-.win-shell .header-col, .win-shell [data-sessions-header],
-.win-shell :is([data-plugin-bar], [data-artifact-bar], [data-vnc-bar]) { app-region: drag; }
-.win-shell .header-col > *, .win-shell [data-sessions-header] > *,
-.win-shell :is([data-plugin-bar], [data-artifact-bar], [data-vnc-bar]) > * { app-region: no-drag; }
-/* DOM insurance for the trio: the controls sit outside the bands, but if a
-   band ever slides under them the buttons must stay clickable, never
-   swallowed by a drag region. */
-.win-shell [data-win-controls] button { app-region: no-drag; }
-/* The chat header reserves the trio's corner only while it reaches the
-   window's right edge — pane-open means the trio sits over the pane's
-   corner and the stats right-align against the pane edge normally. The
-   override (not :not() on the carrier: win-shell lives on <html>, pane-open
-   on the chat root) drops the reservation to the base 1rem; desktop-shell
-   gates it to the desktop layout and drops with pane-open at the gate. */
-.win-shell .header-col { padding-right: calc(1rem + var(--winpad-right)); }
-.win-shell .desktop-shell.pane-open .header-col { padding-right: 1rem; }
-.win-shell :is([data-plugin-bar], [data-artifact-bar], [data-vnc-bar]) { padding-right: calc(0.875rem + var(--winpad-right)); }

@@ -12,34 +12,30 @@ import (
 // small screens (the win11 test container is 1280x800), pushing the title
 // bar and the wui header off-screen with no way to drag it back. The 960x680
 // restore size only matters once the user un-maximizes. The URL must be the
-// wails asset host: processRequest intercepts only http requests to hosts
-// prefixed "wails.localhost" (webview_window_windows.go) and serves them
-// in-process, which is what makes window.wails — and the wui's dormant
-// BrowserOpenURL link bridge (chat.ts) — come alive.
+// daemon itself: with no Assets configured nothing intercepts requests, so
+// WebView2 loads the page like a plain browser and no wails runtime reaches
+// it — the wails layer is pure windowing.
 //
-// Frameless + NonClientRegionSupport: the wui's own 44px top bands are the
-// titlebar (a native one would duplicate them), and the WebView2 non-client
-// region support is what turns the wui's CSS app-region: drag into native
-// HTCAPTION hit testing — without it a frameless window has no drag-move at
-// all. The frameless behaviors themselves prove out in the win11 e2e; this
-// test pins that the options reach the window at all.
+// Frameless stays off: the frameless/non-client shell hung win10
+// (WebView2Feedback#5293 + SetFrameless hang), so the product direction is
+// a plain framed window with the native titlebar.
 func TestWindowOptionsStartMaximised(t *testing.T) {
 	opts := windowOptions("1234")
 	if opts.StartState != application.WindowStateMaximised {
 		t.Fatalf("StartState = %v, want WindowStateMaximised", opts.StartState)
 	}
-	// Literal pin, not the helper: the port must be the daemon's so the
-	// same-origin websockets bypass interception and land on it directly.
-	if want := "http://wails.localhost:1234/"; opts.URL != want {
+	// Literal pin, not the helper: the port must be the daemon's so the page
+	// and its same-origin websockets land on the daemon directly.
+	if want := "http://127.0.0.1:1234/"; opts.URL != want {
 		t.Fatalf("URL = %q, want %q", opts.URL, want)
 	}
 	if opts.Width != 960 || opts.Height != 680 {
 		t.Fatalf("restore size = %dx%d, want 960x680", opts.Width, opts.Height)
 	}
-	if !opts.Frameless {
-		t.Fatal("Frameless = false, want true (the wui's top bands are the titlebar)")
+	if opts.Frameless {
+		t.Fatal("Frameless = true, want false (native titlebar; frameless hung win10)")
 	}
-	if !opts.Windows.NonClientRegionSupport {
-		t.Fatal("Windows.NonClientRegionSupport = false, want true (CSS app-region needs it)")
+	if opts.Windows.NonClientRegionSupport {
+		t.Fatal("Windows.NonClientRegionSupport = true, want zero value (no frameless shell)")
 	}
 }
