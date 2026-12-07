@@ -270,6 +270,17 @@ func newHostProc(r *ProtocolRunner, pid int, cmd procWaiter) *hostProc {
 }
 
 func (r *ProtocolRunner) spawnGo(opts spawnOpts) (*hostProc, error) {
+	// Reject a dead runner before any allocation: fork-then-check forked a
+	// real process and killed it per spawn, and under load the fork itself
+	// could fail (EPERM) surfacing a fork error instead of errRunnerClosed.
+	// trackProc keeps its own check as the backstop for a Close racing the
+	// spawn.
+	r.mu.Lock()
+	dead := r.dead
+	r.mu.Unlock()
+	if dead {
+		return nil, errRunnerClosed
+	}
 	// A bare "bash" is "the shell gbot runs commands with", not a PATH
 	// lookup: the per-user Windows install keeps its bundled bash off PATH,
 	// and only the Bash tool's resolver knows where it is.

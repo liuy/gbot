@@ -1175,6 +1175,45 @@ func TestSpawnGoOnDeadRunnerRejects(t *testing.T) {
 	}
 }
 
+// A dead runner must reject BEFORE any allocation: fork-then-check forked a
+// real `sleep` and killed it per spawn, and under full-suite load the fork
+// itself failed (EPERM) surfacing a fork error instead of errRunnerClosed
+// (2026-12-07 full-suite red).
+func TestSpawnGoOnDeadRunnerAllocatesNothing(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		pty  bool
+	}{{"pipes", false}, {"pty", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.pty {
+				skipWithoutPTY(t)
+			}
+			e := loadWith(t, `var ch = host.channel()`)
+			e.runner.Close()
+			before := countFDs(t, "/dev/ptmx")
+			pipes := 0
+			old := spawnPipe
+			spawnPipe = func() (*os.File, *os.File, error) {
+				pipes++
+				return os.Pipe()
+			}
+			t.Cleanup(func() { spawnPipe = old })
+			_, err := e.runner.spawnGo(spawnOpts{cmd: "sleep", args: []string{"30"}, pty: tc.pty})
+			if !errors.Is(err, errRunnerClosed) {
+				t.Fatalf("err = %v, want errRunnerClosed", err)
+			}
+			if pipes != 0 {
+				t.Fatalf("spawnPipe called %d times on a dead runner; the dead check must reject before any allocation", pipes)
+			}
+			if tc.pty {
+				if leak := countFDs(t, "/dev/ptmx") - before; leak != 0 {
+					t.Fatalf("pty fds: before %d, delta %+d — the pty must not be allocated on a dead runner", before, leak)
+				}
+			}
+		})
+	}
+}
+
 func TestSpawnGoFirstPipeFailure(t *testing.T) {
 	boom := errors.New("boom")
 	calls := 0
