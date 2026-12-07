@@ -2227,10 +2227,10 @@ describe('Header target switch (web store)', () => {
     expect(assign).toHaveBeenCalledWith('http://localhost:8765/')
   })
 
-  it('remote page reached via #from (no carried name): wordmark shows host:port; popup offers 本地, inactive', () => {
+  it('remote page reached via #from (no carried name): wordmark stays the brand; popup offers 本地, inactive', () => {
     const assign = stubLocation(REMOTE(FROM_HOME))
     const header = mount()
-    expect(wordmark(header).textContent).toBe('192.168.1.5:8765')
+    expect(wordmark(header).textContent).toBe('GBot')
     clickWordmark(header)
     expect(document.body.querySelectorAll('[data-testid="target-entry"]')).toHaveLength(0)
     const local = row('target-local')
@@ -2276,7 +2276,7 @@ describe('Header target switch (web store)', () => {
   it('a non-#from hash is ignored (model-viewer sigil)', () => {
     stubLocation(REMOTE('#no-ar'))
     const header = mount()
-    expect(wordmark(header).textContent).toBe('192.168.1.5:8765')
+    expect(wordmark(header).textContent).toBe('GBot')
     clickWordmark(header)
     expect(document.body.querySelector('[data-testid="target-local"]')).toBeNull()
   })

@@ -380,14 +380,14 @@ describe('createTargetStore — web backend', () => {
     expect(createTargetStore().picker().local).toBeNull()
   })
 
-  it('wordmark: brand at home, host:port elsewhere', () => {
+  it('wordmark: the brand everywhere — a remote page never shows its raw host', () => {
     stubLocation(HOME)
     expect(createTargetStore().wordmark()).toBe('GBot')
     stubLocation(REMOTE(FROM_HOME))
-    expect(createTargetStore().wordmark()).toBe('192.168.1.5:8765')
+    expect(createTargetStore().wordmark()).toBe('GBot')
   })
 
-  it('wordmark: a name carried in the hash wins over host:port', () => {
+  it('wordmark: a name carried in the hash wins over the brand', () => {
     stubLocation(REMOTE('#from=http%3A%2F%2Flocalhost%3A8765&name=e5'))
     expect(createTargetStore().wordmark()).toBe('e5')
   })

@@ -190,6 +190,10 @@ function webStore(): TargetStore {
         remotes: list().map((entry) => ({ entry, active: false })),
       }
     },
-    wordmark: () => parseNameFromHash(location.hash) ?? (home() ? 'GBot' : location.host),
+    // The wordmark is a NAME, not an address: a hash-carried target name
+    // wins; a daemon that does not know its own name (browsing a remote
+    // endpoint directly) falls back to the brand — a raw host:port is never
+    // a name.
+    wordmark: () => parseNameFromHash(location.hash) ?? 'GBot',
   }
 }
