@@ -17,6 +17,7 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
@@ -37,6 +38,7 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AppCompatDelegate
 import androidx.browser.customtabs.CustomTabColorSchemeParams
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.core.content.ContextCompat
@@ -44,6 +46,8 @@ import androidx.core.content.FileProvider
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.core.view.doOnLayout
 import androidx.fragment.app.Fragment
+import androidx.webkit.WebSettingsCompat
+import androidx.webkit.WebViewFeature
 import com.google.gson.Gson
 import com.google.gson.JsonArray
 import com.google.gson.JsonObject
@@ -75,6 +79,8 @@ class ChatFragment : Fragment() {
     )
 
     companion object {
+        private const val TAG = "ChatFragment"
+
         // Persist across Fragment recreation — the system may destroy the
         // Fragment while the file picker / camera is open, and the recreated
         // Fragment needs the original callback and camera URI to deliver the
@@ -399,6 +405,33 @@ class ChatFragment : Fragment() {
             domStorageEnabled = true
             allowFileAccess = false
         }
+        // On-device WebView darkening comes from force dark plus the page's
+        // prefers-color-scheme following the app uiMode flip that the
+        // applyWuiTheme report path does below — that is what takes the Open
+        // Connector console iframe (which only reads prefers-color-scheme)
+        // dark once the wui reports a dark theme. setAlgorithmicDarkeningAllowed
+        // itself is inert on current devices: Chromium gates it on
+        // targetSdk >= 33 and this app targets 28 — kept wired so a future
+        // targetSdk bump picks it up. Must be set before the first load.
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING)) {
+            try {
+                webView?.settings?.let { WebSettingsCompat.setAlgorithmicDarkeningAllowed(it, true) }
+            } catch (e: UnsupportedOperationException) {
+                // isFeatureSupported only counts framework support (API 33+,
+                // so it passes under Robolectric too); the setter itself
+                // demands WebView-glue support and throws when the glue (an
+                // outdated WebView APK, or Robolectric's WebView) doesn't
+                // report it. A WebView refusing the call can't darken anyway
+                // — degrade to the plain look; logged so stale-WebView
+                // devices are diagnosable.
+                Log.w(TAG, "setAlgorithmicDarkeningAllowed rejected: ${e.message}")
+            }
+        }
+        // The darkening that actually functions at targetSdk 28 is the legacy
+        // force-dark below (applyWebDark): seed it from the current theme
+        // state so the initial render is already correct even before the
+        // first wui report arrives.
+        webView?.let { applyWebDark(it, isDarkTheme) }
         // Web→native theme bridge: the WUI reports its effective theme so the
         // status-bar icon color matches the header background (WUI is the
         // source of truth — it may differ from the system theme). Must be
@@ -827,15 +860,35 @@ class ChatFragment : Fragment() {
         // reports back the resolved theme and NativeThemeBridge updates the
         // status-bar icons. Do NOT set icons from the system theme here:
         // with an explicit user pref (dark/light) the system value is wrong.
-        applySystemTheme(webView)
+        // newConfig is the config the system actually delivered — the
+        // authoritative value for THIS flip (it is also how the synthetic
+        // dispatch after a pin re-pushes the wui's own report; see
+        // applyWuiTheme).
+        applySystemTheme(webView, newConfig.uiMode and Configuration.UI_MODE_NIGHT_MASK)
         // Re-derive splash pill geometry for the new overlay bounds while the
         // splash is up (rotation mid-connect).
         if (loadingOverlay?.visibility == View.VISIBLE) renderSplashPills()
     }
 
-    private fun applySystemTheme(view: WebView?) {
-        val isLight = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
-            Configuration.UI_MODE_NIGHT_NO
+    /** The system theme's UI_MODE_NIGHT_* flag, read from the APPLICATION
+     *  context's resources. appcompat 1.6.1 applies an explicit night mode by
+     *  overriding the ACTIVITY's resources in place (no recreation —
+     *  MainActivity's configChanges covers uiMode), so once applyWuiTheme has
+     *  pinned a mode, the fragment's own resources.configuration.uiMode
+     *  reports the PINNED value — pushing that through
+     *  __gbotApplySystemTheme would freeze the wui's "system" preference at
+     *  the pin instead of following the system. The application context is
+     *  never overridden, so this read keeps tracking the system. */
+    internal fun systemUiModeFlag(): Int =
+        requireContext().applicationContext.resources.configuration.uiMode and
+            Configuration.UI_MODE_NIGHT_MASK
+
+    /** Injects the system theme so the wui's resolveTheme('system') follows
+     *  the SYSTEM (see systemUiModeFlag), never the app's possibly-pinned
+     *  uiMode. nightFlag lets onConfigurationChanged pass the config the
+     *  system just delivered instead of the helper's read. */
+    private fun applySystemTheme(view: WebView?, nightFlag: Int = systemUiModeFlag()) {
+        val isLight = nightFlag == Configuration.UI_MODE_NIGHT_NO
         view?.evaluateJavascript(
             "window.__gbotApplySystemTheme && window.__gbotApplySystemTheme($isLight);",
             null,
@@ -874,6 +927,74 @@ class ChatFragment : Fragment() {
         }
     }
 
+    // Test seam for the AppCompatDelegate handoff (same idiom as
+    // ArtifactDownloader.requestRender): production reaches the real static;
+    // the theme tests count invocations to pin the redundant-call guard.
+    internal var nightModeApplier: (Int) -> Unit = AppCompatDelegate::setDefaultNightMode
+
+    /**
+     * Legacy force-dark, driven by THEME STATE. Algorithmic darkening (wired
+     * above) is Chromium-gated to targetSdk >= 33 — this app deliberately
+     * targets 28 (W^X sideload exemption) — and there the WebView's
+     * prefers-color-scheme does NOT follow the app uiMode, so for apps that
+     * switch themes themselves developer.android.com/guide/webapps/dark-theme
+     * prescribes exactly these deprecated calls: FORCE_DARK_ON/OFF from the
+     * theme report, plus DARK_STRATEGY_WEB_THEME_DARKENING_ONLY (the renamed
+     * FORCE_DARK_STRATEGY_WEB_CONTENT_DARKENING) so the WebView honors the
+     * page's prefers-color-scheme — the page renders its OWN dark theme, no
+     * heuristic inversion, no <meta name="color-scheme"> tag required.
+     * Deprecated ≠ inert here: below targetSdk 33 these are the ONLY
+     * functional darkening calls, on every current WebView APK.
+     */
+    @Suppress("DEPRECATION")
+    private fun applyWebDark(view: WebView, dark: Boolean) {
+        val settings = view.settings
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.FORCE_DARK)) {
+            WebSettingsCompat.setForceDark(
+                settings,
+                if (dark) WebSettingsCompat.FORCE_DARK_ON else WebSettingsCompat.FORCE_DARK_OFF,
+            )
+        }
+        if (dark && WebViewFeature.isFeatureSupported(WebViewFeature.FORCE_DARK_STRATEGY)) {
+            WebSettingsCompat.setForceDarkStrategy(
+                settings,
+                WebSettingsCompat.DARK_STRATEGY_WEB_THEME_DARKENING_ONLY,
+            )
+        }
+    }
+
+    /**
+     * WUI theme report handler: NativeThemeBridge.onThemeChanged hops here
+     * onto the main thread (WebView's JavaBridge thread must not touch the
+     * window / AppCompatDelegate), and the theme tests call it directly.
+     * Besides the status-bar icons it also drives the WebView's legacy
+     * force-dark state (applyWebDark) and flips the app's night mode so
+     * WebView algorithmic darkening follows the WUI theme once a future
+     * targetSdk bump makes that feature live.
+     */
+    internal fun applyWuiTheme(dark: Boolean) {
+        isDarkTheme = dark
+        // Re-applied on EVERY report (the setter is idempotent) so a theme
+        // flip lands even when the night-mode guard below short-circuits.
+        webView?.let { applyWebDark(it, dark) }
+        activity?.window?.let { window ->
+            WindowInsetsControllerCompat(window, window.decorView)
+                .isAppearanceLightStatusBars = !dark
+        }
+        val mode = if (dark) AppCompatDelegate.MODE_NIGHT_YES else AppCompatDelegate.MODE_NIGHT_NO
+        if (AppCompatDelegate.getDefaultNightMode() == mode) return
+        // This flip is not loop-free, it converges: appcompat overrides the
+        // activity's resources in place (no recreation — MainActivity's
+        // configChanges covers uiMode) and dispatches a synthetic
+        // onConfigurationChanged, which re-pushes the uiMode the wui just
+        // reported; the wui re-reports the same theme and the redundancy
+        // guard above short-circuits — one extra round trip per flip, then a
+        // fixed point. Genuine system flips keep flowing because the push
+        // reads the application-context uiMode, which appcompat never
+        // overrides (see systemUiModeFlag).
+        nightModeApplier(mode)
+    }
+
     /**
      * Exposed to the WUI as window.GBotNative. Called on WebView's
      * JavaBridge background thread — hop to main before touching the window.
@@ -881,13 +1002,7 @@ class ChatFragment : Fragment() {
     private inner class NativeThemeBridge {
         @JavascriptInterface
         fun onThemeChanged(isDark: Boolean) {
-            activity?.runOnUiThread {
-                isDarkTheme = isDark
-                activity?.window?.let { window ->
-                    WindowInsetsControllerCompat(window, window.decorView)
-                        .isAppearanceLightStatusBars = !isDark
-                }
-            }
+            activity?.runOnUiThread { applyWuiTheme(isDark) }
         }
 
         // JSON array of configured remote endpoints for the settings REMOTE
