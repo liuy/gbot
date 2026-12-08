@@ -19,6 +19,7 @@ import (
 	"github.com/liuy/gbot/pkg/config"
 	"github.com/liuy/gbot/pkg/connector/wechat"
 	ctxbuild "github.com/liuy/gbot/pkg/context"
+	cua "github.com/liuy/gbot/pkg/cua/router"
 	"github.com/liuy/gbot/pkg/engine"
 	"github.com/liuy/gbot/pkg/hooks"
 	"github.com/liuy/gbot/pkg/hub"
@@ -239,6 +240,27 @@ func Start(opts Options) (*Instance, error) {
 	var pluginServers map[string]mcp.ScopedMcpServerConfig
 	if loadedPlugins != nil {
 		pluginServers = loadedPlugins.McpServers
+	}
+	// The cua engine is part of the process (D2): built once, mounted on the
+	// wui mux inside the needWS block, and handed to the repl's `cua` global
+	// as the in-process host. A build failure degrades to "no local engine"
+	// rather than skipping the boot — the stub backend cannot fail on Linux,
+	// so this never fires in practice.
+	cuaLocalEngine, cuaShutdown, cuaHandler, cuaErr := newCuaEngineParts()
+	if cuaErr != nil {
+		slog.Error("cua engine mount failed; desktops unavailable", "error", cuaErr)
+		cuaShutdown = nil
+	} else {
+		// The repl installs the `cua` global in every session created from
+		// here on; the host's connection cache closes ahead of the engine
+		// release (CuaShutdown is Instance.Cleanup's last cua step).
+		cuaHost := cua.NewHost(cua.HostOptions{LocalEngine: cuaLocalEngine})
+		shutdown := cuaShutdown
+		cuaShutdown = func() {
+			cuaHost.Close()
+			shutdown()
+		}
+		repl.SetCuaHost(cuaHost)
 	}
 	// LoadAndConnectMCP never returns a non-nil error: bad server configs are
 	// logged at the source and per-server connect failures land in the
@@ -824,6 +846,13 @@ func Start(opts Options) (*Instance, error) {
 		wui.RegisterSTTRoutes(wsMux)
 		wui.RegisterTTSRoutes(wsMux)
 		wui.RegisterLogRoutes(wsMux, logPath)
+		// The engine's /cua route mounts unconditionally (D2) — a machine
+		// running gbot exposes its desktop even with the plugin switched
+		// off — right here, before the listener opens at the end of the
+		// needWS block.
+		if cuaHandler != nil {
+			mountCuaRoutes(wsMux, cuaHandler)
+		}
 		// TUI-mode processes are gated from hot-restart entirely (the child
 		// would die on raw-mode EIO after Ready — 2026-09-22 incident).
 		// Code drives wui i18n; message is for CLI consumers.
@@ -919,6 +948,7 @@ func Start(opts Options) (*Instance, error) {
 		TransportHub:       transportHub,
 		ProtocolRunners:    protocolRunners,
 		Services:           svcMgr,
+		CuaShutdown:        cuaShutdown,
 	}, nil
 }
 

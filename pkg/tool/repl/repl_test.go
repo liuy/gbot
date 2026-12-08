@@ -1,12 +1,15 @@
 package repl
 
 import (
+	"archive/zip"
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"image"
+	"image/jpeg"
 	"image/png"
 	"os"
 	"path/filepath"
@@ -62,19 +65,40 @@ func execResult(t *testing.T, r *tool.ToolResult) replResult {
 // writeTestPNG writes a valid 2x2 PNG into a temp dir and returns its path.
 func writeTestPNG(t *testing.T) string {
 	t.Helper()
-	img := image.NewRGBA(image.Rect(0, 0, 2, 2))
 	path := filepath.Join(t.TempDir(), "evidence.png")
 	f, err := os.Create(path)
 	if err != nil {
 		t.Fatalf("create temp png: %v", err)
 	}
-	if err := png.Encode(f, img); err != nil {
+	if err := png.Encode(f, image.NewRGBA(image.Rect(0, 0, 2, 2))); err != nil {
 		t.Fatalf("encode png: %v", err)
 	}
 	if err := f.Close(); err != nil {
 		t.Fatalf("close png: %v", err)
 	}
 	return path
+}
+
+// testPNGOf returns a valid w×1 PNG in memory, so several inline entries can
+// be told apart after the round trip through the wire (by decoded width).
+func testPNGOf(t *testing.T, w int) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, image.NewRGBA(image.Rect(0, 0, w, 1))); err != nil {
+		t.Fatalf("encode %dx1 png: %v", w, err)
+	}
+	return buf.Bytes()
+}
+
+// testJPEGOf returns a valid w×h JPEG in memory — a second real format for
+// tests that need the MIME type to pass through verbatim.
+func testJPEGOf(t *testing.T, w, h int) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, image.NewRGBA(image.Rect(0, 0, w, h)), nil); err != nil {
+		t.Fatalf("encode %dx%d jpeg: %v", w, h, err)
+	}
+	return buf.Bytes()
 }
 
 // ---------------------------------------------------------------------------
@@ -794,7 +818,9 @@ func TestImageMissingFileWarning(t *testing.T) {
 		return "", nil
 	})
 
-	input, _ := json.Marshal(replInput{Code: `image("/nonexistent/evidence.png")`})
+	// Console output ahead of the unreadable image must survive: the warning
+	// is appended to the result text, it does not replace it.
+	input, _ := json.Marshal(replInput{Code: `console.log("before"); image("/nonexistent/evidence.png")`})
 	result, err := r.Call(context.Background(), input, &tool.ToolUseContext{
 		Options:    tool.ToolUseOptions{SessionID: "img-missing"},
 		WorkingDir: "/tmp",
@@ -806,10 +832,308 @@ func TestImageMissingFileWarning(t *testing.T) {
 	if len(out.Images) != 0 {
 		t.Fatalf("len(Images) = %d, want 0", len(out.Images))
 	}
-	if out.Text != "\n[image] unreadable: /nonexistent/evidence.png" {
-		t.Errorf("Text = %q, want unreadable warning", out.Text)
+	if out.Text != "before\n\n[image] unreadable: /nonexistent/evidence.png" {
+		t.Errorf("Text = %q, want the console line plus the unreadable warning", out.Text)
 	}
 	r.CleanSession("img-missing")
+}
+
+// image() on an archive member: fileread answers archive reads with text,
+// never an image block, so the entry degrades to the unreadable warning.
+// This is also the one evidence path where the ctx handed to fileread is
+// consumed (the archive reader's abort select) — a nil there is a panic.
+func TestImageArchiveMemberUnreadable(t *testing.T) {
+	zipPath := filepath.Join(t.TempDir(), "shots.zip")
+	f, err := os.Create(zipPath)
+	if err != nil {
+		t.Fatalf("create zip: %v", err)
+	}
+	zw := zip.NewWriter(f)
+	w, err := zw.Create("shot.png")
+	if err != nil {
+		t.Fatalf("create zip member: %v", err)
+	}
+	if _, err := w.Write(testPNGOf(t, 2)); err != nil {
+		t.Fatalf("write zip member: %v", err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatalf("close zip writer: %v", err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatalf("close zip: %v", err)
+	}
+
+	r := New()
+	r.SetToolExecutor(func(_ context.Context, name string, args json.RawMessage) (string, error) {
+		return "", nil
+	})
+	input, _ := json.Marshal(replInput{Code: `console.log("before"); image(` + strconv.Quote(zipPath+":shot.png") + `)`})
+	result, err := r.Call(context.Background(), input, &tool.ToolUseContext{
+		Options:    tool.ToolUseOptions{SessionID: "img-zip"},
+		WorkingDir: "/tmp",
+	})
+	if err != nil {
+		t.Fatalf("Call: %v", err)
+	}
+	out := execResult(t, result)
+	if len(out.Images) != 0 {
+		t.Fatalf("len(Images) = %d, want 0 (a zip member is not an image block)", len(out.Images))
+	}
+	if want := "before\n\n[image] unreadable: " + zipPath + ":shot.png"; out.Text != want {
+		t.Errorf("Text = %q, want %q", out.Text, want)
+	}
+	r.CleanSession("img-zip")
+}
+
+// Inline tool images share the evidence queue with image(path) entries in
+// call order: the bytes attach as-is (no disk round trip, MIME passed through
+// verbatim), the path entry is still read from disk, and the text result is
+// untouched by either.
+func TestInlineEvidenceWire(t *testing.T) {
+	pngPath := writeTestPNG(t)
+	pngBytes, err := os.ReadFile(pngPath)
+	if err != nil {
+		t.Fatalf("read test png: %v", err)
+	}
+	inline := base64.StdEncoding.EncodeToString(testJPEGOf(t, 2, 2))
+	r := New()
+	r.SetToolExecutor(func(ctx context.Context, name string, _ json.RawMessage) (string, error) {
+		sink := tool.ImageSinkFrom(ctx)
+		if sink == nil {
+			t.Fatal("tool executor ctx carries no image sink — inline tool images cannot reach the evidence queue")
+		}
+		sink.AddImage("image/jpeg", inline)
+		return "tool text", nil
+	})
+	r.SetToolLister(func() []ToolMeta { return []ToolMeta{{Name: "shot", Description: "canned"}} })
+
+	code := `image(` + strconv.Quote(pngPath) + `); tools.shot({}); image(` + strconv.Quote(pngPath) + `); console.log("done")`
+	input, _ := json.Marshal(replInput{Code: code})
+	result, err := r.Call(context.Background(), input, &tool.ToolUseContext{
+		Options:    tool.ToolUseOptions{SessionID: "inline-evidence"},
+		WorkingDir: "/tmp",
+	})
+	if err != nil {
+		t.Fatalf("Call: %v", err)
+	}
+	out := execResult(t, result)
+	if out.Text != "done\n" {
+		t.Errorf("Text = %q, want %q", out.Text, "done\n")
+	}
+	if len(out.Images) != 3 {
+		t.Fatalf("len(Images) = %d, want 3 (path, inline, path)", len(out.Images))
+	}
+	wantSrc := []types.ImageSource{
+		{Type: "base64", MediaType: "image/png"},
+		{Type: "base64", MediaType: "image/jpeg", Data: inline},
+		{Type: "base64", MediaType: "image/png"},
+	}
+	for i, want := range wantSrc {
+		got := out.Images[i].Source
+		if got == nil || got.Type != want.Type || got.MediaType != want.MediaType {
+			t.Errorf("Images[%d].Source = %+v, want type %q media %q", i, got, want.Type, want.MediaType)
+			continue
+		}
+		if want.Data != "" && got.Data != want.Data {
+			t.Errorf("Images[%d].Data = %q, want the inline bytes verbatim", i, got.Data)
+		}
+		if want.Data == "" {
+			dec, err := base64.StdEncoding.DecodeString(got.Data)
+			if err != nil {
+				t.Fatalf("Images[%d] decode: %v", i, err)
+			}
+			if !bytes.Equal(dec, pngBytes) {
+				t.Errorf("Images[%d] bytes differ from the file on disk", i)
+			}
+		}
+	}
+	r.CleanSession("inline-evidence")
+}
+
+// The cap counts path and inline entries together: the ninth and tenth
+// entries are dropped whichever kind they are.
+func TestInlineEvidenceCapSharedWithPaths(t *testing.T) {
+	r := New()
+	n := 0
+	r.SetToolExecutor(func(ctx context.Context, _ string, _ json.RawMessage) (string, error) {
+		n++
+		// Entry n is an n-pixel-wide PNG: the kept order stays observable
+		// through the decoded width once the entries are image blocks.
+		tool.ImageSinkFrom(ctx).AddImage("image/png", base64.StdEncoding.EncodeToString(testPNGOf(t, n)))
+		return "", nil
+	})
+	r.SetToolLister(func() []ToolMeta { return []ToolMeta{{Name: "shot", Description: "canned"}} })
+
+	input, _ := json.Marshal(replInput{Code: `for (let i = 0; i < 10; i++) { tools.shot({}); }`})
+	result, err := r.Call(context.Background(), input, &tool.ToolUseContext{
+		Options:    tool.ToolUseOptions{SessionID: "inline-cap"},
+		WorkingDir: "/tmp",
+	})
+	if err != nil {
+		t.Fatalf("Call: %v", err)
+	}
+	out := execResult(t, result)
+	if len(out.Images) != 8 {
+		t.Fatalf("len(Images) = %d, want 8", len(out.Images))
+	}
+	if out.Text != "\n[image] limit reached: kept first 8 of 10" {
+		t.Errorf("Text = %q, want cap warning", out.Text)
+	}
+	for i, img := range out.Images {
+		last, err := base64.StdEncoding.DecodeString(img.Source.Data)
+		if err != nil {
+			t.Fatalf("Images[%d] decode: %v", i, err)
+		}
+		if cfg, _, err := image.DecodeConfig(bytes.NewReader(last)); err != nil || cfg.Width != i+1 {
+			t.Errorf("Images[%d] = %d px wide (err %v), want %d (first 8 kept in order)", i, cfg.Width, err, i+1)
+		}
+	}
+	r.CleanSession("inline-cap")
+}
+
+// An inline entry that cannot become an image block — the MCP resizer fell
+// back to raw bytes on an undecodable screenshot, or the block came empty —
+// is dropped with a warning naming the MIME type, exactly like an unreadable
+// image(path). One truncated block must not 400 the whole LLM request; the
+// console output and the valid images around it are untouched.
+func TestInlineEvidenceUnreadableDropped(t *testing.T) {
+	good := base64.StdEncoding.EncodeToString(testPNGOf(t, 2))
+	// Realistic truncation: a PNG signature plus a partial IHDR.
+	truncated := base64.StdEncoding.EncodeToString(append([]byte("\x89PNG\r\n\x1a\n"), make([]byte, 12)...))
+	cases := []struct {
+		name string
+		mime string
+		data string
+	}{
+		{"not base64", "image/png", "not-base64!"},
+		{"valid png, trailing junk outside base64", "image/png", good + "!"},
+		{"not an image", "image/png", base64.StdEncoding.EncodeToString([]byte("not-an-image"))},
+		{"truncated png", "image/png", truncated},
+		{"empty", "image/png", ""},
+		{"other mime", "image/jpeg", ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := New()
+			r.SetToolExecutor(func(ctx context.Context, _ string, _ json.RawMessage) (string, error) {
+				sink := tool.ImageSinkFrom(ctx)
+				sink.AddImage(tc.mime, tc.data)
+				sink.AddImage("image/png", good)
+				return "tool text", nil
+			})
+			r.SetToolLister(func() []ToolMeta { return []ToolMeta{{Name: "shot", Description: "canned"}} })
+
+			input, _ := json.Marshal(replInput{Code: `console.log("before"); tools.shot({}); console.log("after")`})
+			result, err := r.Call(context.Background(), input, &tool.ToolUseContext{
+				Options:    tool.ToolUseOptions{SessionID: "inline-bad"},
+				WorkingDir: "/tmp",
+			})
+			if err != nil {
+				t.Fatalf("Call: %v", err)
+			}
+			out := execResult(t, result)
+			wantText := "before\nafter\n\n[image] unreadable inline image (" + tc.mime + ")"
+			if out.Text != wantText {
+				t.Errorf("Text = %q, want %q", out.Text, wantText)
+			}
+			if len(out.Images) != 1 {
+				t.Fatalf("len(Images) = %d, want 1 (only the valid entry attaches)", len(out.Images))
+			}
+			if src := out.Images[0].Source; src == nil || src.MediaType != "image/png" || src.Data != good {
+				t.Errorf("Images[0].Source = %+v, want the valid png verbatim", src)
+			}
+		})
+	}
+}
+
+// Hooks run tools.* through the same session but have no evidence queue: a
+// nil sink must be a plain no-op, never a nil dereference inside a tool.
+func TestRunHookToolsCarryNoImageSink(t *testing.T) {
+	r := New()
+	r.SetToolExecutor(func(ctx context.Context, _ string, _ json.RawMessage) (string, error) {
+		if sink := tool.ImageSinkFrom(ctx); sink != nil {
+			t.Fatal("hook tool ctx carries an image sink — hooks have no evidence queue")
+		}
+		return "ok", nil
+	})
+	r.SetToolLister(func() []ToolMeta { return []ToolMeta{{Name: "shot", Description: "canned"}} })
+
+	out, err := r.RunHook(context.Background(), `async () => tools.shot({})`, nil, time.Second)
+	if err != nil {
+		t.Fatalf("RunHook: %v", err)
+	}
+	if out != `"ok"` {
+		t.Errorf("RunHook = %q, want %q", out, `"ok"`)
+	}
+}
+
+// A rejection that gains a handler in the same tick is NOT unhandled. goja
+// reports rejections synchronously (before the awaiting caller attaches its
+// handler), so printing at report time floods every caught async throw —
+// the cua harness's async error paths — with phantom "Unhandled promise
+// rejection" lines. The verdict is deferred to the end of the run: only a
+// rejection still without a handler after the event loop drained is real.
+func TestAsyncCaughtThrowNoSpuriousUnhandledRejection(t *testing.T) {
+	s := newTestSession(t)
+	out, _, err := s.Execute(context.Background(), `
+async function inner() { throw new Error("boom"); }
+async function outer() { return inner(); }
+async function outerAwaited() { return await inner(); }
+try { await outer(); console.log("missed"); } catch (e) { console.log("caught:" + e.message); }
+try { await outerAwaited(); console.log("missed"); } catch (e) { console.log("caught-await:" + e.message); }
+console.log("done");
+`, "", nil, 10000, nil)
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if out != "caught:boom\ncaught-await:boom\ndone\n" {
+		t.Errorf("output = %q, want the two caught lines and done only", out)
+	}
+
+	// A rejection that never gains a handler is still reported, once.
+	out, _, err = s.Execute(context.Background(), `Promise.reject(new Error("lost")); console.log("sync");`, "", nil, 10000, nil)
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if out != "sync\n[JS Error] Unhandled promise rejection: Error: lost\n" {
+		t.Errorf("unhandled output = %q, want the sync line then exactly one report", out)
+	}
+	// A late handler (attached in a following microtask) cancels exactly its
+	// own report; a sibling rejection stays reported.
+	out, _, err = s.Execute(context.Background(), `
+const a = Promise.reject(new Error("late"));
+const b = Promise.reject(new Error("lost-too"));
+a.catch(() => {});
+console.log("handled");
+`, "", nil, 10000, nil)
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if out != "handled\n[JS Error] Unhandled promise rejection: Error: lost-too\n" {
+		t.Errorf("late-handled output = %q, want handled plus only the unhandled sibling", out)
+	}
+	// No console output at all: the report is the whole result.
+	out, _, err = s.Execute(context.Background(), `Promise.reject(new Error("only"));`, "", nil, 10000, nil)
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if out != "[JS Error] Unhandled promise rejection: Error: only\n" {
+		t.Errorf("report-only output = %q, want exactly one report line", out)
+	}
+
+	// Hook runs never flush their rejections; the next Execute must start
+	// from an empty verdict list instead of inheriting the hook's noise.
+	hookOut, err := s.RunHook(context.Background(), `async () => { Promise.reject(new Error("hook-noise")); return "ok"; }`, nil, time.Second, nil, nil)
+	if err != nil || hookOut != `"ok"` {
+		t.Fatalf("RunHook = %q, %v, want ok", hookOut, err)
+	}
+	out, _, err = s.Execute(context.Background(), `console.log("clean");`, "", nil, 10000, nil)
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if out != "clean\n" {
+		t.Errorf("output after a noisy hook = %q, want the clean line only", out)
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -2232,7 +2556,7 @@ func TestCloseDuringExecute(t *testing.T) {
 
 	type execOutcome struct {
 		output   string
-		evidence []string
+		evidence []Evidence
 		err      error
 	}
 	done := make(chan execOutcome, 1)
@@ -2605,4 +2929,27 @@ func TestAdjustStackLines_NonNumeric(t *testing.T) {
 	if got != "<eval>:1" {
 		t.Errorf("adjustStackLines(<eval>:1, 2) = %q, want <eval>:1", got)
 	}
+}
+
+// TestExecute_NilEvalErrBudgetMarkers pins the interrupted-with-nil-evalErr
+// markers: a never-resolving promise burns the budget with no JS error, and
+// Execute must surface the timeout/cancel marker instead of returning empty
+// output (run 20261208-150000: the rest of the flow came back an empty
+// string after exactly this).
+func TestExecute_NilEvalErrBudgetMarkers(t *testing.T) {
+	s := newTestSession(t)
+	// The timer holds the loop's run-count up: a bare pending promise would
+	// drain the loop and return before the budget dies, with no marker.
+	output, _, err := s.Execute(context.Background(),
+		`console.log("partial"); await new Promise(r => setTimeout(r, 2000));`, "", nil, 300, nil)
+	if err != nil {
+		t.Fatalf("deadline execute returned error: %v", err)
+	}
+	if output != "partial\n\n[JS Error] execution timeout" {
+		t.Fatalf("deadline output = %q, want the buffered page joined to the timeout marker", output)
+	}
+
+	// The Canceled branch is pinned against the cua settle boundary in
+	// repl_cua_test.go (TestCuaSettleBoundaryBudgetMarkers): a bare timer
+	// does not observe the caller's cancel here.
 }

@@ -178,11 +178,42 @@ func (t *MCPTool) Call(ctx context.Context, input json.RawMessage, tctx *tool.To
 
 	// Extract text from content blocks
 	text := extractMCPText(result)
+	// Structured content rides MCPMeta for the repl boundary (ExecuteTool
+	// shapes it into {text, structuredContent} JSON); the streaming
+	// model-facing path renders text blocks only, so this never reaches
+	// the model.
+	var structured map[string]any
+	if result.StructuredContent != nil {
+		if m, ok := result.StructuredContent.(map[string]any); ok {
+			structured = m
+		} else if b, err := json.Marshal(result.StructuredContent); err == nil {
+			_ = json.Unmarshal(b, &structured)
+		}
+	}
+
+	// Image blocks cannot ride the string result: a caller that collects
+	// them (the repl evidence queue) receives them through the ctx sink,
+	// through the same resize/MIME-sniff path as every other MCP image
+	// consumer.
+	if sink := tool.ImageSinkFrom(ctx); sink != nil {
+		for _, c := range result.Content {
+			img, ok := c.(*mcpsdk.ImageContent)
+			if !ok {
+				continue
+			}
+			for _, tr := range mcp.TransformResultContent(img, t.info.ServerName) {
+				if tr.Type == mcp.MCPResultImage {
+					sink.AddImage(tr.MIMEType, tr.RawData)
+				}
+			}
+		}
+	}
 
 	return &tool.ToolResult{
 		Data: text,
 		MCPMeta: &tool.MCPMeta{
-			Meta: result.Meta,
+			Meta:              result.Meta,
+			StructuredContent: structured,
 		},
 	}, nil
 }

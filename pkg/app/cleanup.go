@@ -87,6 +87,11 @@ func (inst *Instance) Cleanup() {
 		}
 	}
 	mcpCloseFromHolder(inst.EnvHolder)()
+	// The engine last (in-flight client sessions unwind first): the cua
+	// host's connection cache closes ahead of the engine release.
+	if inst.CuaShutdown != nil {
+		inst.CuaShutdown()
+	}
 	// A Registry now holds a process per project root, so the exit path has to
 	// close them all: a leaked gopls keeps indexing a tree and holding its
 	// memory after gbot is gone.

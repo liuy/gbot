@@ -84,7 +84,20 @@ func (e *Engine) ExecuteTool(ctx context.Context, name string, args json.RawMess
 	if result == nil {
 		return "", nil
 	}
-	return t.RenderResult(result.Data), nil
+	rendered := t.RenderResult(result.Data)
+	// MCP structured content rides MCPMeta; shape text+structured into one
+	// JSON object so the repl's auto-parse hands JS a real {text,
+	// structuredContent} object. Text-only results keep the plain string.
+	if result.MCPMeta != nil && len(result.MCPMeta.StructuredContent) > 0 {
+		combined, err := json.Marshal(map[string]any{
+			"text":              rendered,
+			"structuredContent": result.MCPMeta.StructuredContent,
+		})
+		if err == nil {
+			return string(combined), nil
+		}
+	}
+	return rendered, nil
 }
 
 // askAndCheckPermission handles the ask phase with session-scoped caching.

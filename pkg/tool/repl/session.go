@@ -21,6 +21,7 @@ import (
 	"github.com/dop251/goja_nodejs/eventloop"
 	"github.com/dop251/goja_nodejs/require"
 	"github.com/liuy/gbot/pkg/hooks"
+	"github.com/liuy/gbot/pkg/tool"
 	// Node-compatible builtin modules — import for side effects (init registers them).
 	_ "github.com/dop251/goja_nodejs/buffer"
 	_ "github.com/dop251/goja_nodejs/process"
@@ -49,6 +50,15 @@ type ToolMeta struct {
 	Description string
 }
 
+// Evidence is one image queued for this Execute. Either Path (an image(path)
+// call; read from disk at wire time) or MIME+Data (an inline image a tool
+// returned, base64, attached as-is). Exactly one kind is set per entry.
+type Evidence struct {
+	Path string
+	MIME string
+	Data string
+}
+
 // ToolCallFn executes one engine tool call with full permission checking.
 // The error return replaces the old "ERROR: " string-prefix convention:
 // session.go turns it into a JS throw with the original message.
@@ -61,14 +71,25 @@ type Session struct {
 	vm         *goja.Runtime
 	mu         sync.Mutex
 	currentBuf *bytes.Buffer // swapped per Execute
-	// currentEvidence collects image() paths for this Execute; Execute
-	// snapshots it under the lock before returning so callers never touch
-	// the live field.
-	currentEvidence []string
-	ctx             context.Context
-	toolFn          ToolCallFn // per-Execute tool executor
-	toolLister      func() []ToolMeta
-	closed          bool
+	// currentEvidence collects image() paths and inline tool images for
+	// this Execute in call order; Execute snapshots it under the lock
+	// before returning so callers never touch the live field.
+	currentEvidence []Evidence
+	// pendingRejections, in report order, are the rejected promises goja
+	// reported without a handler since the last Execute started (see the
+	// tracker); Execute resets it on entry and flushes it after the loop.
+	pendingRejections []*goja.Promise
+	ctx               context.Context
+	toolFn            ToolCallFn // per-Execute tool executor
+	toolLister        func() []ToolMeta
+	closed            bool
+}
+
+// AddImage appends an inline tool image to the live evidence queue
+// (tool.ImageSink). Runs on the event loop goroutine inside a synchronous
+// tools.* call, under the same Execute lock as image().
+func (s *Session) AddImage(mime, dataB64 string) {
+	s.currentEvidence = append(s.currentEvidence, Evidence{MIME: mime, Data: dataB64})
 }
 
 // NewSession creates a new goja event loop session with custom console and JS globals.
@@ -115,12 +136,23 @@ func (s *Session) registerGlobals(vm *goja.Runtime) error {
 	}
 
 	// --- unhandled Promise rejection tracking ---
+	// goja reports a rejection the moment it happens — before an awaiting
+	// caller has attached its handler — so printing at report time flags
+	// every caught async throw as unhandled. The verdict is deferred: a
+	// rejection that gains a handler before the event loop drains is dropped
+	// (PromiseRejectionHandle), the rest are reported by Execute after Run.
 	vm.SetPromiseRejectionTracker(func(p *goja.Promise, op goja.PromiseRejectionOperation) {
-		if op == goja.PromiseRejectionReject && s.currentBuf != nil {
-			if s.currentBuf.Len() > 0 {
-				s.currentBuf.WriteByte('\n')
+		switch op {
+		case goja.PromiseRejectionReject:
+			s.pendingRejections = append(s.pendingRejections, p)
+		case goja.PromiseRejectionHandle:
+			kept := s.pendingRejections[:0]
+			for _, q := range s.pendingRejections {
+				if q != p {
+					kept = append(kept, q)
+				}
 			}
-			fmt.Fprintf(s.currentBuf, "[JS Error] Unhandled promise rejection: %v\n", p.Result())
+			s.pendingRejections = kept
 		}
 	})
 
@@ -131,7 +163,7 @@ func (s *Session) registerGlobals(vm *goja.Runtime) error {
 		if goja.IsUndefined(pathVal) || goja.IsNull(pathVal) || path == "" {
 			panic(vm.ToValue("image: path required"))
 		}
-		s.currentEvidence = append(s.currentEvidence, path)
+		s.currentEvidence = append(s.currentEvidence, Evidence{Path: path})
 		return vm.ToValue(path)
 	}); err != nil {
 		return fmt.Errorf("set image: %w", err)
@@ -142,6 +174,10 @@ func (s *Session) registerGlobals(vm *goja.Runtime) error {
 	// tools/ALL_TOOLS with an empty inventory; Execute reinstalls a fresh
 	// snapshot from the lister before every run.
 	s.installToolsGlobals(vm)
+
+	// The `cua` desktop-automation global, when the daemon booted with the
+	// engine mount (a nil host leaves the global undefined).
+	s.installCuaGlobal(vm)
 
 	// Plugin harness scripts: evaluated once per session, after tools.* are
 	// registered so they can compose over them. Scripts hang state off
@@ -264,10 +300,11 @@ func normalizeIdentifier(name string) string {
 
 // Execute runs JavaScript code in the session's goja event loop.
 // toolFn receives context for cancellation — threaded through to the injected toolExecutor.
-// toolLister is this run's tool inventory source; evidence returns the image()
-// paths collected during the run, snapshotted under the lock so the caller
-// never races a concurrent Execute or Close on the live field.
-func (s *Session) Execute(ctx context.Context, code string, cwd string, toolFn ToolCallFn, timeoutMs int64, toolLister func() []ToolMeta) (output string, evidence []string, err error) {
+// toolLister is this run's tool inventory source; evidence returns the image
+// entries collected during the run (image() paths plus inline tool images
+// delivered through the ctx image sink), snapshotted under the lock so the
+// caller never races a concurrent Execute or Close on the live field.
+func (s *Session) Execute(ctx context.Context, code string, cwd string, toolFn ToolCallFn, timeoutMs int64, toolLister func() []ToolMeta) (output string, evidence []Evidence, err error) {
 	// Catch panics from goja — mark session unusable.
 	defer func() {
 		if r := recover(); r != nil {
@@ -310,7 +347,9 @@ func (s *Session) Execute(ctx context.Context, code string, cwd string, toolFn T
 		}
 	})
 
-	s.ctx = timeoutCtx
+	// The session itself is the image sink for this run: inline tool images
+	// land in the same evidence queue as image() paths, in call order.
+	s.ctx = tool.WithImageSink(timeoutCtx, s)
 	if toolFn != nil {
 		s.toolFn = toolFn
 	}
@@ -318,6 +357,7 @@ func (s *Session) Execute(ctx context.Context, code string, cwd string, toolFn T
 	buf := new(bytes.Buffer)
 	s.currentBuf = buf
 	s.currentEvidence = nil
+	s.pendingRejections = nil
 
 	// Execute on event loop — Run() processes all async work until done.
 	var evalErr error
@@ -335,6 +375,13 @@ func (s *Session) Execute(ctx context.Context, code string, cwd string, toolFn T
 
 	close(done) // release interrupt goroutine
 	wg.Wait()   // ensure goroutine exits before we return
+
+	// The loop has drained: a rejection still without a handler is the real
+	// unhandled kind. Every buffer writer ends its line, so each report
+	// simply follows the previous one.
+	for _, p := range s.pendingRejections {
+		fmt.Fprintf(buf, "[JS Error] Unhandled promise rejection: %v\n", p.Result())
+	}
 
 	// Build output.
 	output = buf.String()
@@ -354,10 +401,30 @@ func (s *Session) Execute(ctx context.Context, code string, cwd string, toolFn T
 		}
 	}
 
+	// The interrupt can also land with evalErr nil: the source returned a
+	// never-resolving promise and the loop drained, or a settle boundary
+	// consumed the flag as its boundary error. The budget was genuinely
+	// exhausted either way — surface it instead of returning empty output
+	// (run 20261208-150000 "left the rest of the flow an empty string").
+	if evalErr == nil {
+		switch timeoutCtx.Err() {
+		case context.DeadlineExceeded:
+			if output != "" {
+				output += "\n"
+			}
+			output += "[JS Error] execution timeout"
+		case context.Canceled:
+			if output != "" {
+				output += "\n"
+			}
+			output += "[JS Error] " + timeoutCtx.Err().Error()
+		}
+	}
+
 	// Snapshot evidence while the lock is still held — callers read the copy
 	// after Execute returns, when another goroutine may already be running
 	// the next Execute or Close.
-	evidence = make([]string, len(s.currentEvidence))
+	evidence = make([]Evidence, len(s.currentEvidence))
 	copy(evidence, s.currentEvidence)
 
 	return output, evidence, nil

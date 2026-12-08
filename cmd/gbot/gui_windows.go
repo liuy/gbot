@@ -29,7 +29,10 @@ const (
 // reproduced twice — so the window stays a plain framed window.
 func windowOptions(wsPort string) application.WebviewWindowOptions {
 	return application.WebviewWindowOptions{
-		Title:      "",
+		// Title rides the hidden frameless chrome: the cua engine's Win32
+		// enumeration drops untitled windows, so an empty title makes the
+		// always-present wails window invisible to list_windows.
+		Title:      "GBot",
 		Width:      defaultRestoreWidth,
 		Height:     defaultRestoreHeight,
 		StartState: application.WindowStateMaximised,

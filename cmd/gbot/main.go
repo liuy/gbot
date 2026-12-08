@@ -17,6 +17,7 @@ import (
 	"github.com/liuy/gbot/pkg/app"
 	"github.com/liuy/gbot/pkg/config"
 	"github.com/liuy/gbot/pkg/connector/wechat"
+	"github.com/liuy/gbot/pkg/cua/engine/launch"
 	"github.com/liuy/gbot/pkg/project"
 )
 
@@ -34,11 +35,25 @@ func init() {
 }
 
 func main() {
+	// The shell-launch self-helper (--cua-shell-launch) must be dispatched
+	// before any daemon init: its whole point is a pristine fresh process
+	// (pkg/cua/engine/launch/shell.go). No-op off Windows.
+	if code, ok := launch.RunShellLaunchHelper(); ok {
+		os.Exit(code)
+	}
 	// Before app.ParseFlags: a bare gbot under an agent's bash has no tty
 	// stdin, so noConsoleDaemon boots a daemon and tableflip takes the port
 	// from the running GUI (12-04 incident). --version must stay a pure read.
 	if printVersion(os.Args[1:], os.Stdout) {
 		os.Exit(0)
+	}
+	// `gbot cua install` one-shot (D11): per-user, admin-free install of the
+	// daemon autostart. Bounds-checked so a bare "cua" (or "cua" last) never
+	// panics the index read; ParseFlags ignores the tokens otherwise.
+	cuaIdx := slices.IndexFunc(os.Args[1:], func(a string) bool { return a == "cua" })
+	cuaOk := cuaIdx >= 0 && cuaIdx+1 < len(os.Args[1:]) && os.Args[1:][cuaIdx+1] == "install"
+	if cuaOk {
+		os.Exit(runCuaInstall(os.Stdout))
 	}
 	// windowsgui swallows panics too — log before the default crash print.
 	defer func() {

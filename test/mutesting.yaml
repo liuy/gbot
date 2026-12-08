@@ -24,7 +24,7 @@ exclude_dirs:
   - pkg/plugins/service_proc_unix.go
   - pkg/plugins/service_proc_windows.go
 
-# The 257 checksums in test/mutesting-blacklist.txt are survivors no test may
+# The checksums in test/mutesting-blacklist.txt are survivors no test may
 # kill, in five classes (file:line of each entry is recorded in the run that
 # produced them — go-mutesting-agentic.json of 2026-12-03 for classes 1–4,
 # 2026-12-04 for class 5):

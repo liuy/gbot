@@ -265,3 +265,53 @@ func TestCleanup_ClosesServices(t *testing.T) {
 		t.Errorf("Reconcile after Cleanup = %v, want ErrReconcileInFlight", err)
 	}
 }
+
+// CuaShutdown is nil in every other test Instance, so this is the only path
+// that runs it. Its place is the contract: the REPL sessions and the engines
+// — the cua global's callers — are closed first, so in-flight calls unwind
+// before the engine is released under them.
+func TestCleanup_CuaShutdownRunsAfterItsCallers(t *testing.T) {
+	var order []string
+	eng := engine.New(&engine.Params{})
+	eng.SetOnClose(func(string) { order = append(order, "engine") })
+	mgr := engine.NewEngineManager()
+	mgr.Add(&engine.EngineViewState{Engine: eng, Model: "test", ID: "e0", Name: "e0"})
+	replTool := repl.New()
+	set, err := json.Marshal(map[string]string{"code": "globalThis.marker = 41", "session_id": "cua-order"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := replTool.Call(context.Background(), set, nil); err != nil {
+		t.Fatalf("set: %v", err)
+	}
+
+	var sessionOpenAtShutdown bool
+	inst := &Instance{
+		EngineMgr: mgr,
+		MainRefs:  &engine.ToolRefs{REPL: replTool},
+		CuaShutdown: func() {
+			order = append(order, "cua")
+			// A closed session reports "(new)" on reset; a surviving one
+			// resets in place (the probe TestCleanup_ClosesREPLSessions uses).
+			probe, err := json.Marshal(map[string]any{"reset": true, "session_id": "cua-order"})
+			if err != nil {
+				t.Errorf("probe args: %v", err)
+				return
+			}
+			res, err := replTool.Call(context.Background(), probe, nil)
+			if err != nil {
+				t.Errorf("probe: %v", err)
+				return
+			}
+			sessionOpenAtShutdown = !strings.Contains(fmt.Sprintf("%v", res.Data), "reset (new)")
+		},
+	}
+	inst.Cleanup()
+
+	if len(order) != 2 || order[0] != "engine" || order[1] != "cua" {
+		t.Fatalf("close order = %v, want [engine cua]", order)
+	}
+	if sessionOpenAtShutdown {
+		t.Error("the REPL session was still open when CuaShutdown ran")
+	}
+}

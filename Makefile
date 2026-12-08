@@ -1,4 +1,4 @@
-.PHONY: web-novnc web-xterm web-deps web-mv all build build-debug build-android build-all build-windows build-windows-gui wails-build debug test lint mutate flaky check clean agent-start agent-stop install install-plugin plugins-deps app-check web-build web-test web-check web-lint web-weak package package-windows package-android
+.PHONY: web-novnc web-xterm web-deps web-mv all build build-debug build-android build-all build-windows test-windows build-windows-gui wails-build debug test lint mutate flaky check clean agent-start agent-stop install install-plugin plugins-deps app-check web-build web-test web-check web-lint web-weak package package-windows package-android
 
 BINARY := gbot
 ifeq ($(OS),Windows_NT)
@@ -36,8 +36,16 @@ build-debug:
 
 # build-windows cross-compiles shared code for windows/amd64.
 # Catches any Unix-only symbol leaking into shared bash code.
+# The vet pass is the plan's (D14): windows-only packages are never
+# type-checked on the guest test run, so GOOS=windows vet is the Linux gate.
 build-windows:
 	GOOS=windows GOARCH=amd64 go build ./pkg/... ./cmd/gbot/
+	GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go vet ./pkg/cua/... ./pkg/app/...
+
+# test-windows runs the engine's windows-only test allowlist on the win11
+# guest (plan D14): cross-compile here, stage on the share, poll for results.
+test-windows:
+	bash scripts/test-windows.sh
 
 # build-windows-gui cross-compiles the Windows GUI entry point (wails window
 # via gui_windows.go build tag). May fail on non-Windows hosts due to Wails
@@ -88,6 +96,12 @@ endif
 # and re-runs the tests: an escaped mutant is code no test asserts, which coverage
 # cannot show. Standalone on purpose -- it is NOT in CHECK_TARGETS.
 #
+# Diff mode walks MUTATE_SCOPE and mutates only the changed lines inside it;
+# the recipe prints the scope it resolved. The scope is the whole module, not
+# PKG (./pkg/...): a staged change outside pkg/ -- cmd/, tools/, test/ --
+# then scored "no mutants on the lines changed since HEAD", a silent no-op
+# whatever the diff said.
+#
 # The mutant numbers below are for MUTATE_BASE=HEAD~1 (one commit): 60 mutants --
 # --dry-run's count, an upper bound, so MUTATE_MAX trips slightly early -- scoring
 # 29 killed / 31 escaped, MSI 48.3%. HEAD is the default because the gate reviews
@@ -131,6 +145,10 @@ MUTATE_MAX ?= 400
 # The tool's own default is all 72 CPUs on this box; 16 caps contention, it is not a
 # speed win. Tunable: make mutate MUTATE_WORKERS=8.
 MUTATE_WORKERS ?= 16
+# MUTATE_SCOPE is diff mode's walk (a go list pattern) -- the changed-lines
+# filter does the real scoping; narrow it (MUTATE_SCOPE=./pkg/app) only to
+# keep a run short. It must not be empty: the tool takes no empty pattern.
+MUTATE_SCOPE ?= ./...
 # MUTATE_PKG=<pkg> switches mutate from diff mode to a whole-package health check
 # (periodic: ~35 min for pkg/llm). The awk collapses the ~1000-line ESCAPED dump
 # into top hotspots (line -> survivor count) plus the tool's own score line; the
@@ -141,6 +159,7 @@ ifdef MUTATE_PKG
 	  echo "NOTE: go-mutesting not installed, skipping mutation testing"; \
 	  echo '      go install github.com/jonbaldie/go-mutesting/v2/cmd/go-mutesting@latest'; \
 	  exit 0; }; \
+	echo "mutate: package mode, scope $(MUTATE_PKG)"; \
 	GOCACHE=$$(mktemp -d /tmp/mutate-cache.XXXXXX); export GOCACHE; trap 'rm -rf "$$GOCACHE"' EXIT; \
 	go-mutesting --config test/mutesting.yaml --workers $(MUTATE_WORKERS) --no-diffs --quiet --logger-agentic-json --timeout-coefficient=3 $(MUTATE_PKG) 2>&1
 else
@@ -151,10 +170,11 @@ else
 	git rev-parse --verify -q '$(MUTATE_BASE)' >/dev/null || { \
 	  echo "NOTE: $(MUTATE_BASE) not found, skipping (make mutate MUTATE_BASE=<ref>)"; \
 	  exit 0; }; \
+	echo "mutate: diff mode, scope $(MUTATE_SCOPE), base $(MUTATE_BASE)"; \
 	git diff --unified=0 $(MUTATE_BASE) | awk '/^\+\+\+ b\//{f=$$2} length($$0)>65000{print "ERROR: " f " has a >64KB diff line (go-mutesting parser limit) — mutation would silently no-op. Commit or stash it first."; exit 1}' || exit 1; \
-	n=$$(go-mutesting --config test/mutesting.yaml --git-diff-lines --git-diff-base='$(MUTATE_BASE)' --dry-run $(PKG) | awk '/^Total:/{print $$2}'); \
+	n=$$(go-mutesting --config test/mutesting.yaml --git-diff-lines --git-diff-base='$(MUTATE_BASE)' --dry-run $(MUTATE_SCOPE) | awk '/^Total:/{print $$2}'); \
 	if [ "$${n:-0}" -eq 0 ]; then \
-	  echo "NOTE: no mutants on the lines changed since $(MUTATE_BASE), nothing to mutate"; \
+	  echo "NOTE: no mutants on the lines changed since $(MUTATE_BASE) inside $(MUTATE_SCOPE), nothing to mutate"; \
 	  exit 0; \
 	fi; \
 	if [ "$${n:-0}" -gt $(MUTATE_MAX) ] && [ -z "$(FORCE)" ]; then \
@@ -166,7 +186,7 @@ else
 	go-mutesting --config test/mutesting.yaml --git-diff-lines --git-diff-base='$(MUTATE_BASE)' \
 	  --blacklist test/mutesting-blacklist.txt \
 	  --workers $(MUTATE_WORKERS) --quiet --logger-agentic-json \
-	  --timeout-coefficient=3 $(PKG)
+	  --timeout-coefficient=3 $(MUTATE_SCOPE)
 endif
 
 # flaky amplifies runs to separate flakes from real failures: same binary, many

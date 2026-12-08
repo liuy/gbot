@@ -32,6 +32,16 @@ linters:
       - linters: [staticcheck]
         path: pkg/tool/cron/cron\.go
         text: "ST1005"
+      # Same for the cua engine and router: their error/refusal strings are
+      # byte-exact ports or plan-pinned verbatim texts (the upstream
+      # cua-driver, trycua/cua 0b7a14ae, MIT; the D9 router messages) —
+      # the port contract and the tests pin them verbatim.
+      - linters: [staticcheck]
+        path: pkg/cua/engine/
+        text: "ST1005"
+      - linters: [staticcheck]
+        path: pkg/cua/router/
+        text: "ST1005"
       # Tests legitimately use partial struct literals — only checking fields
       # relevant to each test is the point, not exhaustiveness.
       - linters: [exhaustruct_v5]

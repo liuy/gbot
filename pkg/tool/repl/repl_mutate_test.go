@@ -88,8 +88,8 @@ func TestSession_ExecuteConsole(t *testing.T) {
 	if err != nil {
 		t.Fatalf("image Execute: %v", err)
 	}
-	if len(evidence) != 1 || evidence[0] != "/tmp/x.png" {
-		t.Errorf("evidence = %v, want [/tmp/x.png]", evidence)
+	if len(evidence) != 1 || evidence[0] != (Evidence{Path: "/tmp/x.png"}) {
+		t.Errorf("evidence = %+v, want [{Path:/tmp/x.png}]", evidence)
 	}
 	if out != "done\n" {
 		t.Errorf("output with image = %q, want done", out)

@@ -1,12 +1,15 @@
 package repl
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
 	"os"
 	"sync"
 	"time"
@@ -238,19 +241,35 @@ func (t *REPLTool) handleExecute(ctx context.Context, code, sessionID string, tc
 
 	res := replResult{Text: output}
 
-	// Attach image evidence collected via image(). Cap enforced at read time:
-	// each image rides the tool_result wire, so extra calls are dropped with
-	// a warning instead of silently flooding the context.
+	// Attach image evidence collected via image() and inline tool images.
+	// Cap enforced at read time: each image rides the tool_result wire, so
+	// extra entries are dropped with a warning instead of silently flooding
+	// the context.
 	if n := len(evidence); n > maxImagesPerExecute {
 		res.Text += fmt.Sprintf("\n[image] limit reached: kept first %d of %d", maxImagesPerExecute, n)
 	}
-	for _, p := range evidence {
+	for _, ev := range evidence {
 		if len(res.Images) == maxImagesPerExecute {
 			break
 		}
-		block, ok := fileread.ReadAsImageBlock(ctx, p)
+		if ev.Path == "" {
+			// Inline bytes arrive unchecked: the MCP resizer hands back the
+			// raw block when it cannot decode it, so one truncated screenshot
+			// would otherwise 400 the whole LLM request. Header-validate and
+			// degrade to a warning like the unreadable image(path) case.
+			raw, err := base64.StdEncoding.DecodeString(ev.Data)
+			if _, _, derr := image.DecodeConfig(bytes.NewReader(raw)); err != nil || derr != nil {
+				res.Text += "\n[image] unreadable inline image (" + ev.MIME + ")"
+				continue
+			}
+			res.Images = append(res.Images, types.NewImageBlock(types.ImageSource{
+				Type: "base64", MediaType: ev.MIME, Data: ev.Data,
+			}))
+			continue
+		}
+		block, ok := fileread.ReadAsImageBlock(ctx, ev.Path)
 		if !ok {
-			res.Text += "\n[image] unreadable: " + p
+			res.Text += "\n[image] unreadable: " + ev.Path
 			continue
 		}
 		res.Images = append(res.Images, block)

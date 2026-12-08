@@ -28,6 +28,7 @@ RequestExecutionLevel user
 !define MUI_ICON "..\cmd\gbot\icon.ico"
 !define MUI_UNICON "..\cmd\gbot\icon.ico"
 !include "MUI2.nsh"
+!include "LogicLib.nsh"
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "English"
 
@@ -38,6 +39,16 @@ Section "Install"
     ; git\: that tree is the MSYS root, MSYS mounts its usr\bin on /bin, and a
     ; git\bin PATH entry collapses to /bin there — hiding node/rg from the
     ; non-login bash the bash tool runs.
+    ;
+    ; With autostart a daemon is almost always running, and Windows cannot
+    ; overwrite a running exe — stop the task and kill the process before
+    ; bin\ is written (the uninstaller does the same before its deletes, D11).
+    ; Best-effort: each may fail when nothing is registered or running (a
+    ; first install, Startup-shortcut fallback installs), and none of that is
+    ; an install failure.
+    ExecWait "schtasks /End /TN gbot-daemon"
+    ExecWait "schtasks /Delete /TN gbot-daemon /F"
+    ExecWait "taskkill /IM gbot.exe /F"
     SetOutPath "$INSTDIR\bin"
     File /r "..\build\staging\homebin\*.*"
 
@@ -68,6 +79,24 @@ Section "Install"
     RMDir /r "$PROFILE\.gbot\plugins\browser"
     SetOutPath "$PROFILE\.gbot\plugins\browser"
     File /r "..\build\staging\plugins\browser\*.*"
+
+    ; `gbot cua install` (D11): registers the per-user `gbot-daemon` logon
+    ; task — RunLevel Limited, admin-free; on a register refusal it falls
+    ; back to a Startup-folder shortcut — then starts the daemon and probes
+    ; /cua. The windowsgui exe prints nothing to the installer's console, so
+    ; the exit code is the only channel: always DetailPrint it, and on
+    ; failure point at install.log. The daemon stays un-elevated (the UIPI
+    ; model wants that): it cannot drive elevated (admin) windows. `%` in
+    ; the profile path is inert — the task action is the exe itself in
+    ; PowerShell single-quoted literals (pkg/cua RenderTaskCommand), no
+    ; cmd.exe wrapper anywhere.
+    ExecWait '"$INSTDIR\bin\gbot.exe" cua install' $1
+    DetailPrint "cua: install exit code $1"
+    DetailPrint "cua: the daemon runs un-elevated and cannot drive elevated (admin) windows"
+    ${If} $1 != 0
+        DetailPrint "cua: see $PROFILE\.gbot\plugins\data\cua\install.log"
+        MessageBox MB_ICONEXCLAMATION "Cua engine setup failed (exit $1). See install.log in plugins\data\cua."
+    ${EndIf}
 
     ; Start Menu shortcut — runs gbot.exe -d (Wails GUI mode)
     CreateDirectory "$SMPROGRAMS\GBot"
@@ -116,6 +145,15 @@ Section "Uninstall"
     DeleteRegValue HKCU "Environment" "GBOT_BASH_PATH"
     DeleteRegValue HKCU "Environment" "GBOT_BIN_DIR"
     SendMessage ${HWND_BROADCAST} ${WM_SETTINGCHANGE} 0 "STR:Environment" /TIMEOUT=5000
+
+    ; With autostart a daemon is almost always running, and Windows cannot
+    ; delete a running exe — stop the task and kill the process before the
+    ; bin\ deletes (D11). Best-effort: each may fail when nothing is
+    ; registered or running (Startup-shortcut fallback installs, prior
+    ; uninstall), and none of that is an uninstall failure.
+    ExecWait "schtasks /End /TN gbot-daemon"
+    ExecWait "schtasks /Delete /TN gbot-daemon /F"
+    ExecWait "taskkill /IM gbot.exe /F"
 
     ; Program files only, by name: whatever else sits in bin\ — and everything
     ; else under .gbot (settings, sessions, plugins\data) — is the user's.

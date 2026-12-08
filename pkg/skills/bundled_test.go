@@ -1,15 +1,18 @@
 package skills
 
 import (
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/liuy/gbot/pkg/types"
 )
 
-func TestRegisterBundledSkills_OnlyGoalRemains(t *testing.T) {
-	// 2026-09-30 ruling: goal is the only bundled skill. debug/execute/
-	// plan/review were cut — goal drives those phases via sub-agents, and
-	// every bundled entry costs system-prompt tokens on every call.
+func TestRegisterBundledSkills_ExactSet(t *testing.T) {
+	// Bundled entries cost a system-prompt listing line on every call, so the
+	// set is closed: goal (2026-09-30 ruling) and cua (2026-12-08, Windows
+	// desktop automation; 2026-12-09 ungated — remote connect(url) works from
+	// any platform) only. Anything else ships as a plugin or project skill.
 	reg := NewRegistry(t.TempDir())
 	reg.RegisterBundledSkills()
 	var names []string
@@ -18,8 +21,9 @@ func TestRegisterBundledSkills_OnlyGoalRemains(t *testing.T) {
 			names = append(names, s.Name)
 		}
 	}
-	if len(names) != 1 || names[0] != "goal" {
-		t.Fatalf("bundled skills = %v, want exactly [goal]", names)
+	slices.Sort(names)
+	if len(names) != 2 || names[0] != "cua" || names[1] != "goal" {
+		t.Fatalf("bundled skills = %v, want exactly [cua goal]", names)
 	}
 }
 
@@ -58,6 +62,72 @@ func TestRegisterBundledSkills_AvailableViaFindSkill(t *testing.T) {
 	}
 	if cmd.Name != "goal" {
 		t.Errorf("Name = %q, want goal", cmd.Name)
+	}
+}
+
+func TestRegisterBundledSkills_LoadsCua(t *testing.T) {
+	reg := NewRegistry(t.TempDir())
+	reg.RegisterBundledSkills()
+
+	cmd := reg.FindSkill("cua")
+	if cmd == nil {
+		t.Fatal("FindSkill(\"cua\") returned nil")
+	}
+	if cmd.Source != types.SkillSourceBundled {
+		t.Errorf("Source = %v, want bundled", cmd.Source)
+	}
+	if cmd.Description == "" {
+		t.Error("cua skill has empty description")
+	}
+	if cmd.Content == "" {
+		t.Error("cua skill has empty content")
+	}
+	if !cmd.IsUserInvocable {
+		t.Error("cua skill should be user-invocable")
+	}
+}
+
+func TestRegisterBundledSkills_CuaCarriesReferencesInline(t *testing.T) {
+	// The embed FS is a bundled skill's only delivery path — SourceDir is a
+	// path inside the binary, not on disk, so the agent cannot Read the
+	// reference files. references/tools.md must therefore ride inside
+	// Content; if it does not, an agent invoking /cua never sees the API
+	// reference.
+	reg := NewRegistry(t.TempDir())
+	reg.RegisterBundledSkills()
+
+	cmd := reg.FindSkill("cua")
+	if cmd == nil {
+		t.Fatal("FindSkill(\"cua\") returned nil")
+	}
+	if !strings.HasPrefix(cmd.Content, "# Windows Desktop Control") {
+		t.Errorf("cua skill Content does not start with the SKILL.md body — the reference append clobbered it: %q", cmd.Content[:60])
+	}
+	for _, marker := range []string{"CuaWindow", "await w.toFront()"} {
+		if !strings.Contains(cmd.Content, marker) {
+			t.Errorf("cua skill Content missing reference marker %q — references/tools.md was not appended", marker)
+		}
+	}
+	if cmd.ContentLength != len(cmd.Content) {
+		t.Errorf("ContentLength = %d, want %d (appended references must be counted)", cmd.ContentLength, len(cmd.Content))
+	}
+}
+
+func TestRegisterBundledSkills_SkillWithoutReferencesUntouched(t *testing.T) {
+	// goal has no references/ dir: its Content must be the bare SKILL.md
+	// body — no separator, no count drift from the reference append.
+	reg := NewRegistry(t.TempDir())
+	reg.RegisterBundledSkills()
+
+	cmd := reg.FindSkill("goal")
+	if cmd == nil {
+		t.Fatal("FindSkill(\"goal\") returned nil")
+	}
+	if strings.Contains(cmd.Content, "\n\n---\n\n") {
+		t.Error("goal skill Content contains a reference separator but has no references/ dir")
+	}
+	if cmd.ContentLength != len(cmd.Content) {
+		t.Errorf("ContentLength = %d, want %d", cmd.ContentLength, len(cmd.Content))
 	}
 }
 

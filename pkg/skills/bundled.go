@@ -3,11 +3,13 @@ package skills
 import (
 	"embed"
 	"path/filepath"
+	"strings"
 
 	"github.com/liuy/gbot/pkg/types"
 )
 
 //go:embed bundled/*/SKILL.md
+//go:embed bundled/*/references/*.md
 var bundledSkillFS embed.FS
 
 // RegisterBundledSkills parses and registers all embedded bundled skills.
@@ -36,9 +38,43 @@ func parseBundledSkills() []types.SkillCommand {
 			continue
 		}
 		cmd := ParseSkill(entry.Name(), skillPath, string(content), types.SkillSourceBundled)
-		if cmd != nil {
-			cmds = append(cmds, *cmd)
+		if cmd == nil {
+			continue
 		}
+		// A bundled skill may carry reference documents (references/*.md).
+		// The embed FS is a bundled skill's only delivery path — SourceDir is
+		// a path inside the binary, not on disk, so the agent cannot Read
+		// them — therefore each file's full text rides inline at the end of
+		// the SKILL.md body, in filename order, under a horizontal rule (the
+		// files carry their own headings).
+		if refs := readBundledReferences(entry.Name()); len(refs) > 0 {
+			cmd.Content += "\n\n---\n\n" + strings.Join(refs, "\n\n---\n\n")
+			cmd.ContentLength = len(cmd.Content)
+		}
+		cmds = append(cmds, *cmd)
 	}
 	return cmds
+}
+
+// readBundledReferences reads a bundled skill's references/*.md files.
+// fs.ReadDir returns entries sorted by filename, so the append order is
+// deterministic. A skill without a references dir yields nil.
+func readBundledReferences(skill string) []string {
+	dir := filepath.Join("bundled", skill, "references")
+	entries, err := bundledSkillFS.ReadDir(dir)
+	if err != nil {
+		return nil
+	}
+	var refs []string
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".md") {
+			continue
+		}
+		data, err := bundledSkillFS.ReadFile(filepath.Join(dir, entry.Name()))
+		if err != nil {
+			continue
+		}
+		refs = append(refs, string(data))
+	}
+	return refs
 }

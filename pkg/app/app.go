@@ -70,4 +70,7 @@ type Instance struct {
 	// happens in production, tests build Instances without it. Cleanup closes
 	// it: the processes are stopped and the listeners and drain released.
 	Services *plugins.Manager
+	// CuaShutdown closes the cua host's connection cache and releases the
+	// engine last — in-flight client sessions unwind first. nil in tests.
+	CuaShutdown func()
 }

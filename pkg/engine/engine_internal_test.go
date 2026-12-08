@@ -10190,3 +10190,100 @@ func TestReplayChain_ComputerToolReplayRenderOutput(t *testing.T) {
 		t.Errorf("RenderResult output missing Model: %s", rendered)
 	}
 }
+
+// structuredMCPTool carries MCPMeta.StructuredContent — the repl boundary
+// contract fixture for ExecuteTool shaping.
+type structuredMCPTool struct {
+	name       string
+	data       string
+	structured map[string]any
+}
+
+func (t *structuredMCPTool) Name() string                                { return t.name }
+func (t *structuredMCPTool) Aliases() []string                           { return nil }
+func (t *structuredMCPTool) Description(json.RawMessage) (string, error) { return t.name, nil }
+func (t *structuredMCPTool) InputSchema() json.RawMessage                { return json.RawMessage(`{}`) }
+func (t *structuredMCPTool) Call(context.Context, json.RawMessage, *tool.ToolUseContext) (*tool.ToolResult, error) {
+	return &tool.ToolResult{
+		Data:    t.data,
+		MCPMeta: &tool.MCPMeta{StructuredContent: t.structured},
+	}, nil
+}
+func (t *structuredMCPTool) CheckPermissions(json.RawMessage, *tool.ToolUseContext) types.PermissionResult {
+	return types.PermissionAllowDecision{}
+}
+func (t *structuredMCPTool) IsReadOnly(json.RawMessage) bool        { return true }
+func (t *structuredMCPTool) IsDestructive(json.RawMessage) bool     { return false }
+func (t *structuredMCPTool) IsConcurrencySafe(json.RawMessage) bool { return true }
+func (t *structuredMCPTool) IsEnabled() bool                        { return true }
+func (t *structuredMCPTool) InterruptBehavior() tool.InterruptBehavior {
+	return tool.InterruptCancel
+}
+func (t *structuredMCPTool) Prompt() string { return "" }
+func (t *structuredMCPTool) RenderResult(d any) string {
+	if s, ok := d.(string); ok {
+		return s
+	}
+	return ""
+}
+func (*structuredMCPTool) MaxResultSize() int { return 50000 }
+
+// The repl tool face must hand JS a real {text, structuredContent} object for
+// MCP results that carry structured content (launch pid/windows live only in
+// the structured payload); text-only results keep the plain string so the
+// JS-side auto-parse contract stays untouched.
+func TestExecuteTool_StructuredContentShapedForRepl(t *testing.T) {
+	t.Parallel()
+
+	eng := New(&Params{
+		Provider: &testProvider{},
+		Model:    "test",
+		ToolsProvider: func() map[string]tool.Tool {
+			return map[string]tool.Tool{
+				"mcp_launch": &structuredMCPTool{
+					name: "mcp_launch",
+					data: "✅ Launched gbot (pid 42).",
+					structured: map[string]any{
+						"pid":     float64(42),
+						"windows": []any{map[string]any{"window_id": float64(7), "title": "GBot"}},
+					},
+				},
+				"plain_text": &nonStreamingSuccessTool{name: "plain_text", data: "just text"},
+			}
+		},
+	})
+	t.Cleanup(func() { eng.Close() })
+
+	var sessionAllowed sync.Map
+	var askMu sync.Mutex
+
+	out, err := eng.ExecuteTool(context.Background(), "mcp_launch", json.RawMessage(`{}`), &sessionAllowed, &askMu)
+	if err != nil {
+		t.Fatalf("ExecuteTool: %v", err)
+	}
+	var shaped struct {
+		Text              string         `json:"text"`
+		StructuredContent map[string]any `json:"structuredContent"`
+	}
+	if err := json.Unmarshal([]byte(out), &shaped); err != nil {
+		t.Fatalf("structured result is not the combined JSON object: %v\nout=%q", err, out)
+	}
+	if shaped.Text != "✅ Launched gbot (pid 42)." {
+		t.Errorf("shaped.Text = %q", shaped.Text)
+	}
+	if shaped.StructuredContent["pid"] != float64(42) {
+		t.Errorf("structuredContent.pid = %v, want 42", shaped.StructuredContent["pid"])
+	}
+	wins, ok := shaped.StructuredContent["windows"].([]any)
+	if !ok || len(wins) != 1 {
+		t.Fatalf("structuredContent.windows = %#v, want 1 window", shaped.StructuredContent["windows"])
+	}
+
+	plainOut, err := eng.ExecuteTool(context.Background(), "plain_text", json.RawMessage(`{}`), &sessionAllowed, &askMu)
+	if err != nil {
+		t.Fatalf("ExecuteTool plain: %v", err)
+	}
+	if plainOut != "rendered output" {
+		t.Errorf("plain out = %q, want %q (no synthetic wrapper on text-only tools)", plainOut, "rendered output")
+	}
+}

@@ -551,6 +551,33 @@ func setupInMemoryEchoServer(t *testing.T) *mcp.ConnectedServer {
 		}, nil, nil
 	})
 
+	// image answers text plus a 4x3 PNG, for the inline-image sink path.
+	shotPNG := testPNG(4, 3)
+	mcpsdk.AddTool(server, &mcpsdk.Tool{
+		Name: "image", Description: "Returns text plus a PNG image",
+	}, func(ctx context.Context, req *mcpsdk.CallToolRequest, args map[string]any) (*mcpsdk.CallToolResult, any, error) {
+		return &mcpsdk.CallToolResult{
+			Content: []mcpsdk.Content{
+				&mcpsdk.TextContent{Text: "shot taken"},
+				&mcpsdk.ImageContent{MIMEType: "image/png", Data: shotPNG},
+			},
+		}, nil, nil
+	})
+
+	// launch-like answers text plus structured content, for the repl
+	// boundary contract (MCPMeta.StructuredContent → {text,
+	// structuredContent} JSON at ExecuteTool).
+	mcpsdk.AddTool(server, &mcpsdk.Tool{
+		Name: "launch-like", Description: "Returns text plus structured content",
+	}, func(ctx context.Context, req *mcpsdk.CallToolRequest, args map[string]any) (*mcpsdk.CallToolResult, any, error) {
+		return &mcpsdk.CallToolResult{
+			Content: []mcpsdk.Content{&mcpsdk.TextContent{Text: "✅ Launched gbot (pid 42)."}},
+		}, map[string]any{
+			"pid":     float64(42),
+			"windows": []any{map[string]any{"window_id": float64(7), "title": "GBot"}},
+		}, nil
+	})
+
 	type serverResult struct {
 		session *mcpsdk.ServerSession
 		err     error
