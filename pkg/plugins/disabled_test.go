@@ -101,6 +101,7 @@ func TestDiscoverPluginsFromDir_SkipsDottedEntries(t *testing.T) {
 	}
 
 	stderr := captureStderr(t)
+	slogBuf := captureSlog(t)
 	list, err := DiscoverPluginsFromDir(dir)
 	logged := stderr()
 	if err != nil {
@@ -109,16 +110,16 @@ func TestDiscoverPluginsFromDir_SkipsDottedEntries(t *testing.T) {
 	if len(list) != 1 || list[0].Name != "real" {
 		t.Errorf("list = %+v, want exactly [real]", list)
 	}
-	if n := strings.Count(logged, "plugins: skip "); n != 1 {
-		t.Errorf("skip lines = %d, want exactly 1 (the non-dotted data/ dir):\n%s", n, logged)
+	// The terminal contract: discovery noise never reaches stderr — the
+	// reserved data/ root and manifest-less directories are not plugins and
+	// stay silent (a broken manifest goes to slog, covered by
+	// TestDiscoverPluginsFromDir_SkipsSilently). slog's default writer holds
+	// fd 2 from init, so an accidental Warn must be asserted on the slog
+	// side, not via the stderr pipe.
+	if logged != "" {
+		t.Errorf("stderr must stay clean, got %q", logged)
 	}
-	if !strings.Contains(logged, "plugins: skip data: ") {
-		t.Errorf("want the data/ dir's skip line kept, got %q", logged)
-	}
-	if strings.Contains(logged, ".disabled") {
-		t.Errorf(".disabled must never be scanned or warned about, got %q", logged)
-	}
-	if strings.Contains(logged, "README.md") {
-		t.Errorf("a loose file must be skipped silently, got %q", logged)
+	if slogBuf.String() != "" {
+		t.Errorf("slog must stay silent for non-plugin entries, got %q", slogBuf.String())
 	}
 }

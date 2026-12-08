@@ -1,7 +1,10 @@
 package plugins
 
 import (
+	"bytes"
 	"encoding/json"
+	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -333,6 +336,119 @@ func TestPluginsDir(t *testing.T) {
 // ---------------------------------------------------------------------------
 // discoverPluginsFromDir paths
 // ---------------------------------------------------------------------------
+
+// The user's terminal must never see discovery noise: a directory without a
+// manifest (leftover checkout, the reserved data/ root) is not a plugin and
+// stays silent; only a manifest that exists but fails to load is a real
+// problem, and it surfaces through slog (the daemon log), not stderr.
+func TestDiscoverPluginsFromDir_SkipsSilently(t *testing.T) {
+	dir := t.TempDir()
+
+	good := filepath.Join(dir, "good-plugin")
+	if err := os.MkdirAll(good, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	manifest, err := json.Marshal(PluginManifest{Name: "good-plugin", Version: "1.0.0"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(good, "plugin.json"), manifest, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// The reserved plugin-data root sits beside the plugins. Even a stray
+	// manifest inside it must never mount as a plugin named "data".
+	dataDir := filepath.Join(dir, "data")
+	if err := os.MkdirAll(dataDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dataManifest, err := json.Marshal(PluginManifest{Name: "data", Version: "1.0.0"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dataDir, "plugin.json"), dataManifest, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dataDir, "some-plugin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Dotted entries are state: a manifest parked directly under .disabled/
+	// must never load — discovery does not recurse, so this is the only
+	// placement that gives the dot-prefix check an observable tooth.
+	parkedDir := filepath.Join(dir, ".disabled")
+	if err := os.MkdirAll(parkedDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	parkedManifest, err := json.Marshal(PluginManifest{Name: "parked", Version: "1.0.0"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(parkedDir, "plugin.json"), parkedManifest, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// A loose file is not a plugin either, and none of these may warn.
+	stray := filepath.Join(dir, "stray")
+	if err := os.WriteFile(stray, []byte("not a plugin"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// A leftover directory without a manifest is not a plugin.
+	if err := os.MkdirAll(filepath.Join(dir, "oh-my-claudecode"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// A manifest that exists but is broken is the only warn-worthy case.
+	broken := filepath.Join(dir, "broken")
+	if err := os.MkdirAll(broken, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(broken, "plugin.json"), []byte("{invalid"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var logBuf bytes.Buffer
+	prevLogger := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logBuf, nil)))
+	defer slog.SetDefault(prevLogger)
+
+	stderrR, stderrW, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	prevStderr := os.Stderr
+	os.Stderr = stderrW
+
+	got, discErr := discoverPluginsFromDir(dir)
+
+	os.Stderr = prevStderr
+	if err := stderrW.Close(); err != nil {
+		t.Fatal(err)
+	}
+	stderrOut, _ := io.ReadAll(stderrR)
+
+	if discErr != nil {
+		t.Fatalf("discoverPluginsFromDir() error: %v", discErr)
+	}
+	if len(got) != 1 || got[0].Name != "good-plugin" {
+		t.Fatalf("discovered = %v, want only good-plugin", names(got))
+	}
+	if stderrText := string(stderrOut); stderrText != "" {
+		t.Errorf("stderr must stay clean, got: %s", stderrText)
+	}
+	logged := logBuf.String()
+	if strings.Contains(logged, "data") || strings.Contains(logged, "oh-my-claudecode") || strings.Contains(logged, "stray") || strings.Contains(logged, "parked") {
+		t.Errorf("non-plugin entries must stay silent, log: %s", logged)
+	}
+	if !strings.Contains(logged, "broken") {
+		t.Errorf("broken manifest must be logged, log: %s", logged)
+	}
+}
+
+func names(plugins []*ResolvedPlugin) []string {
+	out := make([]string, len(plugins))
+	for i, p := range plugins {
+		out[i] = p.Name
+	}
+	return out
+}
 
 func TestDiscoverPluginsFromDir_NonExistent(t *testing.T) {
 	plugins, err := discoverPluginsFromDir("/nonexistent/path")

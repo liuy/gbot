@@ -11,6 +11,7 @@ package cron
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -268,8 +269,8 @@ func (m *Manager) loadInitial() {
 	if err := m.store.Remove(missedIDs); err != nil {
 		// The notification already told the user the tasks were removed; a
 		// failed removal means check() will fire them as normal overdue
-		// one-shots — degraded, not lost.
-		fmt.Fprintf(os.Stderr, "cron: remove missed tasks: %v\n", err)
+		// one-shots — degraded, not lost. Daemon log, not the terminal.
+		slog.Warn("cron: remove missed tasks", "error", err)
 	}
 }
 

@@ -12,6 +12,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -217,8 +219,12 @@ func PluginDataDir(pluginName string) string {
 
 func pluginDataRoot() string {
 	home, _ := os.UserHomeDir()
-	return filepath.Join(home, ".gbot", "plugins", "data")
+	return filepath.Join(home, ".gbot", "plugins", pluginDataDirName)
 }
+
+// pluginDataDirName reserves one entry beside the plugins: the plugin data
+// root. Discovery must never treat it as a plugin candidate.
+const pluginDataDirName = "data"
 
 // CacheDir returns the gbot cache directory (~/.gbot/cache/), same root as
 // pkg/media's Store so plugin artifacts share the 30-day LRU sweep. Same HOME
@@ -260,17 +266,22 @@ func discoverPluginsFromDir(dir string) ([]*ResolvedPlugin, error) {
 
 	var plugins []*ResolvedPlugin
 	for _, entry := range entries {
-		// Dotted entries are state, not plugins (.disabled/ markers); a
-		// non-dotted non-plugin dir keeps the warn-and-skip below.
-		if !entry.IsDir() || strings.HasPrefix(entry.Name(), ".") {
+		// Dotted entries are state (.disabled/ markers); the data root is
+		// reserved — neither is ever a plugin candidate.
+		if !entry.IsDir() || strings.HasPrefix(entry.Name(), ".") || entry.Name() == pluginDataDirName {
 			continue
 		}
 		pluginRoot := filepath.Join(dir, entry.Name())
 
 		plugin, err := LoadPlugin(pluginRoot)
 		if err != nil {
-			// Fail open: log and skip broken plugins.
-			fmt.Fprintf(os.Stderr, "plugins: skip %s: %v\n", entry.Name(), err)
+			// No manifest = not a plugin (a directory someone left there);
+			// only a manifest that exists but fails is a real problem, and
+			// it belongs in the daemon log, never on the user's terminal.
+			if errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
+			slog.Warn("plugins: skip", "name", entry.Name(), "error", err)
 			continue
 		}
 		plugins = append(plugins, plugin)

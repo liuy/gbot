@@ -1,6 +1,11 @@
 package cron
 
 import (
+	"bytes"
+	"io"
+	"log/slog"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -264,6 +269,66 @@ func TestAgedRecurringFinalFireThenDelete(t *testing.T) {
 	}
 	if !remaining["perm0001"] {
 		t.Error("permanent task was deleted despite the exemption")
+	}
+}
+
+// A failed missed-task removal is a daemon log event: it must surface through
+// slog (gbot.log), never as raw stderr on the user's terminal.
+func TestMissedRemoveFailureGoesToSlogNotStderr(t *testing.T) {
+	pinLocalCST(t)
+	dir := t.TempDir()
+	t0 := time.Date(2026, 11, 11, 10, 0, 0, 0, time.Local)
+	// The store's write path is deterministically broken on every platform
+	// and for root too: dir sits under a regular file, so MkdirAll in
+	// writeLocked fails ENOTDIR, while the seeded cache survives refresh
+	// (stat of the missing file never changes) and the missed scan still
+	// finds the task.
+	blocker := filepath.Join(t.TempDir(), "blocker")
+	if err := os.WriteFile(blocker, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	storeDir := filepath.Join(blocker, "sub")
+	task := Task{ID: "miss0099", Cron: "0 6 * * *", Prompt: "missed one-shot", CreatedAt: t0.Add(-7 * time.Hour).UnixMilli()}
+	m := NewManager(dir)
+	m.store = &Store{dir: storeDir, cached: []Task{task}, loaded: true, stat: statFile(filepath.Join(storeDir, tasksFileName))}
+	sink := &fakeSink{}
+	clock := newFakeClock(t0)
+	m.SetSink(sink)
+	m.SetNow(clock.Now)
+
+	var logBuf bytes.Buffer
+	prevLogger := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logBuf, nil)))
+	defer slog.SetDefault(prevLogger)
+
+	stderrR, stderrW, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	prevStderr := os.Stderr
+	os.Stderr = stderrW
+
+	startErr := m.Start()
+
+	os.Stderr = prevStderr
+	if err := stderrW.Close(); err != nil {
+		t.Fatal(err)
+	}
+	stderrOut, _ := io.ReadAll(stderrR)
+
+	if startErr != nil {
+		t.Fatalf("Start: %v", startErr)
+	}
+	t.Cleanup(m.Stop)
+	items := sink.recorded()
+	if len(items) != 1 {
+		t.Fatalf("Start enqueued %d items, want the missed notification", len(items))
+	}
+	if stderrText := string(stderrOut); stderrText != "" {
+		t.Errorf("stderr must stay clean, got: %s", stderrText)
+	}
+	if !strings.Contains(logBuf.String(), "remove missed") {
+		t.Errorf("failed removal must be logged via slog, log: %s", logBuf.String())
 	}
 }
 
