@@ -5,7 +5,7 @@ import {
   newAssistantMessage,
   newUserMessage,
 } from './model'
-import { agentToolDisplayName, extractAgentBrief, isCollapsibleBlock, timeDividerLabel, unwrapQueuedReminder, unwrapEnvelopeDisplay, classifyReminderMessage, cronReminderEnvelope, formatTokenCount, VOICE_MSG_MARKER, stripVoiceMarker, type ReminderRow } from './utils'
+import { agentToolDisplayName, extractAgentBrief, isCollapsibleBlock, timeDividerLabel, unwrapQueuedReminder, unwrapEnvelopeDisplay, classifyReminderMessage, cronReminderEnvelope, formatTokenCount, animateTokenValue, VOICE_MSG_MARKER, stripVoiceMarker, type ReminderRow } from './utils'
 import { initShareMenu, type ShareSource } from './share_menu'
 import { renderMarkdown } from './markdown'
 import { morphHtml } from './morph'
@@ -580,6 +580,11 @@ export function createChat(initial: { connected: boolean }): ChatHandles {
   }
   let progressHandles: ProgressDomHandles | null = null
   let progressUsage = { inputTokens: 0, outputTokens: 0, cacheRead: 0, cacheCreation: 0 }
+  // The displayed counters chase the targets proportionally each interval
+  // frame (animateTokenValue) instead of jumping on every event — TUI parity
+  // for the smooth climb. Snapshot paths (stats/takeover) snap them instead.
+  let displayedIn = 0
+  let displayedOut = 0
   // The turn's wire estimate of input tokens, shown until its usage event
   // lands. Held outside progressUsage so finalized query stats and takeover
   // baselines stay billed-only.
@@ -1318,6 +1323,8 @@ export function createChat(initial: { connected: boolean }): ChatHandles {
     committedToolCount = 0
     accumulatedThinkingMs = 0
     streamStartedAt = 0
+    displayedIn = 0
+    displayedOut = 0
   }
 
   const resetAllState = () => {
@@ -1503,7 +1510,14 @@ export function createChat(initial: { connected: boolean }): ChatHandles {
     if (!progressHandles) {
       progressHandles = appendProgressBar(streamContainer)
     }
+    // Seed the bar with the current usage; the interval animator owns ↑↓
+    // from the first frame on (sync its state so it never re-animates a
+    // value already on screen).
     setProgressBarUsage(progressHandles, displayedProgressUsage())
+    // Sync the animator with the interval's display formula (ledger + wire
+    // tokens for ↓), so it never re-animates or dips from what is on screen.
+    displayedIn = progressUsage.inputTokens + pendingInputEstimate
+    displayedOut = progressUsage.outputTokens + tokenRate().localTokens()
     refreshInterval = window.setInterval(() => {
       toolEntries.forEach((entry) => {
         if (entry.pendingBlock.state === 'running') {
@@ -1526,9 +1540,17 @@ export function createChat(initial: { connected: boolean }): ChatHandles {
           committedToolCount,
           progressUsage.outputTokens,
         )
+        // The counters are animator-owned during streaming: each frame the
+        // displayed values chase the targets proportionally (smooth climb,
+        // TUI parity) instead of jumping on every event.
+        const targetIn = progressUsage.inputTokens + pendingInputEstimate
+        const targetOut = progressUsage.outputTokens + tokenRate().localTokens()
+        displayedIn = animateTokenValue(displayedIn, targetIn)
+        displayedOut = animateTokenValue(displayedOut, targetOut)
+        writeSweepChars(progressHandles.inEl, '↑' + formatTokenCount(displayedIn))
         // Live ↓output: authoritative usage-so-far plus wire tokens since the
         // last usage event, so the counter moves during streaming.
-        writeSweepChars(progressHandles.outEl, '↓' + formatTokenCount(progressUsage.outputTokens + tokenRate().localTokens()))
+        writeSweepChars(progressHandles.outEl, '↓' + formatTokenCount(displayedOut))
         // null only while paused (tool execution): display 0.0 rather than
         // an em-dash (user preference — the dash reads as a visual glitch).
         writeSweepChars(progressHandles.rateEl, r !== null ? r.toFixed(1) + ' t/s' : '0.0 t/s')
@@ -1844,8 +1866,14 @@ export function createChat(initial: { connected: boolean }): ChatHandles {
         if (typeof e.input_estimate === 'number' && e.input_estimate > 0) {
           pendingInputEstimate = e.input_estimate
         }
+        // The estimate is new information: show it immediately and sync the
+        // animator so the next frame continues from what is on screen.
         if (streaming) {
-          if (progressHandles) setProgressBarUsage(progressHandles, displayedProgressUsage())
+          if (progressHandles) {
+            setProgressBarUsage(progressHandles, displayedProgressUsage())
+            displayedIn = progressUsage.inputTokens + pendingInputEstimate
+            displayedOut = progressUsage.outputTokens + tokenRate().localTokens()
+          }
           return
         }
         cleanupStreamingRefs()
@@ -2345,8 +2373,13 @@ export function createChat(initial: { connected: boolean }): ChatHandles {
             }
           }
         }
+        // Authoritative billed totals: write immediately (the reconcile keeps
+        // the animated sum continuous — billed replaces the wire tokens it
+        // subsumes) and sync the animator to what is now on screen.
         if (progressHandles) {
           setProgressBarUsage(progressHandles, displayedProgressUsage())
+          displayedIn = progressUsage.inputTokens + pendingInputEstimate
+          displayedOut = progressUsage.outputTokens + tokenRate().localTokens()
         }
         return
       }
@@ -2879,6 +2912,10 @@ export function createChat(initial: { connected: boolean }): ChatHandles {
         contextTotal = s.contextTotal ?? 0
         if (progressHandles) {
           setProgressBarUsage(progressHandles, progressUsage)
+          // Snapshot resync snaps the animator (authoritative truth, no
+          // re-animation of a number that just arrived).
+          displayedIn = progressUsage.inputTokens + pendingInputEstimate
+          displayedOut = progressUsage.outputTokens + tokenRate().localTokens()
         }
         return
       }
@@ -2933,6 +2970,10 @@ export function createChat(initial: { connected: boolean }): ChatHandles {
         contextTotal = msg.contextTotal ?? 0
         if (progressHandles) {
           setProgressBarUsage(progressHandles, progressUsage)
+          // Snapshot resync snaps the animator (authoritative truth, no
+          // re-animation of a number that just arrived).
+          displayedIn = progressUsage.inputTokens + pendingInputEstimate
+          displayedOut = progressUsage.outputTokens + tokenRate().localTokens()
         }
         return
       case 'config':

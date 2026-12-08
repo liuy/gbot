@@ -1636,7 +1636,9 @@ describe('chat integration', () => {
       dispatchEvents([{ type: 'text_delta', text: 'streamed chunk of text', tokens: 40 }])
       vi.advanceTimersByTime(1000)
     }
-    vi.advanceTimersByTime(200)
+    // The counters are animator-owned now: advance past the proportional
+    // convergence (~35 frames) so the displayed value equals the target.
+    vi.advanceTimersByTime(8000)
     expect(outEl()?.textContent).toBe('↓120')
 
     dispatchEvents([
@@ -3115,7 +3117,9 @@ describe('chat integration', () => {
     // Main usage reconciles the 120 local tokens; 30 more stream after it.
     dispatchEvents([{ type: 'usage', usage_event: { input_tokens: 10, output_tokens: 200 } }])
     dispatchEvents([{ type: 'text_delta', text: 'more text streams in', tokens: 30 }])
-    vi.advanceTimersByTime(200)
+    // Convergence frames for the proportional animator (zero cost on fake
+    // timers): displayed reaches the exact 230 target.
+    vi.advanceTimersByTime(8000)
     expect(outEl()?.textContent).toBe('↓230')
 
     // The sub-agent's output bills the shared ledger (200 + 50 = 250) but

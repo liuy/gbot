@@ -65,6 +65,17 @@ export function formatTokenCount(n: number): string {
   }
   return (n / (1024 * 1024 * 1024)).toFixed(1) + 'G'
 }
+// Moves displayed toward target by one 200ms frame; the step is a tenth of
+// the gap (floor 1), so any burst converges in ~1s instead of jumping or
+// crawling at a fixed step. Twin of pkg/tui/format.go animateTokenValue —
+// keep the two in sync (TUI parity for the usage counters).
+export function animateTokenValue(displayed: number, target: number): number {
+  if (displayed >= target) {
+    return target
+  }
+  const step = Math.max(Math.ceil((target - displayed) / 10), 1)
+  return Math.min(displayed + step, target)
+}
 
 // Formats a duration given a nanosecond value (toolOutput prefix-parse, thinking.duration).
 export function formatDurationNs(nanos: number): string {

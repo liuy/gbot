@@ -23,6 +23,7 @@ import {
   formatDuration,
   formatDurationNs,
   formatTokenCount,
+  animateTokenValue,
   positionAnchoredPopup,
   createPopupPanel,
   createAnchoredPopup,
@@ -1597,5 +1598,22 @@ describe('agentToolDisplayName', () => {
     expect(agentToolDisplayName('Agent', { subagent_type: '' })).toBe('Agent')
     expect(agentToolDisplayName('Agent', { subagent_type: 7 })).toBe('Agent')
     expect(agentToolDisplayName('Agent', { subagent_type: 'fork' })).toBe('Agent')
+  })
+})
+
+describe('animateTokenValue', () => {
+  it('moves a tenth of the gap per frame with a floor step of 1', () => {
+    expect(animateTokenValue(0, 5)).toBe(1)
+    expect(animateTokenValue(1000, 1500)).toBe(1050)
+    expect(animateTokenValue(1400, 1500)).toBe(1410)
+  })
+  it('converges in ~1s regardless of magnitude', () => {
+    // 4001-gap burst: step 401, straight past the 1000 mark
+    expect(animateTokenValue(999, 5000)).toBe(1400)
+  })
+  it('clamps exactly on the target and never regresses', () => {
+    expect(animateTokenValue(500, 500)).toBe(500)
+    expect(animateTokenValue(600, 500)).toBe(500)
+    expect(animateTokenValue(1400, 1402)).toBe(1401)
   })
 })
