@@ -4,16 +4,16 @@ import (
 	"github.com/liuy/gbot/pkg/types"
 )
 
-// animateTokenValue increments displayed toward target by one step.
-// <1000: +1 per tick. >=1000: +100 per tick (matches 0.1k display precision).
+// animateTokenValue moves displayed toward target by one frame. The step is
+// proportional to the gap (a tenth, floor 1): fixed steps read as "data
+// arrived but not updated" — a 300-token burst at 1/tick took 30s to show —
+// while the ratio keeps ~1s of smooth catch-up at any magnitude and clamps
+// exactly on the target.
 func animateTokenValue(displayed, target int) int {
 	if displayed >= target {
 		return target
 	}
-	step := 1
-	if displayed >= 1000 {
-		step = 100
-	}
+	step := max((target-displayed+9)/10, 1)
 	displayed += step
 	if displayed > target {
 		displayed = target

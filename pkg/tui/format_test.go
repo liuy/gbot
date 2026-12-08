@@ -168,19 +168,28 @@ func TestFormatRetryError_EmptyType(t *testing.T) {
 
 func TestAnimateTokenValue(t *testing.T) {
 	t.Parallel()
-	// Below 1000: step = 1
+	// Tiny gap: floor step of 1
 	got := animateTokenValue(0, 5)
 	if got != 1 {
 		t.Errorf("animateTokenValue(0,5) = %d, want 1", got)
 	}
-	// Above 1000: step = 100
+	// Proportional catch-up: a tenth of the gap per frame, so any burst
+	// converges in ~1s instead of crawling at a fixed step.
 	got = animateTokenValue(1000, 1500)
-	if got != 1100 {
-		t.Errorf("animateTokenValue(1000,1500) = %d, want 1100", got)
+	if got != 1050 {
+		t.Errorf("animateTokenValue(1000,1500) = %d, want 1050", got)
+	}
+	got = animateTokenValue(1400, 1500)
+	if got != 1410 {
+		t.Errorf("animateTokenValue(1400,1500) = %d, want 1410", got)
 	}
 	// Clamps to target
-	got = animateTokenValue(1400, 1500)
-	if got != 1500 {
-		t.Errorf("animateTokenValue(1400,1500) = %d, want 1500", got)
+	got = animateTokenValue(1400, 1400)
+	if got != 1400 {
+		t.Errorf("animateTokenValue(1400,1400) = %d, want 1400", got)
+	}
+	got = animateTokenValue(1400, 1402)
+	if got != 1401 {
+		t.Errorf("animateTokenValue(1400,1402) = %d, want 1401", got)
 	}
 }

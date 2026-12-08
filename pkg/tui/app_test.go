@@ -1427,8 +1427,10 @@ func TestApp_Update_StreamToolDelta_CountsChars(t *testing.T) {
 	delta := `{"content":"package main\nfunc main() {}"}`
 	app.Update(toolParamDeltaMsg{ID: "t1", Delta: delta, Summary: "main.go"})
 
-	if app.repl.ResponseCharCount() != len(delta) {
-		t.Errorf("responseCharCount = %d, want %d (tool delta chars not counted)", app.repl.ResponseCharCount(), len(delta))
+	// Tool param deltas feed the rate tracker like text deltas do: the live
+	// ↓output accumulator must move even while only tool parameters stream.
+	if app.repl.tokenRate.LocalTokens() == 0 {
+		t.Error("tool param deltas must feed the token rate accumulator")
 	}
 }
 
@@ -2021,9 +2023,10 @@ func TestApp_UpdateRepl_UsageMsg(t *testing.T) {
 	if app.repl.displayedInputTokens != 100 {
 		t.Errorf("displayedInputTokens = %d, want 100 (snap)", app.repl.displayedInputTokens)
 	}
-	// Output tokens should NOT snap — they animate via spinner tick
-	if app.repl.displayedOutputTokens != 0 {
-		t.Errorf("displayedOutputTokens = %d, want 0 (not yet animated)", app.repl.displayedOutputTokens)
+	// Output tokens snap with the usage event too (wui parity): the billed
+	// total is authoritative and a tick crawl reads as stale data.
+	if app.repl.displayedOutputTokens != 50 {
+		t.Errorf("displayedOutputTokens = %d, want 50 (snap)", app.repl.displayedOutputTokens)
 	}
 }
 
@@ -3098,8 +3101,9 @@ func TestSpinnerE2E_OutputAnimatesDuringStream(t *testing.T) {
 	// Receive text chunks
 	app.Update(textDeltaMsg{Text: "Hello "})
 	app.Update(textDeltaMsg{Text: "world, this is a long response with many tokens"})
-	// responseCharCount = len("Hello ") + len("world, this is a long response with many tokens")
-	expectedEstimate := app.repl.ResponseCharCount() / 4
+	// These deltas carry no wire tokens → the estimator fallback feeds the
+	// live accumulator; the tick animates toward it, never past it.
+	liveTarget := app.repl.tokenRate.LocalTokens()
 
 	// Before any tick, displayedOutputTokens is still 0
 	if app.repl.displayedOutputTokens != 0 {
@@ -3111,8 +3115,8 @@ func TestSpinnerE2E_OutputAnimatesDuringStream(t *testing.T) {
 	if app.repl.displayedOutputTokens == 0 {
 		t.Error("displayedOutputTokens should increment on tick")
 	}
-	if app.repl.displayedOutputTokens > expectedEstimate {
-		t.Errorf("displayedOutputTokens = %d, should not exceed estimate %d", app.repl.displayedOutputTokens, expectedEstimate)
+	if app.repl.displayedOutputTokens > liveTarget {
+		t.Errorf("displayedOutputTokens = %d, should not exceed target %d", app.repl.displayedOutputTokens, liveTarget)
 	}
 
 	// More chunks + ticks → keeps growing
@@ -3204,15 +3208,10 @@ func TestSpinnerE2E_SecondQueryResetsCounters(t *testing.T) {
 	app.status.usage.OutputTokens = 50
 	app.repl.displayedInputTokens = 100
 	app.repl.displayedOutputTokens = 50
-	app.repl.SetResponseCharCount(200)
 	app.repl.FinishStream(nil)
-
 	// Verify first query left state
 	if app.repl.displayedInputTokens != 100 {
 		t.Errorf("after first query, displayedInputTokens = %d, want 100", app.repl.displayedInputTokens)
-	}
-	if app.repl.ResponseCharCount() == 0 {
-		t.Error("responseCharCount should be non-zero after first query")
 	}
 
 	// Second query — should reset all counters
@@ -3222,9 +3221,6 @@ func TestSpinnerE2E_SecondQueryResetsCounters(t *testing.T) {
 	}
 	if app.repl.displayedOutputTokens != 0 {
 		t.Errorf("displayedOutputTokens = %d, want 0 after second submit", app.repl.displayedOutputTokens)
-	}
-	if app.repl.ResponseCharCount() != 0 {
-		t.Errorf("responseCharCount = %d, want 0 after second submit", app.repl.ResponseCharCount())
 	}
 	if app.repl.inputTokenTarget <= 0 {
 		t.Errorf("inputTokenTarget = %d, want > 0 after second submit", app.repl.inputTokenTarget)
@@ -3510,10 +3506,10 @@ func TestPrettyJSON_MarshalIndentError(t *testing.T) {
 
 func TestAnimateTokenValue_Under1000(t *testing.T) {
 	t.Parallel()
-	// Increments by 1 when displayed < 1000
+	// Floor step of 1 for tiny gaps
 	got := animateTokenValue(0, 100)
-	if got != 1 {
-		t.Errorf("animateTokenValue(0, 100) = %d, want 1", got)
+	if got != 10 {
+		t.Errorf("animateTokenValue(0, 100) = %d, want 10", got)
 	}
 	got = animateTokenValue(99, 100)
 	if got != 100 {
@@ -3523,14 +3519,14 @@ func TestAnimateTokenValue_Under1000(t *testing.T) {
 
 func TestAnimateTokenValue_Over1000(t *testing.T) {
 	t.Parallel()
-	// Increments by 100 (0.1k) when displayed >= 1000
+	// Proportional step: a tenth of the gap per frame, floor 1.
 	got := animateTokenValue(1000, 2000)
 	if got != 1100 {
 		t.Errorf("animateTokenValue(1000, 2000) = %d, want 1100", got)
 	}
 	got = animateTokenValue(1950, 2000)
-	if got != 2000 {
-		t.Errorf("animateTokenValue(1950, 2000) = %d, want 2000 (clamps to target)", got)
+	if got != 1955 {
+		t.Errorf("animateTokenValue(1950, 2000) = %d, want 1955", got)
 	}
 }
 
@@ -3552,15 +3548,15 @@ func TestAnimateTokenValue_ExceedsTarget(t *testing.T) {
 
 func TestAnimateTokenValue_CrossThreshold(t *testing.T) {
 	t.Parallel()
-	// 999 → 1000 step is +1 (still under 1000)
+	// Step depends on the gap, not on the displayed value's magnitude:
+	// 999→5000 gap 4001 → step 401, straight past the 1000 mark.
 	got := animateTokenValue(999, 5000)
-	if got != 1000 {
-		t.Errorf("animateTokenValue(999, 5000) = %d, want 1000", got)
+	if got != 1400 {
+		t.Errorf("animateTokenValue(999, 5000) = %d, want 1400", got)
 	}
-	// 1000 → 1100 step is +100
 	got = animateTokenValue(1000, 5000)
-	if got != 1100 {
-		t.Errorf("animateTokenValue(1000, 5000) = %d, want 1100", got)
+	if got != 1400 {
+		t.Errorf("animateTokenValue(1000, 5000) = %d, want 1400", got)
 	}
 }
 
@@ -3584,25 +3580,27 @@ func TestApp_Update_SpinnerTick_AnimatesTokens(t *testing.T) {
 	app.repl.StartStreamingForTest()
 	app.spinner.Start()
 	app.status.usage.InputTokens = 100
-	app.repl.SetResponseCharCount(800) // estimate = 200 output tokens
-
+	// Wire tokens accumulate into the live ↓output target (the engine's
+	// per-delta counts, not a chars/4 estimate).
+	app.repl.AddResponseChars("streamed output", 200)
 	app.Update(spinnerTickMsg{})
-	if app.repl.displayedInputTokens != 1 {
-		t.Errorf("displayedInputTokens = %d, want 1", app.repl.displayedInputTokens)
+	// Proportional step: a tenth of the gap per frame (floor 1).
+	if app.repl.displayedInputTokens != 10 {
+		t.Errorf("displayedInputTokens = %d, want 10", app.repl.displayedInputTokens)
 	}
-	if app.repl.displayedOutputTokens != 1 {
-		t.Errorf("displayedOutputTokens = %d, want 1", app.repl.displayedOutputTokens)
+	if app.repl.displayedOutputTokens != 20 {
+		t.Errorf("displayedOutputTokens = %d, want 20", app.repl.displayedOutputTokens)
 	}
 
-	// Tick several times — should keep incrementing
+	// Tick several times — keeps converging toward the targets
 	for range 5 {
 		app.Update(spinnerTickMsg{})
 	}
-	if app.repl.displayedInputTokens != 6 {
-		t.Errorf("after 6 ticks, displayedInputTokens = %d, want 6", app.repl.displayedInputTokens)
+	if app.repl.displayedInputTokens != 49 {
+		t.Errorf("after 6 ticks, displayedInputTokens = %d, want 49", app.repl.displayedInputTokens)
 	}
-	if app.repl.displayedOutputTokens != 6 {
-		t.Errorf("after 6 ticks, displayedOutputTokens = %d, want 6", app.repl.displayedOutputTokens)
+	if app.repl.displayedOutputTokens != 95 {
+		t.Errorf("after 6 ticks, displayedOutputTokens = %d, want 95", app.repl.displayedOutputTokens)
 	}
 }
 
@@ -3617,7 +3615,6 @@ func TestApp_HandleSubmitRepl_ResetsDisplayedTokens(t *testing.T) {
 	app.height = 24
 	app.repl.displayedInputTokens = 500
 	app.repl.displayedOutputTokens = 500
-	app.repl.SetResponseCharCount(999)
 
 	app.handleSubmitRepl("test")
 	if app.repl.displayedInputTokens != 0 {
@@ -3625,9 +3622,6 @@ func TestApp_HandleSubmitRepl_ResetsDisplayedTokens(t *testing.T) {
 	}
 	if app.repl.displayedOutputTokens != 0 {
 		t.Errorf("displayedOutputTokens = %d, want 0", app.repl.displayedOutputTokens)
-	}
-	if app.repl.ResponseCharCount() != 0 {
-		t.Errorf("responseCharCount = %d, want 0", app.repl.ResponseCharCount())
 	}
 	// Should have set an input token target estimate
 	if app.repl.inputTokenTarget <= 0 {
@@ -7421,14 +7415,11 @@ func TestRetryView_AutoHideWhenStreaming(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
 		name            string
-		responseChars   int
 		thinkingActive  bool
 		shouldShowRetry bool
 	}{
-		{"no response yet", 0, false, true},
-		{"text started", 10, false, true},
-		{"thinking started", 0, true, false},
-		{"both active", 10, true, false},
+		{"no response yet", false, true},
+		{"thinking started", true, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -7442,7 +7433,6 @@ func TestRetryView_AutoHideWhenStreaming(t *testing.T) {
 			app.retryRemaining = 5 * time.Second
 			app.retryStart = time.Now() // REAL-TIME: retry countdown
 			app.retryErrorType = string(types.RetryErrorStreamInterrupted)
-			app.repl.SetResponseCharCount(tt.responseChars)
 			if tt.thinkingActive {
 				app.repl.StartThinkingAtForTest(time.Now()) // REAL-TIME: anchors thinkingStart assertion
 			}
@@ -10150,5 +10140,42 @@ func TestApp_UpdateRepl_ToolStartLogsIdentity(t *testing.T) {
 		if !strings.Contains(logged, want) {
 			t.Errorf("tool_start log missing %s, got:\n%s", want, logged)
 		}
+	}
+}
+
+// The usage event is authoritative: displayed ↓output must snap to the billed
+// total the moment it lands (wui parity) — no multi-second tick crawl — and
+// the wire-token accumulator reconciles so the sum stays continuous.
+func TestApp_UsageMsg_SnapsDisplayedOutputTokens(t *testing.T) {
+	t.Parallel()
+	app := newTestApp(&tuiMockProvider{})
+	app.repl.StartQuery()
+	// Stream deltas moved the wire accumulator before any usage landed.
+	app.repl.AddResponseChars("streamed text", 40)
+	if got := app.repl.tokenRate.LocalTokens(); got != 40 {
+		t.Fatalf("pre-usage LocalTokens = %d, want 40", got)
+	}
+	app.updateRepl(usageMsg{InputTokens: 500, OutputTokens: 100})
+	// Snapped: billed 100 replaces the 40 wire tokens (no double count).
+	if got := app.repl.displayedOutputTokens; got != 100 {
+		t.Fatalf("displayedOutputTokens after usage = %d, want 100 (snap, not crawl)", got)
+	}
+	if got := app.repl.outputTokenTarget; got != 100 {
+		t.Fatalf("outputTokenTarget = %d, want 100", got)
+	}
+	if got := app.repl.tokenRate.LocalTokens(); got != 0 {
+		t.Fatalf("LocalTokens after reconcile = %d, want 0", got)
+	}
+	// Sub-agent usage bills into the same totals; its own wire tokens stay in
+	// the accumulator (only main-engine usage reconciles — wui parity), so
+	// the display reads billed 150 + 7 still-live wire tokens.
+	agent := &types.AgentMeta{ParentToolUseID: "call_x"}
+	app.repl.AddResponseChars("sub deltas", 7)
+	app.updateRepl(usageMsg{InputTokens: 10, OutputTokens: 50, Agent: agent})
+	if got := app.repl.displayedOutputTokens; got != 157 {
+		t.Fatalf("displayedOutputTokens after agent usage = %d, want 157 (150 billed + 7 live wire)", got)
+	}
+	if got := app.repl.tokenRate.LocalTokens(); got != 7 {
+		t.Fatalf("LocalTokens must survive agent usage, got %d", got)
 	}
 }

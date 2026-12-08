@@ -34,7 +34,7 @@ import (
 //
 // All streaming UI state lives here — not on App — so it travels with the
 // engine it belongs to. App reads via accessors (StreamingStart, IsThinking,
-// ResponseCharCount, TokenRate, etc.) on the active engine's ReplState.
+// TokenRate, etc.) on the active engine's ReplState.
 // switchEngine just rebinds a.repl; no per-field restoration needed.
 type ReplState struct {
 	mu        sync.RWMutex
@@ -58,7 +58,6 @@ type ReplState struct {
 	// Streaming progress metrics. Maintained by the active path on
 	// text/usage events; drain fn maintains them on the same events for
 	// background engines so switchEngine needs no restoration.
-	responseCharCount     int
 	tokenRate             *TokenRate
 	outputTokenTarget     int
 	inputTokenTarget      int
@@ -219,7 +218,6 @@ func (s *ReplState) StartQuery() {
 	s.thinkingActive = false
 	s.thinkingStart = time.Time{}
 	s.thinkingDuration = 0
-	s.responseCharCount = 0
 	if s.tokenRate != nil {
 		s.tokenRate.Reset()
 	}
@@ -274,7 +272,6 @@ func (s *ReplState) ResetStreamingUIState() {
 	s.streamingStart = time.Time{}
 	s.thinkingActive = false
 	s.thinkingStart = time.Time{}
-	s.responseCharCount = 0
 	if s.tokenRate != nil {
 		s.tokenRate.Reset()
 	}
@@ -515,32 +512,16 @@ func (s *ReplState) ThinkingDuration() time.Duration {
 	return s.thinkingDuration
 }
 
-// ResponseCharCount returns the count of streamed output characters in
-// the current query. Drives the "X chars" progress display.
-func (s *ReplState) ResponseCharCount() int {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return s.responseCharCount
-}
-
-// AddResponseChars adds n to the response character counter and the
-// token rate tracker. Called on text/tool-param deltas. tokens is the
-// engine-attached estimate (0 → Add falls back to local estimation).
+// AddResponseChars feeds a text delta into the token rate tracker (the wire
+// tokens drive both t/s and the live ↓output accumulator). Called on
+// text/tool-param deltas. tokens is the engine-attached estimate (0 → Add
+// falls back to local estimation).
 func (s *ReplState) AddResponseChars(text string, tokens int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.responseCharCount += len(text)
 	if s.tokenRate != nil {
 		s.tokenRate.Add(text, tokens)
 	}
-}
-
-// SetResponseCharCount replaces the response character counter. Used by
-// tests that need to inject a known value for animation logic.
-func (s *ReplState) SetResponseCharCount(n int) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.responseCharCount = n
 }
 
 // TokenRate returns the underlying *TokenRate for direct method calls
@@ -1214,12 +1195,18 @@ func (a *App) updateRepl(msg tea.Msg) (bool, tea.Cmd) {
 		// while that turn is still in flight, so its estimate must survive it.
 		if m.Agent == nil {
 			a.repl.pendingTurnEstimate = 0
+			// The billed output now covers the wire tokens: drop the local
+			// accumulator so ↓output does not double-count (wui parity).
+			a.repl.tokenRate.ReconcileLocal()
 		}
 		// Input tokens arrive all at once — snap immediately
 		targetIn := a.status.usage.TotalInputTokens() + a.repl.pendingTurnEstimate
 		a.repl.displayedInputTokens = targetIn
 		a.repl.inputTokenTarget = targetIn
 		a.repl.outputTokenTarget = a.status.usage.OutputTokens
+		// Output snaps too: the usage event is authoritative, and crawling
+		// there by animation steps reads as "data arrived but not updated".
+		a.repl.displayedOutputTokens = a.repl.outputTokenTarget + a.repl.tokenRate.LocalTokens()
 		contextSize := m.InputTokens + m.CacheReadInputTokens + m.CacheCreationInputTokens + m.OutputTokens
 		a.status.SetContext(contextSize, a.engine.ContextWindow())
 		slog.Info("tui:usage", "delta_in", m.InputTokens, "delta_out", m.OutputTokens, "context_size", contextSize, "total_in", a.status.usage.TotalInputTokens(), "total_out", a.status.usage.OutputTokens, "cache_read", a.status.usage.CacheReadInputTokens, "cache_creation", a.status.usage.CacheCreationInputTokens)
@@ -1451,7 +1438,7 @@ func (a *App) updateRepl(msg tea.Msg) (bool, tea.Cmd) {
 			// and usage fold it in), so the billed term stays billed-only.
 			target := max(a.status.usage.TotalInputTokens(), a.repl.inputTokenTarget)
 			a.repl.displayedInputTokens = animateTokenValue(a.repl.displayedInputTokens, target)
-			outputTarget := max(a.repl.ResponseCharCount()/4, a.repl.outputTokenTarget)
+			outputTarget := a.repl.outputTokenTarget + a.repl.TokenRate().LocalTokens()
 			a.repl.displayedOutputTokens = animateTokenValue(a.repl.displayedOutputTokens, outputTarget)
 
 			// (no quota fetch here — quota is only refreshed on demand by

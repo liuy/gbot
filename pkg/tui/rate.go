@@ -59,6 +59,11 @@ type TokenRate struct {
 	// gap is skipped, not decayed through).
 	paused bool
 
+	// Wire tokens received since the last usage event. The streaming display
+	// reads billed + local so ↓output moves between billed updates; the main
+	// engine's usage event reconciles it to zero (wui parity).
+	local int
+
 	// Cumulative tracking for query-end average.
 	// totalStreamingNs sums the wall-clock duration of each burst
 	// (Pause-time - curBurstStart per burst; the open burst runs to its
@@ -96,9 +101,33 @@ func (r *TokenRate) Clear() {
 	}
 	r.advancedTo = time.Time{}
 	r.paused = false
+	r.local = 0
 	r.totalStreamingNs = 0
 	r.curBurstStart = time.Time{}
 	r.lastSampleTs = time.Time{}
+}
+
+// LocalTokens returns the wire tokens received since the last usage event.
+// Nil-safe like the rest of the API.
+func (r *TokenRate) LocalTokens() int {
+	if r == nil {
+		return 0
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.local
+}
+
+// ReconcileLocal zeroes the wire-token accumulator: the usage event's
+// authoritative output count now includes those tokens. The rate sums are
+// untouched (they feed t/s, not the counter).
+func (r *TokenRate) ReconcileLocal() {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.local = 0
 }
 
 // Add records tokens received at the current time. tokens is the engine's
@@ -135,6 +164,7 @@ func (r *TokenRate) Add(text string, tokens int) {
 	for k := range r.sums {
 		r.sums[k].tokens += float64(tokens)
 	}
+	r.local += tokens
 
 	// Bursts are delimited by Pause (message boundaries), not by a sample
 	// gap: a mid-message thinking stall is message span (omp runs stream

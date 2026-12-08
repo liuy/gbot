@@ -311,9 +311,6 @@ func TestResetDisplayState(t *testing.T) {
 	if a.repl.StreamingStart() != (time.Time{}) {
 		t.Errorf("progressStart = %v, want zero", a.repl.StreamingStart())
 	}
-	if a.repl.ResponseCharCount() != 0 {
-		t.Errorf("responseCharCount = %d, want 0", a.repl.ResponseCharCount())
-	}
 	if a.repl.displayedInputTokens != 0 {
 		t.Errorf("displayedInputTokens = %d, want 0", a.repl.displayedInputTokens)
 	}

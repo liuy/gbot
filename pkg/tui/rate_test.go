@@ -824,3 +824,38 @@ func TestTokenRate_NowFnControlsAddAndRate(t *testing.T) {
 		t.Errorf("Rate() after seam advance to +12s = %.1f, want < %.1f (decayed by wall time)", rate2, prev)
 	}
 }
+
+// The local accumulator carries wire tokens since the last usage event so the
+// streaming ↓output display moves between billed updates (wui parity: the
+// display reads billed + local; the usage event reconciles local to zero).
+func TestTokenRate_LocalAccumulator(t *testing.T) {
+	t.Parallel()
+	r := NewTokenRate()
+	if r.LocalTokens() != 0 {
+		t.Fatalf("fresh LocalTokens() = %d, want 0", r.LocalTokens())
+	}
+	r.Add("hello", 10)
+	r.Add("world", 5)
+	if got := r.LocalTokens(); got != 15 {
+		t.Fatalf("LocalTokens() after adds = %d, want 15", got)
+	}
+	// A text-only delta (tokens <= 0) falls back to the local estimate; the
+	// accumulator must still move, not silently drop the delta.
+	r.Add("我们正在流式输出的中文内容", 0)
+	if got := r.LocalTokens(); got <= 15 {
+		t.Fatalf("LocalTokens() after estimated delta = %d, want > 15", got)
+	}
+	r.ReconcileLocal()
+	if got := r.LocalTokens(); got != 0 {
+		t.Fatalf("LocalTokens() after reconcile = %d, want 0", got)
+	}
+	// The reconcile only zeroes the accumulator — the rate sums survive.
+	r.Add("post", 4)
+	if got := r.LocalTokens(); got != 4 {
+		t.Fatalf("LocalTokens() post-reconcile add = %d, want 4", got)
+	}
+	r.Reset()
+	if got := r.LocalTokens(); got != 0 {
+		t.Fatalf("LocalTokens() after Reset = %d, want 0", got)
+	}
+}

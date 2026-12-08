@@ -73,11 +73,11 @@ func TestUsageMsg_BackgroundJobIgnored_EstimateSurvives(t *testing.T) {
 	}
 
 	// The spinner tick animates toward max(billed, target) = the 700 target:
-	// step 1 below 1000, so one tick reads 301 — climbing toward the estimate,
-	// never dragged down to billed-only.
+	// proportional step (a tenth of the gap, floor 1) reads 340 — climbing
+	// toward the estimate, never dragged down to billed-only.
 	app.updateRepl(spinnerTickMsg{})
-	if got := app.repl.displayedInputTokens; got != 301 {
-		t.Errorf("displayedInputTokens = %d, want 301 after the tick (animating toward 700, no drop)", got)
+	if got := app.repl.displayedInputTokens; got != 340 {
+		t.Errorf("displayedInputTokens = %d, want 340 after the tick (animating toward 700, no drop)", got)
 	}
 
 	// The main engine's own usage covers turn 2: the estimate retires and the
