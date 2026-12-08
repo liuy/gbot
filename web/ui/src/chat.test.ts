@@ -743,6 +743,8 @@ describe('chat integration', () => {
   })
 
   it('turn_start estimate drives ↑input before usage arrives', () => {
+    // The estimate is animated (TUI parity), not snapped.
+    vi.useFakeTimers()
     mount()
     dispatch({ type: 'connect_status', connected: true })
     setTextarea('q')
@@ -751,9 +753,16 @@ describe('chat integration', () => {
       { type: 'query_start' },
       { type: 'turn_start', input_estimate: 1234 },
     ])
+    // One frame shows the proportional step (ceil(1234/10) = 124), pinning
+    // the climb: a snap regression would render the full target instantly.
     const inEl = Array.from(document.querySelectorAll('span')).find((s) =>
       s.textContent?.startsWith('↑'),
     )
+    vi.advanceTimersByTime(200)
+    expect(inEl?.textContent).toBe('↑124')
+    // The estimate climbs toward the estimate value (the tail is absorbed by
+    // the 0.1k rounding, which is why 8000ms lands on "1.2k").
+    vi.advanceTimersByTime(8000)
     expect(inEl?.textContent).toBe('↑1.2k')
 
     // Billed usage replaces the estimate instead of adding to it:
@@ -762,9 +771,11 @@ describe('chat integration', () => {
       { type: 'usage', usage_event: { input_tokens: 1000, output_tokens: 20, cache_read_input_tokens: 300 } },
     ])
     expect(inEl?.textContent).toBe('↑1.3k')
+    vi.useRealTimers()
   })
 
   it('turn_start estimate accumulates over turns and never double-counts', () => {
+    vi.useFakeTimers()
     mount()
     dispatch({ type: 'connect_status', connected: true })
     setTextarea('q')
@@ -773,19 +784,23 @@ describe('chat integration', () => {
       { type: 'query_start' },
       { type: 'turn_start', input_estimate: 1000 },
       { type: 'usage', usage_event: { input_tokens: 1000, output_tokens: 500 } },
-      // Turn 2 estimates ride on the billed turn 1: 1000 + 2000 = 3000.
+      // The estimate subsumes the billed past (tui max semantics): turn 2's
+      // request total 2000 supersedes turn 1's billed 1000 — no doubling.
       { type: 'turn_start', input_estimate: 2000 },
     ])
+    vi.advanceTimersByTime(16000)
     const inEl = Array.from(document.querySelectorAll('span')).find((s) =>
       s.textContent?.startsWith('↑'),
     )
-    expect(inEl?.textContent).toBe('↑2.9k')
+    expect(inEl?.textContent).toBe('↑2.0k')
 
-    // Turn 2's billed 2048 replaces its 2000 estimate: 1000 + 2048 = 3048.
+    // Turn 2's billed 2048 lands on the accumulated ledger (1000 + 2048):
+    // the ledger is the cumulative truth once the estimate retires.
     dispatchEvents([
       { type: 'usage', usage_event: { input_tokens: 2048, output_tokens: 1000 } },
     ])
     expect(inEl?.textContent).toBe('↑3.0k')
+    vi.useRealTimers()
   })
 
   it('sub-agent turn_start estimate leaves ↑input alone', () => {
@@ -811,6 +826,7 @@ describe('chat integration', () => {
   })
 
   it('job-tagged usage is stripped: the mainline estimate and totals stay untouched', () => {
+    vi.useFakeTimers()
     mount()
     dispatch({ type: 'connect_status', connected: true })
     setTextarea('q')
@@ -819,13 +835,14 @@ describe('chat integration', () => {
       { type: 'query_start' },
       { type: 'turn_start', input_estimate: 300 },
       { type: 'usage', usage_event: { input_tokens: 300, output_tokens: 20 } },
-      // Turn 2's estimate rides on turn 1's billed input: 300 + 400 = 700.
+      // Turn 2's estimate subsumes turn 1's billed input (max semantics).
       { type: 'turn_start', input_estimate: 400 },
     ])
+    vi.advanceTimersByTime(12000)
     const inEl = Array.from(document.querySelectorAll('span')).find((s) =>
       s.textContent?.startsWith('↑'),
     )
-    expect(inEl?.textContent).toBe('↑700')
+    expect(inEl?.textContent).toBe('↑400')
     const outEl = Array.from(document.querySelectorAll('span')).find((s) =>
       s.textContent?.startsWith('↓'),
     )
@@ -841,11 +858,11 @@ describe('chat integration', () => {
         agent: { parent_tool_use_id: 'agent-1', agent_type: 'Explorer', depth: 1, job_id: 'agent-9' },
       },
     ])
-    expect(inEl?.textContent).toBe('↑700')
+    expect(inEl?.textContent).toBe('↑400')
     expect(outEl?.textContent).toBe(outBefore)
 
     // Sync sub-agent usage still accumulates into the mainline totals:
-    // billed 300 + 111 with the 400 estimate riding on top.
+    // billed 300 + 111 = 411, past the 400 estimate.
     dispatchEvents([
       {
         type: 'usage',
@@ -853,7 +870,8 @@ describe('chat integration', () => {
         agent: { parent_tool_use_id: 'agent-1', agent_type: 'Explorer', depth: 1 },
       },
     ])
-    expect(inEl?.textContent).toBe('↑811')
+    expect(inEl?.textContent).toBe('↑411')
+    vi.useRealTimers()
   })
 
   it('bare turn_start estimate reaches ↑input via initStreaming', () => {
@@ -3122,13 +3140,13 @@ describe('chat integration', () => {
     vi.advanceTimersByTime(8000)
     expect(outEl()?.textContent).toBe('↓230')
 
-    // The sub-agent's output bills the shared ledger (200 + 50 = 250) but
-    // must not zero the main agent's 30 in-flight local tokens: the next
-    // tick keeps 280 instead of dipping back to the bare ledger 250.
+    // The sub-agent's output bills the shared ledger (200 + 50 = 250) and
+    // the main agent's 30 in-flight local tokens stay in the display
+    // formula (250 + 30 = 280) — no dip to the bare ledger, ever.
     dispatchEvents([
       { type: 'usage', usage_event: { input_tokens: 500, output_tokens: 50 }, agent: { parent_tool_use_id: 'tu-1', agent_type: 'sub', depth: 1 } },
     ])
-    expect(outEl()?.textContent).toBe('↓250')
+    expect(outEl()?.textContent).toBe('↓280')
     vi.advanceTimersByTime(200)
     expect(outEl()?.textContent).toBe('↓280')
     vi.useRealTimers()
@@ -9793,3 +9811,137 @@ describe('agent brief fold bar + quote integration', () => {
   })
 })
 
+
+// Black-box: the full agent loop (think → tool → reply, two tool rounds) must
+// keep ↑input cumulative the whole way — no event in the sequence may zero or
+// restart it. Guards the "input 清零" regression the user hit live.
+it('input stays cumulative across think/tool/reply rounds', () => {
+  vi.useFakeTimers()
+  mount()
+  dispatch({ type: 'connect_status', connected: true })
+  setTextarea('q')
+  pressEnter()
+  const inEl = () =>
+    Array.from(document.querySelectorAll('span')).find(
+      (s) => s.textContent?.startsWith('↑'),
+    ) as HTMLElement
+  const expectIn = (want: string) => {
+    expect(inEl()?.textContent).toBe(want)
+  }
+  dispatchEvents([
+    { type: 'query_start' },
+    { type: 'turn_start', input_estimate: 300 },
+    { type: 'thinking_start' },
+    { type: 'thinking_delta', text: 'thinking', tokens: 10 },
+    { type: 'thinking_end' },
+    { type: 'tool_start', tool_use: { id: 't-1', name: 'Bash' } },
+  ])
+  vi.advanceTimersByTime(16000)
+  expectIn('↑300')
+  dispatchEvents([
+    { type: 'tool_end', tool_result: { tool_use_id: 't-1', display_output: 'ok' } },
+    { type: 'usage', usage_event: { input_tokens: 300, output_tokens: 20 } },
+  ])
+  expectIn('↑300')
+  dispatchEvents([
+    { type: 'turn_start', input_estimate: 400 },
+    { type: 'text_delta', text: 'partial answer', tokens: 30 },
+    { type: 'tool_start', tool_use: { id: 't-2', name: 'Read' } },
+  ])
+  vi.advanceTimersByTime(16000)
+  expectIn('↑400')
+  dispatchEvents([
+    { type: 'tool_end', tool_result: { tool_use_id: 't-2', display_output: 'file' } },
+    { type: 'usage', usage_event: { input_tokens: 400, output_tokens: 30 } },
+  ])
+  expectIn('↑700')
+  dispatchEvents([
+    { type: 'turn_start', input_estimate: 100 },
+    { type: 'text_delta', text: 'final reply', tokens: 50 },
+  ])
+  vi.advanceTimersByTime(16000)
+  // max(ledger 700, estimate 100): the estimate no longer subsumes the past.
+  expectIn('↑700')
+  dispatchEvents([{ type: 'usage', usage_event: { input_tokens: 100, output_tokens: 50 } }])
+  expectIn('↑800')
+  dispatchEvents([{ type: 'query_end', aborted: false }])
+  vi.useRealTimers()
+})
+
+// The ↑input target is total-input scale: the turn_start estimate is the
+// NEXT request's full input (cache read included), and the usage ledger's
+// cacheRead must ride in the snap too — otherwise every usage event crashes
+// the counter from ~348k down to the ~2k delta and it re-climbs (the user's
+// "每次 snap 后从 0 开始加").
+it('input rides the total-input scale: estimate and cache-aware snap', () => {
+  vi.useFakeTimers()
+  mount()
+  dispatch({ type: 'connect_status', connected: true })
+  setTextarea('q')
+  pressEnter()
+  const inEl = () =>
+    Array.from(document.querySelectorAll('span')).find(
+      (s) => s.textContent?.startsWith('↑'),
+    ) as HTMLElement
+  dispatchEvents([
+    { type: 'query_start' },
+    { type: 'turn_start', input_estimate: 348457 },
+  ])
+  vi.advanceTimersByTime(60000)
+  expect(inEl()?.textContent).toBe('↑340.3k')
+  // Billed total (1910 + 346560 cache read = 348470) snaps at the same
+  // scale — the counter must NOT crash to the bare delta (↑1.9k).
+  dispatchEvents([
+    { type: 'usage', usage_event: { input_tokens: 1910, output_tokens: 217, cache_read_input_tokens: 346560 } },
+  ])
+  expect(inEl()?.textContent).toBe('↑340.3k')
+  // Next turn's estimate rides slightly ahead of the billed total.
+  dispatchEvents([{ type: 'turn_start', input_estimate: 348705 }])
+  vi.advanceTimersByTime(60000)
+  expect(inEl()?.textContent).toBe('↑340.5k')
+  // Turn 2's billed re-read accumulates: 1910+284+346560+348416 = 697170.
+  dispatchEvents([
+    { type: 'usage', usage_event: { input_tokens: 284, output_tokens: 56, cache_read_input_tokens: 348416 } },
+  ])
+  expect(inEl()?.textContent).toBe('↑680.8k')
+  vi.useRealTimers()
+})
+
+// The ↑input target is total-input scale: the turn_start estimate is the
+// NEXT request's full input (cache read included), and the usage ledger's
+// cacheRead must ride in the snap too — otherwise every usage event crashes
+// the counter from ~348k down to the ~2k delta and it re-climbs (the user's
+// "每次 snap 后从 0 开始加").
+it('input rides the total-input scale: estimate and cache-aware snap', () => {
+  vi.useFakeTimers()
+  mount()
+  dispatch({ type: 'connect_status', connected: true })
+  setTextarea('q')
+  pressEnter()
+  const inEl = () =>
+    Array.from(document.querySelectorAll('span')).find(
+      (s) => s.textContent?.startsWith('↑'),
+    ) as HTMLElement
+  dispatchEvents([
+    { type: 'query_start' },
+    { type: 'turn_start', input_estimate: 348457 },
+  ])
+  vi.advanceTimersByTime(60000)
+  expect(inEl()?.textContent).toBe('↑340.3k')
+  // Billed total (1910 + 346560 cache read = 348470) snaps at the same
+  // scale — the counter must NOT crash to the bare delta (↑1.9k).
+  dispatchEvents([
+    { type: 'usage', usage_event: { input_tokens: 1910, output_tokens: 217, cache_read_input_tokens: 346560 } },
+  ])
+  expect(inEl()?.textContent).toBe('↑340.3k')
+  // Next turn's estimate rides slightly ahead of the billed total.
+  dispatchEvents([{ type: 'turn_start', input_estimate: 348705 }])
+  vi.advanceTimersByTime(60000)
+  expect(inEl()?.textContent).toBe('↑340.5k')
+  // Turn 2's billed re-read accumulates: 1910+284+346560+348416 = 697170.
+  dispatchEvents([
+    { type: 'usage', usage_event: { input_tokens: 284, output_tokens: 56, cache_read_input_tokens: 348416 } },
+  ])
+  expect(inEl()?.textContent).toBe('↑680.8k')
+  vi.useRealTimers()
+})

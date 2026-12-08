@@ -589,10 +589,14 @@ export function createChat(initial: { connected: boolean }): ChatHandles {
   // lands. Held outside progressUsage so finalized query stats and takeover
   // baselines stay billed-only.
   let pendingInputEstimate = 0
-  const displayedProgressUsage = () =>
-    pendingInputEstimate === 0
-      ? progressUsage
-      : { ...progressUsage, inputTokens: progressUsage.inputTokens + pendingInputEstimate }
+  // ↑input's target is total-input scale: the ledger's cacheRead is a real
+  // per-turn input cost (every turn re-reads the context cache), and the
+  // turn_start estimate is the NEXT request's full input — same unit. max()
+  // instead of +: the estimate already subsumes the billed past, so adding
+  // would double-count and the usage snap would crash the counter down to
+  // the bare delta and re-climb (tui: max(TotalInputTokens, inputTokenTarget)).
+  const totalInputTarget = () =>
+    Math.max(progressUsage.inputTokens + progressUsage.cacheRead + progressUsage.cacheCreation, pendingInputEstimate)
   let refreshInterval: number | null = null
   const pendingBlocks: Block[] = []
   const pendingToolByID = new Map<string, ToolBlock>()
@@ -1513,10 +1517,15 @@ export function createChat(initial: { connected: boolean }): ChatHandles {
     // Seed the bar with the current usage; the interval animator owns ↑↓
     // from the first frame on (sync its state so it never re-animates a
     // value already on screen).
-    setProgressBarUsage(progressHandles, displayedProgressUsage())
+    setProgressBarUsage(progressHandles, {
+      inputTokens: totalInputTarget(),
+      outputTokens: progressUsage.outputTokens + tokenRate().localTokens(),
+      cacheRead: 0,
+      cacheCreation: 0,
+    })
     // Sync the animator with the interval's display formula (ledger + wire
     // tokens for ↓), so it never re-animates or dips from what is on screen.
-    displayedIn = progressUsage.inputTokens + pendingInputEstimate
+    displayedIn = totalInputTarget()
     displayedOut = progressUsage.outputTokens + tokenRate().localTokens()
     refreshInterval = window.setInterval(() => {
       toolEntries.forEach((entry) => {
@@ -1543,7 +1552,7 @@ export function createChat(initial: { connected: boolean }): ChatHandles {
         // The counters are animator-owned during streaming: each frame the
         // displayed values chase the targets proportionally (smooth climb,
         // TUI parity) instead of jumping on every event.
-        const targetIn = progressUsage.inputTokens + pendingInputEstimate
+        const targetIn = totalInputTarget()
         const targetOut = progressUsage.outputTokens + tokenRate().localTokens()
         displayedIn = animateTokenValue(displayedIn, targetIn)
         displayedOut = animateTokenValue(displayedOut, targetOut)
@@ -1866,14 +1875,10 @@ export function createChat(initial: { connected: boolean }): ChatHandles {
         if (typeof e.input_estimate === 'number' && e.input_estimate > 0) {
           pendingInputEstimate = e.input_estimate
         }
-        // The estimate is new information: show it immediately and sync the
-        // animator so the next frame continues from what is on screen.
+        // The estimate is a target like any other: the interval animator
+        // climbs to it (TUI parity — the visible climb is the point), and
+        // the usage event snaps to the billed sum when it lands.
         if (streaming) {
-          if (progressHandles) {
-            setProgressBarUsage(progressHandles, displayedProgressUsage())
-            displayedIn = progressUsage.inputTokens + pendingInputEstimate
-            displayedOut = progressUsage.outputTokens + tokenRate().localTokens()
-          }
           return
         }
         cleanupStreamingRefs()
@@ -2377,8 +2382,13 @@ export function createChat(initial: { connected: boolean }): ChatHandles {
         // the animated sum continuous — billed replaces the wire tokens it
         // subsumes) and sync the animator to what is now on screen.
         if (progressHandles) {
-          setProgressBarUsage(progressHandles, displayedProgressUsage())
-          displayedIn = progressUsage.inputTokens + pendingInputEstimate
+          setProgressBarUsage(progressHandles, {
+            inputTokens: totalInputTarget(),
+            outputTokens: progressUsage.outputTokens + tokenRate().localTokens(),
+            cacheRead: 0,
+            cacheCreation: 0,
+          })
+          displayedIn = totalInputTarget()
           displayedOut = progressUsage.outputTokens + tokenRate().localTokens()
         }
         return
@@ -2914,7 +2924,7 @@ export function createChat(initial: { connected: boolean }): ChatHandles {
           setProgressBarUsage(progressHandles, progressUsage)
           // Snapshot resync snaps the animator (authoritative truth, no
           // re-animation of a number that just arrived).
-          displayedIn = progressUsage.inputTokens + pendingInputEstimate
+          displayedIn = totalInputTarget()
           displayedOut = progressUsage.outputTokens + tokenRate().localTokens()
         }
         return
@@ -2972,7 +2982,7 @@ export function createChat(initial: { connected: boolean }): ChatHandles {
           setProgressBarUsage(progressHandles, progressUsage)
           // Snapshot resync snaps the animator (authoritative truth, no
           // re-animation of a number that just arrived).
-          displayedIn = progressUsage.inputTokens + pendingInputEstimate
+          displayedIn = totalInputTarget()
           displayedOut = progressUsage.outputTokens + tokenRate().localTokens()
         }
         return
