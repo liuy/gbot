@@ -4404,6 +4404,26 @@ func (e *Engine) AllTools() map[string]tool.Tool {
 	return result
 }
 
+// RequestToolCount reports how many tools a callLLM request would carry:
+// enabled non-code-only tools plus deferred ones only after discovery.
+// FilterToolsForRequest is the single source for that selection — inventory
+// displays (the TUI tool counter) must match the request, not the registry,
+// or the number drifts with MCP connection timing.
+func (e *Engine) RequestToolCount() int {
+	merged := make(map[string]tool.Tool, len(e.tools))
+	maps.Copy(merged, e.tools)
+	for _, t := range e.MCPTools() {
+		merged[t.Name()] = t
+	}
+	order := make([]string, 0, len(merged))
+	for name := range merged {
+		order = append(order, name)
+	}
+	slices.Sort(order)
+	active, _, _ := FilterToolsForRequest(merged, e.toolSearch, order)
+	return len(active)
+}
+
 // pendingMCPServerNames returns the names of MCP servers that are still connecting.
 // Source: ToolSearchTool.ts:335-339 — getPendingServerNames()
 func (e *Engine) pendingMCPServerNames() []string {

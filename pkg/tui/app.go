@@ -329,7 +329,7 @@ func NewAppWithManager(mgr *engine.EngineManager, systemPrompt string, h *hub.Hu
 		h.Subscribe(a.tuiHandler)
 	}
 	if a.engine != nil {
-		a.status.SetToolCount(len(a.engine.AllTools()))
+		a.status.SetToolCount(a.engine.RequestToolCount())
 		a.status.SetContext(0, a.engine.ContextWindow())
 		a.status.SetThinking(a.engine.Thinking())
 		a.status.SetModel(a.engine.Model())

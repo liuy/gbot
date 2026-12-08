@@ -3875,6 +3875,47 @@ func TestAllTools_AllToolsRegisteredBeforeEngine(t *testing.T) {
 	}
 }
 
+// RequestToolCount must report what a callLLM request would carry — enabled
+// built-ins plus LLM-loaded MCP tools — not the registry inventory. The TUI
+// tool counter used AllTools() (inventory) and showed every registered MCP
+// tool including deferred and code-mode ones that never enter a request.
+func TestRequestToolCount_LoadedMCPOnly(t *testing.T) {
+	t.Parallel()
+	reg := tool.NewRegistry()
+	for _, name := range []string{"Bash", "Read", "Edit", "Write", "Glob", "Grep"} {
+		reg.MustRegister(&mockTool{name: name, enabled: true})
+	}
+	mcpReg := mcp.NewRegistry(mcp.NewClientManager(nil, false, ""), mcp.ChangeCallbacks{})
+	t.Cleanup(func() { _ = mcpReg.Close() })
+	schema := json.RawMessage(`{"type":"object"}`)
+	mcpReg.SetToolsForTest([]mcp.DiscoveredTool{
+		{Name: "mcp__s__direct", OriginalName: "direct", ServerName: "s",
+			Description: "d", InputSchema: schema, Mode: mcp.ModeDirect},
+		{Name: "mcp__s__deferred", OriginalName: "deferred", ServerName: "s",
+			Description: "d", InputSchema: schema, Mode: mcp.ModeDeferred},
+		{Name: "mcp__s__code", OriginalName: "code", ServerName: "s",
+			Description: "d", InputSchema: schema, Mode: mcp.ModeCode},
+		{Name: "mcp__s__legacy", OriginalName: "legacy", ServerName: "s",
+			Description: "d", InputSchema: schema, AlwaysLoad: true},
+	})
+	eng := New(&Params{
+		Provider:      &mockProvider{},
+		ToolsProvider: reg.ToolMapFn(),
+		Model:         "test-model",
+		MCPRegistry:   mcpReg,
+	})
+	t.Cleanup(func() { eng.Close() })
+	// Inventory contrast: AllTools counts every registered MCP tool (6+4=10).
+	if got := len(eng.AllTools()); got != 10 {
+		t.Errorf("AllTools() = %d, want 10 (6 built-ins + 4 registered MCP)", got)
+	}
+	// Request set: direct + legacy-alwaysload join the 6 built-ins; deferred
+	// (undiscovered) and code-mode stay out — 6+2=8.
+	if got := eng.RequestToolCount(); got != 8 {
+		t.Errorf("RequestToolCount() = %d, want 8 (6 built-ins + direct + legacy-alwaysload)", got)
+	}
+}
+
 // --- RewindTo ---
 
 func TestRewindTo_BasicTruncate(t *testing.T) {
