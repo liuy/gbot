@@ -464,17 +464,25 @@ func (r *BashRegistry) Kill(id string) error {
 
 	// Send killed notification
 	notify := job.buildNotificationLocked("killed")
+	onNotify := job.onNotify
 	job.Notified = true
 	close(job.done)
 	job.mu.Unlock()
 
-	// Emit before notifying: the notification injects XML into the parent
-	// conversation and may kick a new parent query whose events must never
+	// Emit before notifying: the notification injects XML into the spawner's
+	// conversation and may kick a new query there whose events must never
 	// overtake job_terminated.
 	job.emitJobEvent(types.EventJobTerminated, "killed")
 
-	// Send outside lock
-	r.sendNotification(notify)
+	// Send outside lock. Route through the per-spawner callback (谁spawn谁收,
+	// same contract as Complete/Stall): sub-engines run on the shared root
+	// registry, whose OnNotify is the root conversation, not the spawner's.
+	// onNotify is nil only in the pre-WireEngine startup window — where the
+	// registry callback is unwired too, so there is nothing to fall back to;
+	// drop silently.
+	if onNotify != nil {
+		onNotify(*notify)
+	}
 
 	return nil
 }
@@ -629,6 +637,8 @@ func (r *BashRegistry) buildNotification(job *BackgroundJob, status string) *Job
 }
 
 // sendNotification sends a notification via the registry's OnNotify callback.
+// Retained for tests of the owner-level channel; production routing goes
+// through each job's per-spawner callback.
 func (r *BashRegistry) sendNotification(notify *JobNotification) {
 	if notify == nil || r.OnNotify == nil {
 		return

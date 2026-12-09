@@ -1366,29 +1366,38 @@ func TestCreateTools_WithSessionRootRefs_BindsRootRegistries(t *testing.T) {
 		}
 	}
 
-	// Recipient of the killed notifications: Kill notifies through the
-	// registry's own callback — the table owner — never through the per-job
-	// override. jobID was spawned by the sub's Bash tool, whose notify hook
-	// points at subEng, and its killed notification still lands in the root's
-	// queue while the sub's stays empty.
-	for _, id := range []string{rootJob.ID, jobID} {
-		found := false
-		for _, it := range rootEng.PendingAttachments() {
-			if !strings.Contains(it.Value, "<job-id>"+id+"</job-id>") ||
-				!strings.Contains(it.Value, "<status>killed</status>") {
-				continue
-			}
-			found = true
+	// Recipient of the killed notifications: Kill routes through the per-spawner
+	// callback, same contract as Complete/Stall — 谁spawn谁收. rootJob was
+	// spawned by the root directly, so its job-level callback is the root's
+	// sink; jobID was spawned by the sub's Bash tool, whose notify hook points
+	// at subEng.
+	foundRoot := false
+	for _, it := range rootEng.PendingAttachments() {
+		if !strings.Contains(it.Value, "<job-id>"+rootJob.ID+"</job-id>") ||
+			!strings.Contains(it.Value, "<status>killed</status>") {
+			continue
 		}
-		if !found {
-			t.Errorf("root engine queue has no killed notification for %q", id)
+		foundRoot = true
+	}
+	if !foundRoot {
+		t.Errorf("root engine queue has no killed notification for %q", rootJob.ID)
+	}
+	foundSub := false
+	for _, it := range subEng.PendingAttachments() {
+		if !strings.Contains(it.Value, "<job-id>"+jobID+"</job-id>") ||
+			!strings.Contains(it.Value, "<status>killed</status>") {
+			continue
 		}
+		foundSub = true
 	}
-	if n := rootEng.AttachmentsLen(); n != 2 {
-		t.Errorf("root engine attachments after the two stops = %d, want 2 (killed notifications go to the table owner)", n)
+	if !foundSub {
+		t.Errorf("sub engine queue has no killed notification for %q", jobID)
 	}
-	if n := subEng.AttachmentsLen(); n != 0 {
-		t.Errorf("sub engine attachments after its own stop calls = %d, want 0 (kill bypasses the per-job notify override)", n)
+	if n := rootEng.AttachmentsLen(); n != 1 {
+		t.Errorf("root engine attachments after the two stops = %d, want 1 (its own job's kill)", n)
+	}
+	if n := subEng.AttachmentsLen(); n != 1 {
+		t.Errorf("sub engine attachments after its own stop calls = %d, want 1 (its spawned job's kill)", n)
 	}
 }
 

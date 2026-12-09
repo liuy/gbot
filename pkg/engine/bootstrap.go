@@ -257,12 +257,12 @@ func JobEventEmitter(eng *Engine) func(types.QueryEventType, types.JobEvent) {
 // It takes only that registry rather than the whole SharedDeps — every other
 // field is a CreateTools concern.
 func WireEngine(eng *Engine, refs ToolRefs, mcpReg *mcp.Registry) {
-	// One closure, two hook points. Registry-level OnNotify serves the jobs
-	// the registry notifies as its owner (after root binding, the session-root
-	// engine — e.g. Kill's killed notifications); the per-spawner Bash hook
-	// restores tool-level priority so jobs this engine spawns notify THIS
-	// engine even though they register in a shared root table. Same bytes,
-	// same recipient contract.
+	// One closure, two hook points. Registry-level OnNotify is the owner-level
+	// default: jobs registered before the callback was wired, and Kill's
+	// fallback when no per-spawner override exists; the per-spawner Bash hook
+	// routes Complete, Stall and Kill to the engine that spawned the job even
+	// though they register in a shared root table. Same bytes, same recipient
+	// contract.
 	bashNotify := func(n bash.JobNotification) {
 		eng.EnqueueAttachment(types.QueuedItem{
 			Value:     n.FormatXML(),
