@@ -8,7 +8,6 @@ import (
 	"net/url"
 	"time"
 
-	"github.com/liuy/gbot/pkg/cua"
 	"github.com/liuy/gbot/pkg/cua/engine"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -39,8 +38,8 @@ const clientVersion = engine.Version
 // dialDesktop branches on the sentinel: the machine's own desktop dispatches
 // in-process, everything else over streamable HTTP (connect(url)'s remote
 // binding; the endpointOf form below).
-func dialDesktop(ctx context.Context, d cua.Desktop, localEngine func() (*mcp.Server, func() error, error), connectTimeout time.Duration) (*mcp.ClientSession, transportCloser, string, error) {
-	if d.Host == cua.LocalHost {
+func dialDesktop(ctx context.Context, d Desktop, localEngine func() (*mcp.Server, func() error, error), connectTimeout time.Duration) (*mcp.ClientSession, transportCloser, string, error) {
+	if d.Host == LocalHost {
 		return dialInProcess(ctx, localEngine)
 	}
 	return dialHTTP(ctx, d, connectTimeout)
@@ -65,7 +64,7 @@ func endpointOf(host string) string {
 // first event, i.e. after the handler returns — a header timeout tied to
 // ConnectTimeout would abort every call slower than 10s, and launch_app's
 // default resolve_timeout_ms is 20s).
-func dialHTTP(ctx context.Context, d cua.Desktop, connectTimeout time.Duration) (*mcp.ClientSession, transportCloser, string, error) {
+func dialHTTP(ctx context.Context, d Desktop, connectTimeout time.Duration) (*mcp.ClientSession, transportCloser, string, error) {
 	t := &http.Transport{
 		Proxy:                 nil,
 		DialContext:           (&net.Dialer{Timeout: connectTimeout}).DialContext,

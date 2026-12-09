@@ -16,7 +16,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/liuy/gbot/pkg/cua"
 	"github.com/liuy/gbot/pkg/cua/engine"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"go.uber.org/goleak"
@@ -171,7 +170,7 @@ func resultTextOf(res *mcp.CallToolResult) string {
 
 // callOK is r.call with the isError result turned into an error, so the
 // success rows read as plain err checks.
-func callOK(t *testing.T, r *Router, ctx context.Context, d cua.Desktop, tool string, args map[string]any) *mcp.CallToolResult {
+func callOK(t *testing.T, r *Router, ctx context.Context, d Desktop, tool string, args map[string]any) *mcp.CallToolResult {
 	t.Helper()
 	res, err := r.call(ctx, d, tool, args)
 	if err != nil {
@@ -206,7 +205,7 @@ func TestRoutingAndPassthrough(t *testing.T) {
 	r := New(Options{})
 	t.Cleanup(r.Close)
 
-	d := cua.Desktop{Name: "a", Host: srv.Listener.Addr().String()}
+	d := Desktop{Name: "a", Host: srv.Listener.Addr().String()}
 	res := callOK(t, r, context.Background(), d, "list_windows",
 		map[string]any{"session": "s", "_session_id": "x", "pid": 7, "on_screen_only": false})
 	if f.saw("list_windows") != 1 {
@@ -252,7 +251,7 @@ func TestLocalDispatch(t *testing.T) {
 
 	// The production dial path (Options.Dial default → dialInProcess).
 	sctx := context.Background()
-	res := callOK(t, r, sctx, cua.Desktop{Name: "local", Host: cua.LocalHost}, "list_apps", nil)
+	res := callOK(t, r, sctx, Desktop{Name: "local", Host: LocalHost}, "list_apps", nil)
 	if got := resultTextOf(res); got != "✅ apps" {
 		t.Fatalf("local result = %q", got)
 	}
@@ -261,7 +260,7 @@ func TestLocalDispatch(t *testing.T) {
 	// coded error, no panic.
 	r2 := New(Options{})
 	t.Cleanup(r2.Close)
-	_, err := r2.call(sctx, cua.Desktop{Name: "local", Host: cua.LocalHost}, "list_apps", nil)
+	_, err := r2.call(sctx, Desktop{Name: "local", Host: LocalHost}, "list_apps", nil)
 	if err == nil || !contains(err.Error(), ErrDesktopUnreachable) ||
 		!contains(err.Error(), "no local engine in this process") {
 		t.Fatalf("nil local engine: err=%v", err)
@@ -374,7 +373,7 @@ func TestLocalDispatch_DropKeepsEngineState(t *testing.T) {
 	staleAfter = 60 * time.Millisecond
 	t.Cleanup(func() { staleAfter = prev })
 
-	d := cua.Desktop{Name: "local", Host: cua.LocalHost}
+	d := Desktop{Name: "local", Host: LocalHost}
 	sctx := context.Background()
 	res, err := r.call(sctx, d, "get_window_state", map[string]any{
 		"pid": 7, "window_id": 9, "include_screenshot": false,
@@ -425,7 +424,7 @@ func TestEngineRestart_ReadOnlyReplay(t *testing.T) {
 	r := New(Options{})
 	t.Cleanup(r.Close)
 	sctx := context.Background()
-	d := cua.Desktop{Name: "a", Host: srv.Listener.Addr().String()}
+	d := Desktop{Name: "a", Host: srv.Listener.Addr().String()}
 
 	// Establish a session.
 	if _, err := r.call(sctx, d, "list_windows", nil); err != nil {
@@ -455,7 +454,7 @@ func TestEngineRestart_MutatingUncertain(t *testing.T) {
 	r := New(Options{})
 	t.Cleanup(r.Close)
 	sctx := context.Background()
-	d := cua.Desktop{Name: "a", Host: srv.Listener.Addr().String()}
+	d := Desktop{Name: "a", Host: srv.Listener.Addr().String()}
 
 	if _, err := r.call(sctx, d, "list_windows", nil); err != nil {
 		t.Fatal(err)
@@ -485,7 +484,7 @@ func TestEngineRestart_RedialRefused(t *testing.T) {
 	r := New(Options{})
 	t.Cleanup(r.Close)
 	sctx := context.Background()
-	d := cua.Desktop{Name: "a", Host: srv.Listener.Addr().String()}
+	d := Desktop{Name: "a", Host: srv.Listener.Addr().String()}
 	if _, err := r.call(sctx, d, "list_windows", nil); err != nil {
 		t.Fatal(err)
 	}
@@ -508,7 +507,7 @@ func TestEngineRestart_RedialRefused(t *testing.T) {
 func TestClose_Idempotent(t *testing.T) {
 	f := newFakeEngine(t)
 	srv := httpFake(t, f)
-	d := cua.Desktop{Name: "a", Host: srv.Listener.Addr().String()}
+	d := Desktop{Name: "a", Host: srv.Listener.Addr().String()}
 	r := New(Options{})
 	if _, err := r.call(context.Background(), d, "list_windows", nil); err != nil {
 		t.Fatal(err)
@@ -542,11 +541,11 @@ func TestUnreachableAndRecovery(t *testing.T) {
 	live := srv.Listener.Addr().String()
 	bad := New(Options{})
 	t.Cleanup(bad.Close)
-	_, err := bad.call(sctx, cua.Desktop{Name: "dead", Host: "127.0.0.1:1"}, "list_windows", nil)
+	_, err := bad.call(sctx, Desktop{Name: "dead", Host: "127.0.0.1:1"}, "list_windows", nil)
 	if err == nil || err.Error() != refusedMsg {
 		t.Fatalf("refused = %v", err)
 	}
-	if _, err := bad.call(sctx, cua.Desktop{Name: "live", Host: live}, "list_windows", nil); err != nil {
+	if _, err := bad.call(sctx, Desktop{Name: "live", Host: live}, "list_windows", nil); err != nil {
 		t.Fatal(err)
 	}
 
@@ -577,7 +576,7 @@ func TestUnreachableAndRecovery(t *testing.T) {
 	})
 	srv2 := httptest.NewServer(mux)
 	t.Cleanup(srv2.Close)
-	flaky := cua.Desktop{Name: "flaky", Host: srv2.Listener.Addr().String()}
+	flaky := Desktop{Name: "flaky", Host: srv2.Listener.Addr().String()}
 	r2 := New(Options{})
 	t.Cleanup(r2.Close)
 	_, err = r2.call(sctx, flaky, "list_windows", nil)
@@ -691,7 +690,7 @@ func TestSingleFlight(t *testing.T) {
 	var dials atomic.Int32
 	entered, release := make(chan struct{}, 4), make(chan struct{})
 	r := New(Options{
-		Dial: func(ctx context.Context, _ cua.Desktop) (*mcp.ClientSession, transportCloser, string, error) {
+		Dial: func(ctx context.Context, _ Desktop) (*mcp.ClientSession, transportCloser, string, error) {
 			dials.Add(1)
 			entered <- struct{}{}
 			<-release
@@ -699,7 +698,7 @@ func TestSingleFlight(t *testing.T) {
 			return s, c, v, err
 		}})
 	t.Cleanup(r.Close)
-	d := cua.Desktop{Name: "a", Host: "h:1"}
+	d := Desktop{Name: "a", Host: "h:1"}
 	const callers = 2
 	var started sync.WaitGroup
 	started.Add(callers)
@@ -739,7 +738,7 @@ func TestConnectDeadline(t *testing.T) {
 	var dialBound time.Duration
 	r := New(Options{
 		ConnectTimeout: 150 * time.Millisecond,
-		Dial: func(ctx context.Context, _ cua.Desktop) (*mcp.ClientSession, transportCloser, string, error) {
+		Dial: func(ctx context.Context, _ Desktop) (*mcp.ClientSession, transportCloser, string, error) {
 			if dials.Add(1) > 1 {
 				s, c, v, err := f.dial(ctx)
 				return s, c, v, err
@@ -755,7 +754,7 @@ func TestConnectDeadline(t *testing.T) {
 		},
 	})
 	t.Cleanup(r.Close)
-	d := cua.Desktop{Name: "a", Host: "h:1"}
+	d := Desktop{Name: "a", Host: "h:1"}
 	start := time.Now() // REAL-TIME: the dial's wait is wall time (the row pins the ConnectTimeout itself)
 	_, err := r.call(context.Background(), d, "list_windows", nil)
 	elapsed := time.Since(start)
@@ -783,12 +782,12 @@ func TestConnectDeadline(t *testing.T) {
 func TestRequestTimeout(t *testing.T) {
 	f := newMemFake(t)
 	r := New(Options{RequestTimeout: 150 * time.Millisecond,
-		Dial: func(ctx context.Context, _ cua.Desktop) (*mcp.ClientSession, transportCloser, string, error) {
+		Dial: func(ctx context.Context, _ Desktop) (*mcp.ClientSession, transportCloser, string, error) {
 			s, c, v, err := f.dial(ctx)
 			return s, c, v, err
 		}})
 	t.Cleanup(r.Close)
-	d := cua.Desktop{Name: "a", Host: "h:1"}
+	d := Desktop{Name: "a", Host: "h:1"}
 	block := f.setBlock()
 	_, err := r.call(context.Background(), d, "list_windows", nil)
 	if err == nil || err.Error() != ErrDriverTimeout+": a/list_windows did not finish in 150ms — the engine may be wedged; "+
@@ -820,14 +819,14 @@ func TestCallerContextEndedKeepsConnection(t *testing.T) {
 	f := newMemFake(t)
 	var dials atomic.Int32
 	r := New(Options{
-		Dial: func(ctx context.Context, _ cua.Desktop) (*mcp.ClientSession, transportCloser, string, error) {
+		Dial: func(ctx context.Context, _ Desktop) (*mcp.ClientSession, transportCloser, string, error) {
 			dials.Add(1)
 			s, c, v, err := f.dial(ctx)
 			return s, c, v, err
 		},
 	})
 	t.Cleanup(r.Close)
-	d := cua.Desktop{Name: "a", Host: "h:1"}
+	d := Desktop{Name: "a", Host: "h:1"}
 	if res, err := r.call(context.Background(), d, "list_windows", nil); err != nil || res.IsError {
 		t.Fatalf("first call: err=%v isError=%v", err, res.IsError)
 	}
@@ -879,7 +878,7 @@ func TestDialPanic_UnlocksAndRecovers(t *testing.T) {
 	f := newMemFake(t)
 	var panics atomic.Int32
 	r := New(Options{
-		Dial: func(ctx context.Context, _ cua.Desktop) (*mcp.ClientSession, transportCloser, string, error) {
+		Dial: func(ctx context.Context, _ Desktop) (*mcp.ClientSession, transportCloser, string, error) {
 			if panics.Add(1) == 1 {
 				panic("boom")
 			}
@@ -887,7 +886,7 @@ func TestDialPanic_UnlocksAndRecovers(t *testing.T) {
 			return s, c, v, err
 		}})
 	t.Cleanup(r.Close)
-	d := cua.Desktop{Name: "a", Host: "h:1"}
+	d := Desktop{Name: "a", Host: "h:1"}
 	func() {
 		defer func() {
 			if p := recover(); p == nil {
@@ -932,12 +931,12 @@ func TestCloseBoundedAndUnlocked(t *testing.T) {
 	t.Cleanup(func() { close(release) }) // before wedged.Close: the hung DELETEs must finish first
 	healthy := newFakeEngine(t)
 	ok := httpFake(t, healthy)
-	a := cua.Desktop{Name: "a", Host: wedged.Listener.Addr().String()}
-	b := cua.Desktop{Name: "b", Host: ok.Listener.Addr().String()}
+	a := Desktop{Name: "a", Host: wedged.Listener.Addr().String()}
+	b := Desktop{Name: "b", Host: ok.Listener.Addr().String()}
 	r := New(Options{})
 	t.Cleanup(r.Close)
 	sctx := context.Background()
-	for _, d := range []cua.Desktop{a, b} {
+	for _, d := range []Desktop{a, b} {
 		if _, err := r.call(sctx, d, "list_windows", nil); err != nil {
 			t.Fatal(err)
 		}
@@ -1013,7 +1012,7 @@ func TestStaleAfterRefresh(t *testing.T) {
 	t.Cleanup(r.Close)
 
 	sctx := context.Background()
-	d := cua.Desktop{Name: "a", Host: srv.Listener.Addr().String()}
+	d := Desktop{Name: "a", Host: srv.Listener.Addr().String()}
 	if _, err := r.call(sctx, d, "list_windows", nil); err != nil {
 		t.Fatal(err)
 	}
@@ -1044,7 +1043,7 @@ func TestTransportSettings(t *testing.T) {
 	f := newFakeEngine(t)
 	srv := httpFake(t, f)
 	host := srv.Listener.Addr().String()
-	session, closer, version, err := dialHTTP(context.Background(), cua.Desktop{Host: host}, defaultConnectTimeout)
+	session, closer, version, err := dialHTTP(context.Background(), Desktop{Host: host}, defaultConnectTimeout)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1053,7 +1052,7 @@ func TestTransportSettings(t *testing.T) {
 	// The dialer's own timeout is ConnectTimeout threaded through
 	// dialDesktop: a one-nanosecond bound fails the connect against an
 	// otherwise healthy fake.
-	if _, _, _, err := dialHTTP(context.Background(), cua.Desktop{Host: host}, time.Nanosecond); err == nil ||
+	if _, _, _, err := dialHTTP(context.Background(), Desktop{Host: host}, time.Nanosecond); err == nil ||
 		!contains(err.Error(), "i/o timeout") {
 		t.Fatalf("1ns connect timeout = %v, want the dialer's i/o timeout", err)
 	}
@@ -1088,57 +1087,9 @@ func TestTransportSettings(t *testing.T) {
 	}
 }
 
-// Probe: ok shape from the HTTP fake (bare initialize + tools/list), the
-// error shapes for a dead host, a tools/list that dies mid-probe and an
-// unregistered local engine; the dial ctx gone before the in-process
-// handshake.
-func TestProbe(t *testing.T) {
-	f := newFakeEngine(t)
-	srv := httpFake(t, f)
-	res := Probe(context.Background(), cua.Desktop{Host: srv.Listener.Addr().String()})
-	if !res.OK || res.ServerVersion != "9.9.9" || res.ToolCount != 14 || res.Error != "" {
-		t.Fatalf("Probe ok = %+v", res)
-	}
-	if res.LatencyMs < 0 {
-		t.Fatalf("LatencyMs = %d", res.LatencyMs)
-	}
-	res2 := Probe(context.Background(), cua.Desktop{Host: "127.0.0.1:1"})
-	if res2.OK || res2.Error == "" {
-		t.Fatalf("Probe refused = %+v", res2)
-	}
-
-	// tools/list cut mid-probe: the latency measured so far rides along.
-	cut := newFakeEngine(t)
-	mux := http.NewServeMux()
-	mux.HandleFunc("POST /cua", func(w http.ResponseWriter, r *http.Request) {
-		body, _ := io.ReadAll(io.LimitReader(r.Body, 1<<20))
-		r.Body = io.NopCloser(bytes.NewReader(body))
-		if bytes.Contains(body, []byte(`"method":"tools/list"`)) {
-			hj, _ := w.(http.Hijacker)
-			conn, _, _ := hj.Hijack()
-			_ = conn.Close()
-			return
-		}
-		cut.handler.ServeHTTP(w, r)
-	})
-	srv2 := httptest.NewServer(mux)
-	t.Cleanup(srv2.Close)
-	host := srv2.Listener.Addr().String()
-	res3 := Probe(context.Background(), cua.Desktop{Host: host})
-	want3 := ProbeResult{Error: `calling "tools/list": sending "tools/list": rejected by transport: Post "http://` + host + `/cua": EOF`}
-	res3.LatencyMs = 0
-	if res3 != want3 {
-		t.Fatalf("Probe cut mid-list = %+v, want %+v (LatencyMs ≥ 0)", res3, want3)
-	}
-
-	// No local engine in this process: the coded dial error, reported as
-	// ok:false (the install probe only ever points at remote hosts).
-	if got := Probe(context.Background(), cua.Desktop{Name: "local", Host: cua.LocalHost}); got != (ProbeResult{Error: "DESKTOP_UNREACHABLE: no local engine in this process"}) {
-		t.Fatalf("Probe local unregistered = %+v", got)
-	}
-
-	// The dial ctx gone before the in-memory handshake: no session, no
-	// leftover server Run (goleak).
+// The dial ctx canceled before the in-memory handshake: no session, no
+// leftover server Run (goleak).
+func TestDialInProcess_CanceledContext(t *testing.T) {
 	srv3 := mcp.NewServer(&mcp.Implementation{Name: "gbot-cua", Version: "0.1.0"}, nil)
 	cctx, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -1179,7 +1130,7 @@ func TestCloseDrainsInFlightCall(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := New(Options{
-		Dial: func(ctx context.Context, d cua.Desktop) (*mcp.ClientSession, transportCloser, string, error) {
+		Dial: func(ctx context.Context, d Desktop) (*mcp.ClientSession, transportCloser, string, error) {
 			return client, noopCloser{}, "0.0.0", nil
 		},
 	})
@@ -1191,7 +1142,7 @@ func TestCloseDrainsInFlightCall(t *testing.T) {
 	go func() {
 		defer close(callDone)
 		callRes, callErr = r.call(context.Background(),
-			cua.Desktop{Name: "local", Host: cua.LocalHost}, "list_apps", nil)
+			Desktop{Name: "local", Host: LocalHost}, "list_apps", nil)
 	}()
 	<-entered
 	closedCh := make(chan struct{})

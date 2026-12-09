@@ -15,7 +15,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/liuy/gbot/pkg/cua"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -55,7 +54,7 @@ type Options struct {
 	RequestTimeout time.Duration
 	// Dial opens a desktop connection; tests inject fakes (the fake returns
 	// the engine's serverInfo version from the initialize it saw).
-	Dial func(ctx context.Context, d cua.Desktop) (*mcp.ClientSession, transportCloser, string, error)
+	Dial func(ctx context.Context, d Desktop) (*mcp.ClientSession, transportCloser, string, error)
 }
 
 // Router is the per-desktop connection cache the host functions call
@@ -91,7 +90,7 @@ func New(opts Options) *Router {
 	}
 	if opts.Dial == nil {
 		localEngine, connectTimeout := opts.LocalEngine, opts.ConnectTimeout
-		opts.Dial = func(ctx context.Context, d cua.Desktop) (*mcp.ClientSession, transportCloser, string, error) {
+		opts.Dial = func(ctx context.Context, d Desktop) (*mcp.ClientSession, transportCloser, string, error) {
 			return dialDesktop(ctx, d, localEngine, connectTimeout)
 		}
 	}
@@ -143,11 +142,11 @@ func (r *Router) Close() {
 
 // connectionKey identifies a connection by name|host: an edited host is a
 // different desktop.
-func connectionKey(d cua.Desktop) string { return d.Name + "|" + d.Host }
+func connectionKey(d Desktop) string { return d.Name + "|" + d.Host }
 
 // connFor returns a live connection for `d`, dialing (single-flight under
 // the mutex) when none exists or the idle one is stale.
-func (r *Router) connFor(ctx context.Context, d cua.Desktop) (*conn, error) {
+func (r *Router) connFor(ctx context.Context, d Desktop) (*conn, error) {
 	key := connectionKey(d)
 	r.mu.Lock()
 	var stale *conn
@@ -181,7 +180,7 @@ func (r *Router) connFor(ctx context.Context, d cua.Desktop) (*conn, error) {
 // Callers hold r.mu across the dial I/O (bounded by ConnectTimeout), so
 // calls on ALL desktops block for that window — acceptable at current
 // scale, revisit if desktop counts grow.
-func (r *Router) dialLocked(ctx context.Context, d cua.Desktop) (*conn, error) {
+func (r *Router) dialLocked(ctx context.Context, d Desktop) (*conn, error) {
 	key := connectionKey(d)
 	dialCtx, cancel := context.WithTimeout(ctx, r.opts.ConnectTimeout)
 	defer cancel()

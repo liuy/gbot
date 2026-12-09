@@ -47,14 +47,6 @@ func main() {
 	if printVersion(os.Args[1:], os.Stdout) {
 		os.Exit(0)
 	}
-	// `gbot cua install` one-shot (D11): per-user, admin-free install of the
-	// daemon autostart. Bounds-checked so a bare "cua" (or "cua" last) never
-	// panics the index read; ParseFlags ignores the tokens otherwise.
-	cuaIdx := slices.IndexFunc(os.Args[1:], func(a string) bool { return a == "cua" })
-	cuaOk := cuaIdx >= 0 && cuaIdx+1 < len(os.Args[1:]) && os.Args[1:][cuaIdx+1] == "install"
-	if cuaOk {
-		os.Exit(runCuaInstall(os.Stdout))
-	}
 	// windowsgui swallows panics too — log before the default crash print.
 	defer func() {
 		if r := recover(); r != nil {

@@ -15,7 +15,6 @@ import (
 
 	"github.com/dop251/goja"
 	"github.com/dop251/goja_nodejs/eventloop"
-	"github.com/liuy/gbot/pkg/cua"
 	gbotmcp "github.com/liuy/gbot/pkg/mcp"
 	"github.com/liuy/gbot/pkg/tool"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -54,7 +53,7 @@ type HostOptions struct {
 	ConnectTimeout time.Duration
 	RequestTimeout time.Duration
 	// Dial overrides the transport dial (tests inject fakes).
-	Dial func(ctx context.Context, d cua.Desktop) (*mcp.ClientSession, transportCloser, string, error)
+	Dial func(ctx context.Context, d Desktop) (*mcp.ClientSession, transportCloser, string, error)
 	// Supported overrides the platform gate (nil → windows build): on a
 	// gated host the global still installs but every call rejects with
 	// DESKTOP_UNREACHABLE: local cua unsupported on this platform.
@@ -147,10 +146,10 @@ func (h *Host) Install(vm *goja.Runtime, loop loopRunner, ctxFn func() context.C
 // a verbatim "/cua/" would 404 into a misleading DESKTOP_UNREACHABLE; else
 // the daemon's fixed /cua mount); the name is host:port — the connection
 // cache and the handle identity key off it.
-func remoteDesktop(raw string) (cua.Desktop, error) {
+func remoteDesktop(raw string) (Desktop, error) {
 	u, err := url.Parse(raw)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return cua.Desktop{}, &codedError{fmt.Sprintf(
+		return Desktop{}, &codedError{fmt.Sprintf(
 			"invalid_arguments: connect(url) needs an http(s) URL with a host, got %q", raw)}
 	}
 	if u.Path == "" || u.Path == "/" {
@@ -158,7 +157,7 @@ func remoteDesktop(raw string) (cua.Desktop, error) {
 	} else {
 		u.Path = strings.TrimSuffix(u.Path, "/")
 	}
-	return cua.Desktop{Name: u.Host, Host: u.Scheme + "://" + u.Host + u.Path}, nil
+	return Desktop{Name: u.Host, Host: u.Scheme + "://" + u.Host + u.Path}, nil
 }
 
 // connectRun dials the binding and reports the desktop it bound. No argument
@@ -167,7 +166,7 @@ func remoteDesktop(raw string) (cua.Desktop, error) {
 // failure is the coded rejection — the caller re-connects, there is no
 // auto-reconnect.
 func (s *scope) connectRun(url string, ctx context.Context) (*callOutcome, error) {
-	d := cua.DefaultDesktops()[0]
+	d := DefaultDesktops()[0]
 	if url != "" {
 		remote, err := remoteDesktop(url)
 		if err != nil {
@@ -200,7 +199,7 @@ func (s *scope) makeHandle(name, status, host string) *goja.Object {
 	_ = h.Set("name", name)
 	_ = h.Set("status", status)
 	_ = h.Set("host", host)
-	d := cua.Desktop{Name: name, Host: host}
+	d := Desktop{Name: name, Host: host}
 	_ = h.Set("apps", s.async(func(args []any, ctx context.Context) (*callOutcome, error) {
 		res, err := drive(ctx, s.host.r, d, "list_apps", nil)
 		if err != nil {
@@ -330,7 +329,7 @@ func launchArgs(target string, opts map[string]any) map[string]any {
 
 var pathRe = regexp.MustCompile(`^([A-Za-z]:\\|\\\\)`)
 
-func (s *scope) launchRun(args []any, d cua.Desktop, ctx context.Context) (*callOutcome, error) {
+func (s *scope) launchRun(args []any, d Desktop, ctx context.Context) (*callOutcome, error) {
 	target, _ := args[0].(string)
 	var opts map[string]any
 	if len(args) > 1 {
@@ -380,7 +379,7 @@ func (s *scope) launchRun(args []any, d cua.Desktop, ctx context.Context) (*call
 type windowState struct {
 	mu sync.Mutex
 
-	desktop    cua.Desktop
+	desktop    Desktop
 	pid        uint32
 	windowID   uint64
 	snapshotID string
@@ -398,7 +397,7 @@ type obsUpdate struct {
 }
 
 // windowObject memoizes the JS window per (desktop, pid, wid).
-func (s *scope) windowObject(d cua.Desktop, pid, wid float64) *goja.Object {
+func (s *scope) windowObject(d Desktop, pid, wid float64) *goja.Object {
 	key := d.Name + "|" + fmt.Sprint(pid) + "|" + fmt.Sprint(wid)
 	if obj, ok := s.windows[key]; ok {
 		return obj
@@ -642,7 +641,7 @@ type engineResult struct {
 // drive runs one tools/call against `d` through the shared connection
 // cache. An isError result and a transport failure both become coded
 // errors.
-func drive(ctx context.Context, r *Router, d cua.Desktop, name string, args map[string]any) (*engineResult, error) {
+func drive(ctx context.Context, r *Router, d Desktop, name string, args map[string]any) (*engineResult, error) {
 	res, err := r.call(ctx, d, name, args)
 	if err != nil {
 		return nil, &codedError{translateError(err.Error())}

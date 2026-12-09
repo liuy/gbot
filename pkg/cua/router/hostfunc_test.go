@@ -20,7 +20,6 @@ import (
 
 	"github.com/dop251/goja"
 	"github.com/dop251/goja_nodejs/eventloop"
-	"github.com/liuy/gbot/pkg/cua"
 	"github.com/liuy/gbot/pkg/cua/engine"
 	"github.com/liuy/gbot/pkg/tool"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -327,7 +326,7 @@ func TestCuaConnectLocal(t *testing.T) {
 		t.Fatalf("connect rejected: %s", rej)
 	}
 	m := mustMap(t, h, "handle")
-	if m["same"] != true || m["name"] != "local" || m["status"] != "connected" || m["host"] != cua.LocalHost {
+	if m["same"] != true || m["name"] != "local" || m["status"] != "connected" || m["host"] != LocalHost {
 		t.Fatalf("handle = %#v, want {same local connected in-process}", m)
 	}
 	if ct.engine.saw("list_apps") != 0 {
@@ -1527,7 +1526,7 @@ func TestCuaWorkerPanicGuarded(t *testing.T) {
 	var dials int
 	host := NewHost(HostOptions{
 		LocalEngine: func() (*mcp.Server, func() error, error) { return srv, func() error { return nil }, nil },
-		Dial: func(ctx context.Context, d cua.Desktop) (*mcp.ClientSession, transportCloser, string, error) {
+		Dial: func(ctx context.Context, d Desktop) (*mcp.ClientSession, transportCloser, string, error) {
 			dials++
 			if dials == 1 {
 				panic("boom")
@@ -1729,7 +1728,7 @@ func TestCuaConnectRemoteDialFailure(t *testing.T) {
 	prev := platformSupportsLocal
 	platformSupportsLocal = true
 	t.Cleanup(func() { platformSupportsLocal = prev })
-	host := NewHost(HostOptions{Dial: func(ctx context.Context, d cua.Desktop) (*mcp.ClientSession, transportCloser, string, error) {
+	host := NewHost(HostOptions{Dial: func(ctx context.Context, d Desktop) (*mcp.ClientSession, transportCloser, string, error) {
 		return nil, nil, "", errors.New("connection refused")
 	}})
 	t.Cleanup(host.Close)

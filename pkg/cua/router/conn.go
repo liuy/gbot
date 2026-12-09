@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/liuy/gbot/pkg/cua"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -15,7 +14,7 @@ import (
 
 // call forwards one tool call to `d`, translating transport failures into
 // the coded errors the host functions' error mapping keys off.
-func (r *Router) call(ctx context.Context, d cua.Desktop, tool string, args map[string]any) (*mcp.CallToolResult, error) {
+func (r *Router) call(ctx context.Context, d Desktop, tool string, args map[string]any) (*mcp.CallToolResult, error) {
 	key := connectionKey(d)
 	c, err := r.connFor(ctx, d)
 	if err != nil {
