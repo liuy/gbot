@@ -9,6 +9,16 @@ import (
 	"testing"
 )
 
+// The generator's own root resolution: the tools/ → pkg/cua move broke the
+// level count, and only a binary run noticed. Pin it directly.
+func TestRepoRootResolvesVendoredHeaders(t *testing.T) {
+	root := repoRoot()
+	hdr := filepath.Join(root, "pkg", "cua", "engine", "uia", "testdata", "UIAutomationClient.h")
+	if _, err := os.Stat(hdr); err != nil {
+		t.Fatalf("repoRoot()=%q does not resolve the vendored headers: %v", root, err)
+	}
+}
+
 // repoRoot locates the checkout from the test file's own path.
 func testRepoRoot(t *testing.T) string {
 	t.Helper()
@@ -16,7 +26,7 @@ func testRepoRoot(t *testing.T) string {
 	if !ok {
 		t.Fatal("runtime.Caller failed")
 	}
-	return filepath.Join(filepath.Dir(file), "..", "..")
+	return filepath.Join(filepath.Dir(file), "..", "..", "..")
 }
 
 func parseVendored(t *testing.T) map[string]*header {
@@ -232,6 +242,10 @@ func TestSlotConstNameClash(t *testing.T) {
 // TestRunRegeneratesCommittedFiles drives the full pipeline exactly as main
 // does and requires the written files to equal the committed output.
 func TestRunRegeneratesCommittedFiles(t *testing.T) {
+	// run() fatal()s on a parse or pin failure; with exitOnFatal left true
+	// that would exit the whole test binary and take every later test with it.
+	exitOnFatal = false
+	defer func() { exitOnFatal = true }()
 	root := testRepoRoot(t)
 	outDir := t.TempDir()
 	uiaOut := filepath.Join(outDir, "uia", "vt_gen.go")
@@ -329,4 +343,48 @@ func TestFatalPaths(t *testing.T) {
 		}}}
 		checkSlots(fake, []wrapperSpec{{iface: "IUIAutomation", method: "GetRootElement", recv: "uiAutomation", name: "getRootElement", shape: "ptrNil"}})
 	})
+}
+
+// writeGo's two failure branches fatal() with the offending path; without
+// them a regressed write would end the generator with no diagnostic.
+func TestWriteGoFatalsNameThePath(t *testing.T) {
+	exitOnFatal = false
+	defer func() { exitOnFatal = true }()
+	dir := t.TempDir()
+	blocker := filepath.Join(dir, "blocker")
+	if err := os.WriteFile(blocker, []byte("x"), 0o644); err != nil {
+		t.Fatalf("create blocker: %v", err)
+	}
+	cases := []struct{ name, path, want string }{
+		{"mkdir", filepath.Join(blocker, "sub", "vt_gen.go"), "uia-gen: mkdir " + filepath.Join(blocker, "sub")},
+		{"write", dir, "uia-gen: write " + dir},
+	}
+	for _, tc := range cases {
+		func() {
+			defer func() {
+				r := recover()
+				fe, ok := r.(fatalPanic)
+				if !ok {
+					t.Fatalf("%s: recover() = %#v, want fatalPanic", tc.name, r)
+				}
+				if !strings.HasPrefix(fe.msg, tc.want) {
+					t.Fatalf("%s: fatal = %q, want prefix %q", tc.name, fe.msg, tc.want)
+				}
+			}()
+			writeGo(tc.path, []byte("package x\n"))
+			t.Fatalf("%s: writeGo returned, want fatal", tc.name)
+		}()
+	}
+}
+
+func TestTruncate(t *testing.T) {
+	if got := truncate("short", 10); got != "short" {
+		t.Errorf("truncate(under n) = %q, want passthrough", got)
+	}
+	if got := truncate("12345", 5); got != "12345" {
+		t.Errorf("truncate(exactly n) = %q, want unchanged", got)
+	}
+	if got := truncate("123456", 5); got != "12345…" {
+		t.Errorf("truncate(over n) = %q, want 12345…", got)
+	}
 }

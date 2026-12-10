@@ -84,15 +84,15 @@ func kindOf(t string) (paramKind, error) {
 	case "RECT*":
 		return kRectOut, nil
 	}
-	if strings.HasSuffix(t, "**") {
-		base := strings.TrimSuffix(t, "**")
+	if before, ok := strings.CutSuffix(t, "**"); ok {
+		base := before
 		if base == "void" || strings.HasPrefix(base, "I") {
 			return kIfaceOut, nil
 		}
 		return 0, fmt.Errorf("no kind for out-pointer type %q", t)
 	}
-	if strings.HasSuffix(t, "*") {
-		base := strings.TrimSuffix(t, "*")
+	if before, ok := strings.CutSuffix(t, "*"); ok {
+		base := before
 		if scalarPtrNames[base] {
 			return kInt32Out, nil
 		}

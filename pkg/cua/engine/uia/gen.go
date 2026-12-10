@@ -4,4 +4,4 @@
 // build tag on purpose — go generate must find it on Linux.
 package uia
 
-//go:generate go run github.com/liuy/gbot/tools/uia-gen
+//go:generate go run github.com/liuy/gbot/pkg/cua/uia-gen

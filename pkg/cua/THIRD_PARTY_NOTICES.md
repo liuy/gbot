@@ -52,7 +52,7 @@ listed in the engine package docs.
 copies of the Windows SDK 10.0.16299.0 header files. Copyright (c) Microsoft
 Corporation. All rights reserved.
 
-They are generator input only: `tools/uia-gen` parses them on Linux to derive
+They are generator input only: `pkg/cua/uia-gen` parses them on Linux to derive
 the COM vtable layer (`pkg/cua/engine/uia/vt_gen.go` and
 `pkg/cua/engine/launch/vt_gen.go`). Nothing compiles or ships them — as
 `testdata/` they are in neither the binary nor the installer.

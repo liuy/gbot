@@ -98,7 +98,7 @@ endif
 #
 # Diff mode walks MUTATE_SCOPE and mutates only the changed lines inside it;
 # the recipe prints the scope it resolved. The scope is the whole module, not
-# PKG (./pkg/...): a staged change outside pkg/ -- cmd/, tools/, test/ --
+# PKG (./pkg/...): a staged change outside pkg/ -- cmd/, test/ --
 # then scored "no mutants on the lines changed since HEAD", a silent no-op
 # whatever the diff said.
 #
@@ -232,6 +232,9 @@ check-parallel: $(CHECK_PARALLEL)
 
 fix:
 	@gofmt -w $(shell find ./pkg ./cmd -name '*.go')
+	@# go fix reports exit 1 whenever one analyzer suggestion conflicts with
+	@# another at the same spot ("1 of N fixes skipped"), even on a converged
+	@# tree with nothing left to apply -- its exit code cannot gate anything.
 	go fix ./pkg/... ./cmd/... 2>/dev/null || true
 
 clean:

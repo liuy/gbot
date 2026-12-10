@@ -6,7 +6,7 @@
 
  * "C:\Program Files (x86)\Windows Kits\10\Include\10.0.16299.0\um\UIAutomationClient.h".
 
- * Trimmed for tools/uia-gen, which parses this file with line-content
+ * Trimmed for pkg/cua/uia-gen, which parses this file with line-content
 
  * regexes only (no line positions). Kept content (the generator's
 
@@ -24,7 +24,7 @@
 
  * no kept line was modified, so regenerating with
 
- * tools/uia-gen over this trimmed copy yields byte-identical output to
+ * pkg/cua/uia-gen over this trimmed copy yields byte-identical output to
 
  * the untrimmed header. Re-obtain the full original from the SDK path
 

@@ -92,7 +92,7 @@ func repoRoot() string {
 	if !ok {
 		fatal("cannot locate repo root (runtime.Caller failed); pass -hdr/-uia-out/-launch-out")
 	}
-	return filepath.Join(filepath.Dir(file), "..", "..")
+	return filepath.Join(filepath.Dir(file), "..", "..", "..")
 }
 
 func writeGo(path string, src []byte) {

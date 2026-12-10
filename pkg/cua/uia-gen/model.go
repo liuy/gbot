@@ -286,7 +286,7 @@ func (h *header) parseDefines(lines []string) error {
 		}
 		var g guidParts
 		g.d1, g.d2, g.d3 = uint32(part(0)), uint16(part(1)), uint16(part(2))
-		for i := 0; i < 8; i++ {
+		for i := range 8 {
 			g.d4[i] = byte(part(3 + i))
 		}
 		if m[1] == "GUID" {
@@ -357,7 +357,7 @@ func parseGUIDString(s string) (guidParts, error) {
 	g.d3 = uint16(v)
 	// Data4 skips the dash at s[23]: the first pair starts at 19, the rest
 	// at 24.
-	for i := 0; i < 8; i++ {
+	for i := range 8 {
 		pos := 19 + i*2
 		if i >= 2 {
 			pos = 24 + (i-2)*2
