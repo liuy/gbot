@@ -543,7 +543,11 @@ export function createSettingsPage(
   )
   const backBtn = createNode('div', {
     className: 'w-8 h-8 -ml-1.5 rounded-lg flex items-center justify-center text-t2 cursor-pointer select-none',
-    attrs: { 'data-back': '' },
+    // home (the initial screen) has no parent, so the arrow's first meaning
+    // is close; showScreen keeps the name in sync with the visible screen.
+    // role=button: bare divs are generic in UIA and Chromium M128+ forbids
+    // name-from-author on generic roles, so the aria-label would be dropped.
+    attrs: { 'data-back': '', role: 'button', 'aria-label': t('closeSettings') },
   })
   backBtn.append(renderIcon('chevron-left'))
   const titleEl = createNode('div', { className: 'text-base font-semibold flex-1', ...L('settingsTitle', { 'data-title': '' }) })
@@ -1593,7 +1597,7 @@ export function createSettingsPage(
   remoteForm.setAttribute('data-remote-form', '')
   const remoteBackBtn = createNode('div', {
     className: 'w-8 h-8 -ml-1.5 rounded-lg flex items-center justify-center text-t2 cursor-pointer select-none',
-    attrs: { 'data-remote-back': '' },
+    attrs: { 'data-remote-back': '', role: 'button', 'aria-label': t('settingsBack') },
   })
   remoteBackBtn.append(renderIcon('chevron-left'))
   const remoteFormHead = createElement('div', 'flex items-center gap-1 px-2 pt-1.5')
@@ -1792,7 +1796,7 @@ export function createSettingsPage(
   rdForm.setAttribute('data-rd-form', '')
   const rdBackBtn = createNode('div', {
     className: 'w-8 h-8 -ml-1.5 rounded-lg flex items-center justify-center text-t2 cursor-pointer select-none',
-    attrs: { 'data-rd-back': '' },
+    attrs: { 'data-rd-back': '', role: 'button', 'aria-label': t('settingsBack') },
   })
   rdBackBtn.append(renderIcon('chevron-left'))
   const rdFormHead = createElement('div', 'flex items-center gap-1 px-2 pt-1.5')
@@ -2253,7 +2257,7 @@ export function createSettingsPage(
       })
       const eye = createNode('button', {
         className: 'w-[30px] h-9 bg-transparent border-none text-t3 flex items-center justify-center cursor-pointer shrink-0',
-        attrs: { title: t('showHideTitle'), type: 'button' },
+        attrs: { title: t('showHideTitle'), 'aria-label': t('showHideTitle'), type: 'button' },
       })
       eye.innerHTML = EYE
       eye.addEventListener('click', () => {
@@ -2265,7 +2269,7 @@ export function createSettingsPage(
       const del = createNode('button', {
         className: 'w-9 h-9 -mr-1 flex items-center justify-center text-[13px] text-red/70 active:text-red cursor-pointer select-none shrink-0 transition-colors',
         text: '✕',
-        attrs: { type: 'button' },
+        attrs: { type: 'button', 'aria-label': t('deleteEngine') },
       })
       del.addEventListener('click', () => {
         webForm.engines.splice(i, 1)
@@ -2334,7 +2338,7 @@ export function createSettingsPage(
   }) as HTMLInputElement
   const webAddKeyEye = createNode('button', {
     className: 'w-[30px] h-9 bg-transparent border-none text-t3 flex items-center justify-center cursor-pointer shrink-0',
-    attrs: { title: t('showHideTitle'), type: 'button' },
+    attrs: { title: t('showHideTitle'), 'aria-label': t('showHideTitle'), type: 'button' },
   })
   webAddKeyEye.innerHTML = EYE
   webAddKeyEye.addEventListener('click', () => {
@@ -2345,7 +2349,7 @@ export function createSettingsPage(
   const webAddKeyDel = createNode('button', {
     className: 'w-9 h-9 -mr-1 flex items-center justify-center text-[13px] text-red/70 active:text-red cursor-pointer select-none shrink-0 transition-colors',
     text: '✕',
-    attrs: { type: 'button' },
+    attrs: { type: 'button', 'aria-label': t('clearKey') },
   })
   webAddKeyDel.addEventListener('click', () => {
     webAddKeyInput.value = ''
@@ -2759,6 +2763,10 @@ export function createSettingsPage(
       titleEl.textContent = t(k)
       titleEl.setAttribute('data-i18n', k)
     }
+    // The arrow's meaning tracks the screen: home's tap leaves Settings,
+    // every drill-in level only walks up one. Distinct from the OS titlebar's
+    // Close so the UIA tree never shows two interchangeable "close" buttons.
+    backBtn.setAttribute('aria-label', SCREEN_PARENT[which] === null ? t('closeSettings') : t('settingsBack'))
     // scrollTop (not scrollTo): jsdom does not implement scrollTo, while the
     // property scrolls in the browser and round-trips in the jsdom tests.
     root.scrollTop = which === 'home' ? homeScroll : 0
@@ -2930,7 +2938,7 @@ export function createSettingsPage(
       })
       const eye = createNode('button', {
         className: 'w-[30px] h-9 bg-transparent border-none text-t3 flex items-center justify-center cursor-pointer shrink-0',
-        attrs: { title: t('showHideTitle'), type: 'button' },
+        attrs: { title: t('showHideTitle'), 'aria-label': t('showHideTitle'), type: 'button' },
       })
       eye.innerHTML = EYE
       eye.addEventListener('click', () => {
@@ -2941,7 +2949,7 @@ export function createSettingsPage(
       const del = createNode('button', {
         className: 'w-9 h-9 -mr-1 flex items-center justify-center text-[13px] text-red/70 active:text-red cursor-pointer select-none shrink-0 transition-colors',
         text: '✕',
-        attrs: { type: 'button' },
+        attrs: { type: 'button', 'aria-label': t('deleteKey') },
       })
       del.addEventListener('click', () => {
         form.keys.splice(i, 1)

@@ -102,6 +102,7 @@ describe('taskPanel', () => {
 
   it('popover shows full summary on click', () => {
     const panel = mount()
+    expect((panel.root as HTMLButtonElement).getAttribute('aria-label')).toBe('Tasks')
     panel.setTasks([
       { id: '1', subject: 'A', status: 'completed' },
       { id: '2', subject: 'B', status: 'in_progress' },

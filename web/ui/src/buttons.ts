@@ -338,6 +338,11 @@ export interface FloatButtonHandle {
 
 export function createFloatButton(opts: {
   position: 'center' | 'right'
+  // Accessible name for the icon-only root: the svg content is invisible to
+  // the UIA tree, so an unnamed root renders as a bare Button automation
+  // cannot tell apart from any other float button. Required — every caller
+  // must name the action.
+  label: string
   progressRing?: {
     progressClassName: string
     backgroundClassName?: string
@@ -356,6 +361,7 @@ export function createFloatButton(opts: {
   const root = createNode('button', {
     className: floatingButton({ position: opts.position }),
     props: { type: 'button' },
+    attrs: { 'aria-label': opts.label },
   })
 
   const labelCls = opts.labelClassName ?? 'float-label'

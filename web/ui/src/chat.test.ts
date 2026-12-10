@@ -1167,6 +1167,8 @@ describe('chat integration', () => {
     chat.scrollEl.dispatchEvent(new Event('scroll'))
     const scrollBtn = chat.root.querySelector('.scroll-progress')?.closest('button') as HTMLElement
     expect(scrollBtn.classList.contains('opacity-0')).toBe(false)
+    // Icon-only root: the accessible name is the only thing automation sees.
+    expect(scrollBtn.getAttribute('aria-label')).toBe('Back to bottom')
 
     // Reconnect with history
     dispatch({ type: 'connect_status', connected: true })

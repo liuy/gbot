@@ -155,6 +155,7 @@ export function createJobsSection(): JobsSectionHandles {
     }
     const btn = createFloatButton({
       position: 'center',
+      label: t('backToBottom'),
       innerIcon: 'scroll-to-bottom',
       onClick: () => {
         const f = curStore?.feed(job.id)
@@ -163,7 +164,6 @@ export function createJobsSection(): JobsSectionHandles {
         btn.classList.add('opacity-0', 'pointer-events-none')
       },
     }).root
-    btn.setAttribute('aria-label', t('backToBottom'))
     // Inline bottom overrides the recipe's bottom-24 (chat's main-area
     // offset): the button must hug a 180px feed, not the viewport chrome.
     // Inline style wins over the class, so no CSS surgery is needed.

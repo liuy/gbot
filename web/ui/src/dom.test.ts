@@ -118,6 +118,14 @@ describe('createNode', () => {
       expect(el.getAttribute('role')).toBe('button')
       expect(el.getAttribute('aria-label')).toBe('foo')
     })
+
+    it('skips undefined values but still sets sibling attributes', () => {
+      const el = createNode('button', {
+        attrs: { 'aria-label': undefined, type: 'button' } as Record<string, string>,
+      })
+      expect(el.hasAttribute('aria-label')).toBe(false)
+      expect(el.getAttribute('type')).toBe('button')
+    })
   })
 
   describe('props', () => {

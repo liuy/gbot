@@ -1207,6 +1207,7 @@ export function createChat(initial: { connected: boolean }): ChatHandles {
   // Scroll-to-bottom floating button — blue glow + circular progress ring.
   const scrollBtnHandle = createFloatButton({
     position: 'center',
+    label: t('backToBottom'),
     progressRing: { progressClassName: 'scroll-progress', backgroundClassName: 'scroll-ring' },
     innerIcon: 'scroll-to-bottom',
     onClick: () => {

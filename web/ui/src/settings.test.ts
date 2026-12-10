@@ -1140,6 +1140,12 @@ describe('createSettingsPage', () => {
     const back = page.root.querySelector('[data-back]') as HTMLElement
     expect(back.classList.contains('invisible')).toBe(false)
     expect(page.root.querySelector('svg')).not.toBeNull() // chevron-left icon
+    // Home's arrow closes the page: named after the action, distinct from the
+    // OS titlebar's Close so the UIA tree never shows two "Close" buttons.
+    expect(back.getAttribute('aria-label')).toBe('Close Settings')
+    // Bare divs are generic in UIA — Chromium M128+ drops author-provided
+    // names for them, so the arrow must expose button semantics.
+    expect(back.getAttribute('role')).toBe('button')
     back.click()
     expect(page.root.style.display).toBe('none')
     expect(page.isOpen()).toBe(false)
@@ -1148,6 +1154,8 @@ describe('createSettingsPage', () => {
     const page = await openPage(makeFetchHandler({ payload: PAYLOAD }))
     ;(page.root.querySelector('[data-provider-card]') as HTMLElement).click()
     const back = page.root.querySelector('[data-back]') as HTMLElement
+    // Drill-in levels rename the arrow: the tap walks up one, it does not close.
+    expect(back.getAttribute('aria-label')).toBe('Back')
     back.click()
     expect(page.isOpen()).toBe(true)
     expect(page.root.style.display).not.toBe('none')
@@ -1783,6 +1791,7 @@ describe('remote endpoints card list + detail form', () => {
     expect(formInput(page, '[data-remote-host]').value).toBe('nas.box.local')
     expect(formInput(page, '[data-remote-port]').value).toBe('9000')
     expect(deleteHidden(page)).toBe(false)
+    expect((card(page).querySelector('[data-remote-back]') as HTMLElement).getAttribute('role')).toBe('button')
     ;(card(page).querySelector('[data-remote-back]') as HTMLElement).click()
     expect(formVisible(page)).toBe(false)
     expect(entries(page)).toHaveLength(2)
@@ -2176,6 +2185,7 @@ describe('remote desktop section', () => {
     expect(formInput(page, '[data-rd-addr]').value).toBe('http://127.0.0.1:5901')
     expect(formInput(page, '[data-rd-pass]').value).toBe('pw')
     expect(formInput(page, '[data-rd-pass]').type).toBe('password')
+    expect((card(page).querySelector('[data-rd-back]') as HTMLElement).getAttribute('role')).toBe('button')
     ;(card(page).querySelector('[data-rd-back]') as HTMLElement).click()
     expect(formVisible(page)).toBe(false)
     expect((card(page).querySelector('[data-rd-list]') as HTMLElement).classList.contains('hidden')).toBe(false)
@@ -5109,8 +5119,11 @@ describe('edit screen', () => {
     const eye = keyRowEls()[0].children[1] as HTMLElement
     expect(eye.className).toBe('w-[30px] h-9 bg-transparent border-none text-t3 flex items-center justify-center cursor-pointer shrink-0')
     expect(eye.getAttribute('title')).toBe(t('showHideTitle'))
+    expect(eye.getAttribute('aria-label')).toBe(t('showHideTitle'))
     expect(eye.getAttribute('type')).toBe('button')
     expect(eye.innerHTML).toContain('M1 12s4-7 11-7')
+    const delRow0 = keyRowEls()[0].children[2] as HTMLElement
+    expect(delRow0.getAttribute('aria-label')).toBe(t('deleteKey'))
     eye.click()
     expect(inp0.type).toBe('text')
     expect(eye.innerHTML).toContain('M17.94 17.94')
@@ -5406,6 +5419,27 @@ describe('edit screen', () => {
     expect(rows().length).toBe(0)
     const kvBody = (page.root.querySelector('[data-add-param]') as HTMLElement).previousElementSibling as HTMLElement
     expect(kvBody.classList.contains('hidden')).toBe(true)
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Web screen — engine-row delete and add-form key-clear ✕ buttons.
+// ---------------------------------------------------------------------------
+describe('web screen', () => {
+  it('✕ buttons wear distinguishing names: engine row delete vs add-form key clear', async () => {
+    const payload: SettingsPayload = { ...PAYLOAD, web: { proxy: '', engines: { zhipu: 'zk' } } }
+    const page = await openPage(makeFetchHandler({ payload }), payload)
+    ;(page.root.querySelector('[data-menu-row="tools"]') as HTMLElement).click()
+    ;(page.root.querySelector('[data-web-row]') as HTMLElement).click()
+    const wrap = (page.root.querySelector('[data-web-engines]') as HTMLElement).firstElementChild as HTMLElement
+    const del = (wrap.children[1] as HTMLElement).children[2] as HTMLElement
+    expect(del.textContent).toBe('✕')
+    expect(del.getAttribute('aria-label')).toBe(t('deleteEngine'))
+    ;(page.root.querySelector('[data-add-web-engine]') as HTMLElement).click()
+    const addDel = (page.root.querySelector('[data-web-add-key]') as HTMLElement)
+      .nextElementSibling!.nextElementSibling as HTMLElement
+    expect(addDel.textContent).toBe('✕')
+    expect(addDel.getAttribute('aria-label')).toBe(t('clearKey'))
   })
 })
 

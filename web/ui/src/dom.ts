@@ -50,7 +50,10 @@ export function createNode<K extends keyof HTMLElementTagNameMap>(
   if (opts.className) el.className = opts.className
   if (opts.text !== undefined) el.textContent = opts.text
   if (opts.attrs) {
-    for (const [k, v] of Object.entries(opts.attrs)) el.setAttribute(k, v)
+    // setAttribute stringifies, so an undefined value would land as the
+    // literal string "undefined" — skip it like the style channel skips
+    // nullish entries.
+    for (const [k, v] of Object.entries(opts.attrs)) if (v !== undefined) el.setAttribute(k, v)
   }
   if (opts.props) {
     const target = el as unknown as Record<string, unknown>

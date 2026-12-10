@@ -758,6 +758,14 @@ describe('createFloatButton', () => {
     expect(h.root.type).toBe('button')
   })
 
+  it('root carries the caller-supplied label as aria-label', () => {
+    // Icon-only root (svg content only): without the aria-label the UIA
+    // accessibility tree shows an unnamed Button indistinguishable from
+    // every other float button.
+    const h = createFloatButton({ position: 'center', label: 'Back to bottom' })
+    expect(h.root.getAttribute('aria-label')).toBe('Back to bottom')
+  })
+
   it('renders a progress circle with the caller-supplied progressClassName', () => {
     const h = createFloatButton({
       position: 'center',

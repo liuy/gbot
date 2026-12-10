@@ -675,6 +675,7 @@ describe('settings menu', () => {
       'w-8 h-8 -ml-1.5 rounded-lg flex items-center justify-center text-t2 cursor-pointer select-none',
     )
     expect(head.children[0].hasAttribute('data-remote-back')).toBe(true)
+    expect(head.children[0].getAttribute('aria-label')).toBe(t('settingsBack'))
     expect(head.children[1].className).toBe('text-[13px] font-semibold flex-1')
     expect((head.children[1] as HTMLElement).textContent).toBe('REMOTE ENDPOINT')
     expect((head.children[1] as HTMLElement).getAttribute('data-i18n')).toBe('remoteSection')
@@ -740,6 +741,7 @@ describe('settings menu', () => {
       'w-8 h-8 -ml-1.5 rounded-lg flex items-center justify-center text-t2 cursor-pointer select-none',
     )
     expect(head.children[0].hasAttribute('data-rd-back')).toBe(true)
+    expect(head.children[0].getAttribute('aria-label')).toBe(t('settingsBack'))
     expect(head.children[1].className).toBe('text-[13px] font-semibold flex-1')
     expect((head.children[1] as HTMLElement).textContent).toBe('Edit')
     expect((head.children[1] as HTMLElement).getAttribute('data-i18n')).toBe('rdEditTitle')

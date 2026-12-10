@@ -31,6 +31,7 @@ export function createTaskPanel(opts?: Partial<TaskPanelOptions>): TaskPanelHand
   // Match scrollBtn style exactly: transparent bg, same size/positioning.
   const floatBtn = createFloatButton({
     position: 'right',
+    label: t('taskPanel'),
     progressRing: {
       progressClassName: 'task-ring',
       backgroundOpacity: 0.2,

@@ -24,6 +24,10 @@ import { pluralCat } from '../index'
 
 export const dict = {
   settingsTitle: 'Settings',
+  // Back-arrow aria-labels. closeSettings (not a bare "Close") so the UIA
+  // tree cannot confuse this button with the OS titlebar's Close.
+  settingsBack: 'Back',
+  closeSettings: 'Close Settings',
   degradedBanner: 'No usable model provider — open Settings to fix',
   addProviderTitle: 'Add provider',
   editProviderTitle: 'Edit provider',
@@ -145,6 +149,9 @@ export const dict = {
   phParamName: 'param name, e.g. temperature',
   phParamValue: 'value (JSON literal)',
   showHideTitle: 'show/hide',
+  deleteEngine: 'Delete engine',
+  clearKey: 'Clear API key',
+  deleteKey: 'Delete key',
   sidebarSessions: 'Sessions',
   sidebarNewSession: 'New session',
   untitledSession: 'New chat',
@@ -264,6 +271,7 @@ export const dict = {
   tasksPendingCount: (n: number) => `${n} Pending`,
   taskRunning: 'Running',
   taskBlockedBy: (names: string) => `Blocked by ${names}`,
+  taskPanel: 'Tasks',
   jobKindFork: 'Fork',
   stopJob: 'Stop',
   backToBottom: 'Back to bottom',

@@ -2,6 +2,8 @@ import type { Dict } from '../index'
 
 export const dict: Dict = {
   settingsTitle: '设置',
+  settingsBack: '返回',
+  closeSettings: '关闭设置',
   degradedBanner: '没有可用的模型服务 — 打开设置修复',
   addProviderTitle: '添加提供方',
   editProviderTitle: '编辑提供方',
@@ -120,6 +122,9 @@ export const dict: Dict = {
   phParamName: '参数名，如 temperature',
   phParamValue: '值（JSON 字面量）',
   showHideTitle: '显示/隐藏',
+  deleteEngine: '删除引擎',
+  clearKey: '清除 API 密钥',
+  deleteKey: '删除密钥',
   sidebarSessions: '会话',
   sidebarNewSession: '新建会话',
   untitledSession: '新会话',
@@ -239,6 +244,7 @@ export const dict: Dict = {
   tasksPendingCount: (n) => `${n} 待办`,
   taskRunning: '运行中',
   taskBlockedBy: (names) => `等待 ${names}`,
+  taskPanel: '任务',
   jobKindFork: 'Fork',
   stopJob: '停止',
   backToBottom: '回到底部',
