@@ -17,6 +17,12 @@ const { FakeTerminal, FakeFit } = vi.hoisted(() => {
     focused = 0
     addon: unknown = null
     scrollLines = vi.fn()
+    paste = vi.fn()
+    // Mutable selection for the clipboard-handler tests; '' = no selection.
+    selection = ''
+    // The single handler attachCustomKeyEventHandler registers; tests drive
+    // it directly with synthetic KeyboardEvents.
+    customKeyHandler: ((e: KeyboardEvent) => boolean) | null = null
     buffer = { active: { ydisp: 0, ybase: 500 } }
     constructor(options: Record<string, unknown>) {
       this.options = options
@@ -50,6 +56,18 @@ const { FakeTerminal, FakeFit } = vi.hoisted(() => {
     }
     onData(cb: (s: string) => void) {
       FakeTerminal.dataCbs.push(cb)
+    }
+    attachCustomKeyEventHandler(cb: (e: KeyboardEvent) => boolean) {
+      this.customKeyHandler = cb
+    }
+    hasSelection() {
+      return this.selection !== ''
+    }
+    getSelection() {
+      return this.selection
+    }
+    clearSelection() {
+      this.selection = ''
     }
   }
   class FakeFit {
@@ -208,6 +226,24 @@ async function mountCard(): Promise<Mounted> {
 
 const count = (frames: Array<Record<string, unknown>>, want: Record<string, unknown>): number =>
   frames.filter((f) => JSON.stringify(f) === JSON.stringify(want)).length
+
+// Drive the mounted custom-key handler with a real KeyboardEvent. Returns
+// the handler's verdict and a preventDefault spy: an own paste preventDefaults,
+// the insecure-origin native-paste passthrough must not.
+function pressKey(m: Mounted, init: KeyboardEventInit & { type?: string }): { result: boolean; prevented: MockTool } {
+  const { type = 'keydown', ...keys } = init
+  const ev = new KeyboardEvent(type, { cancelable: true, ...keys })
+  const prevented = vi.spyOn(ev, 'preventDefault')
+  if (!m.term.customKeyHandler) throw new Error('attachCustomKeyEventHandler never registered')
+  const result = m.term.customKeyHandler(ev)
+  return { result, prevented }
+}
+
+// A navigator stub standing in for a secure origin's clipboard API; platform
+// is carried over so the mount-time Mac check sees the real jsdom value.
+function stubClipboard(clipboard: { writeText?: MockTool; readText?: MockTool }): void {
+  vi.stubGlobal('navigator', { platform: navigator.platform, clipboard })
+}
 
 describe('terminal ui.js', () => {
   afterEach(() => {
@@ -546,5 +582,192 @@ describe('terminal ui.js', () => {
     expect(ctx.dot.title).toBe('')
     channel.closeCb!()
     expect(ctx.dot.style.background).toBe('')
+  })
+
+  it('a keyup never reaches the clipboard handler\'s branches', async () => {
+    vi.stubGlobal('ResizeObserver', FakeRO)
+    const writeText = vi.fn()
+    stubClipboard({ writeText })
+    const m = await mountCard()
+    m.term.selection = 'stale drag'
+    // A selection plus a broken type guard would copy here.
+    const up = pressKey(m, { type: 'keyup', key: 'c', ctrlKey: true })
+    expect(up.result).toBe(true)
+    expect(writeText).not.toHaveBeenCalled()
+  })
+
+  it('Ctrl+C without a selection is SIGINT: xterm keeps the key', async () => {
+    vi.stubGlobal('ResizeObserver', FakeRO)
+    const m = await mountCard()
+    expect(m.term.hasSelection()).toBe(false)
+    const down = pressKey(m, { key: 'c', ctrlKey: true })
+    expect(down.result).toBe(true)
+    expect(down.prevented).not.toHaveBeenCalled()
+  })
+
+  it('Ctrl+C with a selection copies exactly it, clears the selection and swallows the key', async () => {
+    vi.stubGlobal('ResizeObserver', FakeRO)
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    stubClipboard({ writeText })
+    const m = await mountCard()
+    m.term.selection = 'hello'
+    const down = pressKey(m, { key: 'c', ctrlKey: true })
+    expect(down.result).toBe(false)
+    expect(writeText).toHaveBeenCalledTimes(1)
+    expect(writeText).toHaveBeenCalledWith('hello')
+    expect(m.term.hasSelection()).toBe(false)
+    expect(m.term.getSelection()).toBe('')
+  })
+
+  it('CapsLock lands on the same branches: Ctrl+C (C) copies and Ctrl+V (V) pastes', async () => {
+    vi.stubGlobal('ResizeObserver', FakeRO)
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    const readText = vi.fn().mockResolvedValue('clip')
+    stubClipboard({ writeText, readText })
+    const m = await mountCard()
+    m.term.selection = 'sel1'
+    const c = pressKey(m, { key: 'C', ctrlKey: true })
+    expect(c.result).toBe(false)
+    expect(writeText).toHaveBeenCalledTimes(1)
+    expect(writeText).toHaveBeenCalledWith('sel1')
+    const v = pressKey(m, { key: 'V', ctrlKey: true })
+    expect(v.result).toBe(false)
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(readText).toHaveBeenCalledTimes(1)
+    expect(m.term.paste).toHaveBeenCalledTimes(1)
+    expect(m.term.paste).toHaveBeenCalledWith('clip')
+  })
+
+  it('Ctrl+Shift+C and Ctrl+Shift+V pass through untouched (no Ctrl+Shift support)', async () => {
+    vi.stubGlobal('ResizeObserver', FakeRO)
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    const readText = vi.fn().mockResolvedValue('clip')
+    stubClipboard({ writeText, readText })
+    const m = await mountCard()
+    m.term.selection = 'sel'
+    // Shift arrives as the capital keys, as a real browser reports them.
+    expect(pressKey(m, { key: 'C', ctrlKey: true, shiftKey: true }).result).toBe(true)
+    expect(pressKey(m, { key: 'V', ctrlKey: true, shiftKey: true }).result).toBe(true)
+    expect(writeText).not.toHaveBeenCalled()
+    expect(readText).not.toHaveBeenCalled()
+    expect(m.term.paste).not.toHaveBeenCalled()
+    expect(m.term.getSelection()).toBe('sel')
+  })
+
+  it('Ctrl+Alt and Meta combos pass through untouched', async () => {
+    vi.stubGlobal('ResizeObserver', FakeRO)
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    const readText = vi.fn().mockResolvedValue('clip')
+    stubClipboard({ writeText, readText })
+    const m = await mountCard()
+    m.term.selection = 'sel'
+    expect(pressKey(m, { key: 'c', ctrlKey: true, altKey: true }).result).toBe(true)
+    expect(pressKey(m, { key: 'v', ctrlKey: true, altKey: true }).result).toBe(true)
+    expect(pressKey(m, { key: 'c', metaKey: true }).result).toBe(true)
+    expect(pressKey(m, { key: 'v', metaKey: true }).result).toBe(true)
+    expect(writeText).not.toHaveBeenCalled()
+    expect(readText).not.toHaveBeenCalled()
+    expect(m.term.paste).not.toHaveBeenCalled()
+    expect(m.term.getSelection()).toBe('sel')
+  })
+
+  it('on Mac the handler short-circuits: even Ctrl+C with a selection stays xterm\'s', async () => {
+    vi.stubGlobal('ResizeObserver', FakeRO)
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    const readText = vi.fn().mockResolvedValue('clip')
+    // Before mount: the Mac check reads navigator.platform once, at mount.
+    vi.stubGlobal('navigator', { platform: 'MacIntel', clipboard: { writeText, readText } })
+    const m = await mountCard()
+    m.term.selection = 'stale drag'
+    expect(pressKey(m, { key: 'c', ctrlKey: true }).result).toBe(true)
+    expect(pressKey(m, { key: 'v', ctrlKey: true }).result).toBe(true)
+    expect(writeText).not.toHaveBeenCalled()
+    expect(readText).not.toHaveBeenCalled()
+    expect(m.term.paste).not.toHaveBeenCalled()
+  })
+
+  it('Ctrl+V on a secure origin preventDefaults and pastes the clipboard through term.paste', async () => {
+    vi.stubGlobal('ResizeObserver', FakeRO)
+    const readText = vi.fn().mockResolvedValue('pwd ')
+    stubClipboard({ readText })
+    const m = await mountCard()
+    const down = pressKey(m, { key: 'v', ctrlKey: true })
+    expect(down.result).toBe(false)
+    // Our own paste claims the key: the browser's native paste must not
+    // double-fire alongside it.
+    expect(down.prevented).toHaveBeenCalledTimes(1)
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(readText).toHaveBeenCalledTimes(1)
+    expect(m.term.paste).toHaveBeenCalledTimes(1)
+    expect(m.term.paste).toHaveBeenCalledWith('pwd ')
+  })
+
+  it('an empty clipboard text pastes nothing', async () => {
+    vi.stubGlobal('ResizeObserver', FakeRO)
+    const readText = vi.fn().mockResolvedValue('')
+    stubClipboard({ readText })
+    const m = await mountCard()
+    const down = pressKey(m, { key: 'V', ctrlKey: true })
+    expect(down.result).toBe(false)
+    expect(down.prevented).toHaveBeenCalledTimes(1)
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(m.term.paste).not.toHaveBeenCalled()
+  })
+
+  it('Ctrl+C on an insecure origin stages the selection through a throwaway textarea', async () => {
+    vi.stubGlobal('ResizeObserver', FakeRO)
+    stubClipboard(undefined) // http origin: no async clipboard API
+    const m = await mountCard()
+    m.term.selection = 'http copy'
+    const seen: string[] = []
+    const staged = () =>
+      Array.from(document.querySelectorAll('textarea')).filter((t) => t.value === 'http copy').length
+    const orig = document.execCommand
+    document.execCommand = ((cmd: string) => {
+      seen.push(cmd)
+      seen.push(`staged=${staged()}`)
+      return true
+    }) as typeof document.execCommand
+    try {
+      const down = pressKey(m, { key: 'c', ctrlKey: true })
+      expect(down.result).toBe(false)
+      // execCommand ran inside the gesture with the selection staged, and the
+      // throwaway textarea was removed afterwards.
+      expect(seen).toEqual(['copy', 'staged=1'])
+      expect(staged()).toBe(0)
+    } finally {
+      document.execCommand = orig
+    }
+  })
+
+  it('a clipboard read rejection is swallowed', async () => {
+    vi.stubGlobal('ResizeObserver', FakeRO)
+    const readText = vi.fn().mockRejectedValue(new Error('denied'))
+    stubClipboard({ readText })
+    const m = await mountCard()
+    const down = pressKey(m, { key: 'v', ctrlKey: true })
+    expect(down.result).toBe(false)
+    expect(down.prevented).toHaveBeenCalledTimes(1)
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(readText).toHaveBeenCalledTimes(1)
+    expect(m.term.paste).not.toHaveBeenCalled()
+  })
+
+  it('Ctrl+V on an insecure origin hands the key to the browser\'s native paste: no preventDefault, no own paste', async () => {
+    vi.stubGlobal('ResizeObserver', FakeRO)
+    // No clipboard API on http LAN/remote access; pinned explicitly so a
+    // jsdom that grows one cannot flip the branch under the test.
+    stubClipboard(undefined)
+    const m = await mountCard()
+    const down = pressKey(m, { key: 'v', ctrlKey: true })
+    expect(down.result).toBe(false)
+    // Returning false alone does not cancel the keydown: the native paste
+    // event fires on xterm's textarea and xterm's own listener handles it.
+    expect(down.prevented).not.toHaveBeenCalled()
+    expect(m.term.paste).not.toHaveBeenCalled()
   })
 })

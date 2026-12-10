@@ -199,6 +199,68 @@ export function mount(container, ctx) {
   const host = el('div', 'terminal-session h-full')
   term.open(host)
   wrap.append(host)
+
+  // ---- clipboard: smart Ctrl+C / Ctrl+V (Windows Terminal semantics).
+  // Ctrl+C with a selection copies it and clears the selection (so a second
+  // Ctrl+C is a clean SIGINT, not another copy); without a selection it falls
+  // through — xterm sends 0x03 and interrupt keeps working. Ctrl+V pastes via
+  // term.paste (keeps bracketed-paste wrapping) where the async clipboard API
+  // exists; on insecure http origins (phone / remote LAN) there is no API,
+  // and returning false without preventDefault lets the browser's native
+  // paste event reach xterm's own paste listener instead — returning false
+  // alone does not cancel the keydown's default, verified against the
+  // vendored bundle. Ctrl+Shift is left untouched. Mac short-circuits:
+  // Cmd+C/V already work through xterm's native copy/paste events, and a Mac
+  // Ctrl+C must stay SIGINT even with a stale drag-selection around.
+  const isMac = /mac/i.test(navigator.platform || '')
+  async function copyText(text) {
+    // Secure contexts have the async clipboard API; http:// (phone / remote
+    // LAN access) does not — fall back to execCommand inside the key
+    // gesture, which still works there. xterm's selection is internal, so
+    // execCommand needs the text staged in a throwaway textarea.
+    try {
+      await navigator.clipboard.writeText(text)
+      return
+    } catch { /* absent or denied — fall through */ }
+    const ta = document.createElement('textarea')
+    ta.value = text
+    ta.style.position = 'fixed'
+    ta.style.opacity = '0'
+    document.body.appendChild(ta)
+    ta.select()
+    try { document.execCommand('copy') } catch { /* best effort */ }
+    ta.remove()
+  }
+  term.attachCustomKeyEventHandler((e) => {
+    if (e.type !== 'keydown') return true
+    if (isMac) return true
+    if (!e.ctrlKey || e.altKey || e.metaKey) return true
+    if (e.shiftKey) return true // Ctrl+Shift stays xterm's
+    if (e.key === 'c' || e.key === 'C') {
+      if (term.hasSelection()) {
+        const sel = term.getSelection()
+        term.clearSelection()
+        copyText(sel)
+        return false
+      }
+      return true // SIGINT
+    }
+    if (e.key === 'v' || e.key === 'V') {
+      if (navigator.clipboard) {
+        // Secure origin: own paste through the async API (bracketed-paste via
+        // term.paste); preventDefault so the browser's native paste doesn't
+        // double-fire alongside ours.
+        e.preventDefault()
+        navigator.clipboard.readText().then((text) => { if (text) term.paste(text) }).catch(() => {})
+        return false
+      }
+      // Insecure origin (http LAN/remote): no clipboard API — let the browser's
+      // native paste event through (xterm's own paste listener handles it).
+      return false
+    }
+    return true
+  })
+
   term.onData((str) => {
     if (!disposed) send({ type: 'in', data: str })
   })
