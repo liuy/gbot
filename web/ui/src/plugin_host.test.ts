@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { openPluginCard, closePluginCard, fetchPluginList } from './plugin_host'
+import { openPluginCard, closePluginCard, fetchPluginList, recordedUiHash, refreshPluginCard, pluginUiUpdates } from './plugin_host'
 import { renderIcon } from './icons'
 import type { Channel } from './transport'
 
@@ -324,6 +324,94 @@ describe('plugin host', () => {
       getChannel: () => ({ openChannel }),
     })
     expect(openChannel).toHaveBeenCalledWith('browser')
+  })
+})
+
+// The update flow's host-side contract: the card payload's uiHash is both the
+// ?v= on the import and the mount-time baseline the settings page's lazy
+// check diffs against; a refresh re-imports with the new hash through the
+// same open call. Unique plugin names per test — the record is module state.
+describe('plugin ui hash: record, diff, hot refresh', () => {
+  beforeEach(() => {
+    closePluginCard()
+    document.body.innerHTML = ''
+  })
+  afterEach(() => {
+    closePluginCard()
+    vi.unstubAllGlobals()
+  })
+
+  it('a card with uiHash imports the cache-busted URL and records the mount baseline', async () => {
+    const loader = vi.fn(async () => ({ mount: () => {} }))
+    await openPluginCard({ name: 'upd-a', ui: '/plugins/upd-a/ui', uiHash: 'abcd1234', running: true }, { loader })
+    expect(loader.mock.calls[0][0]).toBe('/plugins/upd-a/ui?v=abcd1234')
+    expect(recordedUiHash('upd-a')).toBe('abcd1234')
+  })
+
+  it('a card without uiHash imports the bare URL and records no baseline', async () => {
+    const loader = vi.fn(async () => ({ mount: () => {} }))
+    await openPluginCard({ name: 'upd-b', ui: '/plugins/upd-b/ui', running: true }, { loader })
+    expect(loader.mock.calls[0][0]).toBe('/plugins/upd-b/ui')
+    expect(recordedUiHash('upd-b')).toBeUndefined()
+  })
+
+  it('pluginUiUpdates flags only mounted plugins whose payload hash moved', async () => {
+    const loader = vi.fn(async () => ({ mount: () => {} }))
+    await openPluginCard({ name: 'upd-c', ui: '/c.js', uiHash: 'h1', running: true }, { loader })
+    // In-sync, never-mounted, and hash-less payloads all stay off the list.
+    expect([...pluginUiUpdates([{ name: 'upd-c', uiHash: 'h1' }, { name: 'upd-never', uiHash: 'zz' }, { name: 'upd-noui', uiHash: '' }])]).toEqual([])
+    expect([...pluginUiUpdates([{ name: 'upd-c', uiHash: 'h2' }])]).toEqual([['upd-c', 'h2']])
+  })
+
+  it('refreshing the open card runs its cleanup, re-imports with the new ?v=, and remounts into the same host', async () => {
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const onClosed = vi.fn()
+    const cleanups = [vi.fn(), vi.fn()]
+    let n = 0
+    const loader = vi.fn(async () => ({ mount: () => cleanups[n++] }))
+    await openPluginCard({ name: 'upd-d', ui: '/plugins/upd-d/ui', uiHash: 'h1', running: true }, { host, onClosed, loader })
+    expect(loader).toHaveBeenCalledTimes(1)
+
+    refreshPluginCard('upd-d', 'h2')
+    await vi.waitFor(() => { expect(n).toBe(2) })
+    expect(cleanups[0]).toHaveBeenCalledTimes(1)
+    expect(loader.mock.calls[1][0]).toBe('/plugins/upd-d/ui?v=h2')
+    expect(host.querySelectorAll('.vnc-sheet')).toHaveLength(1)
+    expect((host.querySelector('.vnc-sheet') as HTMLElement).className).toBe('vnc-sheet pane-hosted')
+    expect(recordedUiHash('upd-d')).toBe('h2')
+    // A refresh's close is not a user close: the hosted shell's undock hook
+    // must not hear it — otherwise the pane closes under the remount.
+    expect(onClosed).not.toHaveBeenCalled()
+    // The hook is re-armed after the remount: the next real close reports.
+    closePluginCard()
+    expect(onClosed).toHaveBeenCalledTimes(1)
+  })
+
+  it('a refresh for another plugin leaves the open card untouched', async () => {
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const cleanup = vi.fn()
+    const loader = vi.fn(async () => ({ mount: () => cleanup }))
+    await openPluginCard({ name: 'upd-e', ui: '/e.js', uiHash: 'h1', running: true }, { host, loader })
+    refreshPluginCard('upd-other', 'h9')
+    // openPluginCard reaches its loader synchronously, so a remount would
+    // already have fired it (and appended its sheet) by this line.
+    expect(loader).toHaveBeenCalledTimes(1)
+    expect(cleanup).not.toHaveBeenCalled()
+    expect(host.querySelectorAll('.vnc-sheet')).toHaveLength(1)
+    expect(recordedUiHash('upd-other')).toBe('h9')
+    expect(recordedUiHash('upd-e')).toBe('h1')
+  })
+
+  it('a refresh after the card was closed only records — it must not resurrect the card', async () => {
+    const loader = vi.fn(async () => ({ mount: () => {} }))
+    await openPluginCard({ name: 'upd-f', ui: '/f.js', uiHash: 'h1', running: true }, { loader })
+    closePluginCard()
+    refreshPluginCard('upd-f', 'h2')
+    expect(loader).toHaveBeenCalledTimes(1)
+    expect(document.querySelector('.vnc-sheet')).toBeNull()
+    expect(recordedUiHash('upd-f')).toBe('h2')
   })
 })
 

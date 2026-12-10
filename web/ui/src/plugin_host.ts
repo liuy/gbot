@@ -20,6 +20,10 @@ import type { Channel } from './transport'
 export interface PluginCard {
   name: string
   ui: string
+  // The daemon's current ui.js content hash: the ?v= value this card's module
+  // import uses and the recorded-at-mount baseline the settings page's lazy
+  // update check diffs against. Undefined on payloads from older daemons.
+  uiHash?: string
   running: boolean
 }
 
@@ -42,6 +46,57 @@ type MountFn = (
 export type RendererLoader = (url: string) => Promise<{ mount: MountFn }>
 
 const defaultLoader: RendererLoader = (url) => import(/* @vite-ignore */ url)
+
+// The uiHash each plugin's live module was last imported with — the lazy
+// update check's mount-time baseline. Entries survive a close on purpose:
+// the browser's module registry keeps serving the old URL's module after the
+// sheet is gone, so a closed card is exactly as stale as its record says.
+const mountedUiHash = new Map<string, string>()
+
+// The last open's args, so a refresh can remount into the same host with the
+// same onClosed wiring. Cleared with the card: a refresh must not resurrect
+// a card the user closed.
+let lastOpen: { card: PluginCard; opts: Parameters<typeof openPluginCard>[1] } | null = null
+
+export function recordedUiHash(name: string): string | undefined {
+  return mountedUiHash.get(name)
+}
+
+// pluginUiUpdates diffs a plugin payload (the settings status and the card
+// list both carry name+uiHash) against the recorded mount-time hashes and
+// returns name → current hash for the stale ones. A plugin never mounted
+// this session has no baseline and never counts as stale: nothing was
+// hosted, so the disk copy is what a mount would load anyway.
+export function pluginUiUpdates(items: Array<{ name: string; uiHash?: string }>): Map<string, string> {
+  const out = new Map<string, string>()
+  for (const it of items) {
+    if (!it.uiHash) continue
+    const recorded = mountedUiHash.get(it.name)
+    if (recorded !== undefined && recorded !== it.uiHash) out.set(it.name, it.uiHash)
+  }
+  return out
+}
+
+// refreshPluginCard applies one plugin's update: the recorded hash moves to
+// the disk truth, and the open card — there is at most one, openPluginCard's
+// swap rule — is closed (running the module's cleanup) and remounted through
+// the same open call, whose rebuilt ctx and identical opts.host put the new
+// module back where the old one lived. The ?v= on the re-import is what
+// makes the browser see the new file: the module registry would otherwise
+// hand back the old module for the same URL forever. No open card means
+// there is nothing to remount — recording the hash alone clears the badges.
+export function refreshPluginCard(name: string, uiHash: string): void {
+  mountedUiHash.set(name, uiHash)
+  const last = lastOpen
+  if (last && last.card.name === name) {
+    // A refresh's close is not a user close: the hosted shell's undock hook
+    // would tear the pane down under the remount (hostedSelfClosed → pane
+    // close) and strand the new module in a hidden pane. Disarm it for this
+    // one close; the remount re-arms it from the same opts.
+    hostedOnClosed = null
+    void openPluginCard({ ...last.card, uiHash }, last.opts)
+  }
+}
 
 let sheetEl: HTMLElement | null = null
 let cleanup: (() => void) | null = null
@@ -73,6 +128,7 @@ export function closePluginCard(): void {
   if (document.fullscreenElement) void document.exitFullscreen().catch(() => undefined)
   sheetEl?.remove()
   sheetEl = null
+  lastOpen = null
   const cb = hostedOnClosed
   hostedOnClosed = null
   cb?.()
@@ -93,6 +149,10 @@ export async function openPluginCard(
   } = {},
 ): Promise<void> {
   closePluginCard()
+  // The refresh remount's args: stored after the close above (which clears
+  // any previous card's record) so it always describes the card this call
+  // is about to show.
+  lastOpen = { card, opts }
   const getChannel = opts.getChannel ?? (() => getConnection())
 
   const hosted = opts.host
@@ -189,13 +249,21 @@ export async function openPluginCard(
   fsTarget.addEventListener('fullscreenchange', onFullscreenChange)
   fsListen = { target: fsTarget, handler: onFullscreenChange }
   try {
-    const mod = await (opts.loader ?? defaultLoader)(card.ui)
+    // The cache-buster is what a refresh rides on: the daemon serves ui.js
+    // fresh from disk regardless of the query, but the browser's module
+    // registry dedupes by URL — without a changed ?v= it would keep handing
+    // back the old module.
+    const importUrl = card.uiHash ? `${card.ui}?v=${card.uiHash}` : card.ui
+    const mod = await (opts.loader ?? defaultLoader)(importUrl)
     // A close or swap during the await removed this call's root: mounting
     // now would run the module headless inside a detached container and
     // lose (or overwrite) the next card's cleanup registration.
     if (sheetEl !== myRoot) return
     const maybe = mod.mount(container, ctx)
     if (typeof maybe === 'function') cleanup = maybe
+    // Baseline only on a mount that actually happened: a failed import left
+    // the old module (and its record) live.
+    if (card.uiHash) mountedUiHash.set(card.name, card.uiHash)
   } catch (e) {
     container.textContent = `plugin ui failed: ${String(e)}`
   }

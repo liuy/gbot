@@ -167,6 +167,99 @@ func TestPluginListSkipsDisabled(t *testing.T) {
 	}
 }
 
+// The card payload carries the same uiHash fingerprint as the settings
+// payload: the card host records it at mount time (the update check's
+// baseline) and builds the cache-busted re-import from it. A plugin without
+// a ui declaration ships "" and the fingerprint must move with an edit.
+func TestPluginListCarriesUiHash(t *testing.T) {
+	srv := setupPluginFixture(t)
+	list, err := discoverPluginsFn()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var uiPath string
+	for _, p := range list {
+		if p.Name == "browser" {
+			uiPath = filepath.Join(p.RootPath, "live.js")
+		}
+	}
+	if uiPath == "" {
+		t.Fatalf("fixture lacks browser: %+v", list)
+	}
+	v1 := "export function mount(c, ctx) { c.textContent = 'v1' }"
+	if err := os.WriteFile(uiPath, []byte(v1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cards := func() map[string]pluginCard {
+		resp, err := http.Get(srv.URL + "/api/plugins")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var decoded []pluginCard
+		if err := json.NewDecoder(resp.Body).Decode(&decoded); err != nil {
+			t.Fatal(err)
+		}
+		byName := map[string]pluginCard{}
+		for _, c := range decoded {
+			byName[c.Name] = c
+		}
+		return byName
+	}
+
+	got := cards()
+	if want := sha256Prefix8(t, v1); got["browser"].UIHash != want {
+		t.Errorf("browser.UIHash = %q, want %q", got["browser"].UIHash, want)
+	}
+	if got["nohead"].UIHash != "" {
+		t.Errorf("nohead.UIHash = %q, want \"\" (no ui declaration)", got["nohead"].UIHash)
+	}
+
+	v2 := v1 + "\n// live edit"
+	if err := os.WriteFile(uiPath, []byte(v2), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got = cards()
+	if want := sha256Prefix8(t, v2); got["browser"].UIHash != want {
+		t.Errorf("browser.UIHash after edit = %q, want %q", got["browser"].UIHash, want)
+	}
+	if got["browser"].UIHash == sha256Prefix8(t, v1) {
+		t.Errorf("browser.UIHash did not change after the edit: %q", got["browser"].UIHash)
+	}
+}
+
+// uiHashOf's guards funnel to "" three ways: a nil manifest (possible only
+// through the discovery seam — real discovery drops broken manifests), a ui
+// path that resolves to nothing, and a declared file that cannot be read
+// (the ui route 404s those too). Each guard must fire: without one, a nil
+// deref panics the handler or an unreadable file hashes as the empty input.
+func TestUiHashOfGuards(t *testing.T) {
+	if got := uiHashOf(&plugins.ResolvedPlugin{Name: "nilmanifest", RootPath: t.TempDir()}); got != "" {
+		t.Errorf("uiHashOf(nil manifest) = %q, want \"\"", got)
+	}
+	if got := uiHashOf(&plugins.ResolvedPlugin{Name: "noui", RootPath: t.TempDir(), Manifest: &plugins.PluginManifest{}}); got != "" {
+		t.Errorf("uiHashOf(empty ui) = %q, want \"\"", got)
+	}
+	if got := uiHashOf(&plugins.ResolvedPlugin{Name: "escape", RootPath: t.TempDir(), Manifest: &plugins.PluginManifest{UI: "../outside.js"}}); got != "" {
+		t.Errorf("uiHashOf(escaping ui) = %q, want \"\"", got)
+	}
+	if os.Geteuid() != 0 {
+		root := t.TempDir()
+		ui := filepath.Join(root, "ui.js")
+		if err := os.WriteFile(ui, []byte("export const x = 1"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(ui, 0o000); err != nil {
+			t.Fatal(err)
+		}
+		got := uiHashOf(&plugins.ResolvedPlugin{Name: "locked", RootPath: root, Manifest: &plugins.PluginManifest{UI: "./ui.js"}})
+		if got != "" {
+			t.Errorf("uiHashOf(unreadable ui) = %q, want \"\"", got)
+		}
+	}
+}
+
 func TestPluginListRunningFollowsHub(t *testing.T) {
 	setupPluginFixture(t)
 	oldState := runningState

@@ -1,6 +1,8 @@
 package wui
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"log/slog"
 	"mime"
@@ -14,10 +16,13 @@ import (
 )
 
 // pluginCard describes one plugin that provides a live pipe — the payload
-// of GET /api/plugins and the wui sidebar's opt-in section.
+// of GET /api/plugins and the wui sidebar's opt-in section. UIHash rides
+// along so the card host can record it at mount time (the lazy update check's
+// baseline) and build the cache-busted re-import URL.
 type pluginCard struct {
 	Name    string `json:"name"`
 	UI      string `json:"ui"`
+	UIHash  string `json:"uiHash"`
 	Running bool   `json:"running"`
 }
 
@@ -172,6 +177,29 @@ func resolveAssetFile(root, rel string) string {
 	return file
 }
 
+// uiHashOf is the ui.js content fingerprint the wui ships with both plugin
+// payloads: sha256 truncated to 8 hex chars, "" when the plugin declares no ui
+// file (or the declared file is unreadable — the ui route 404s those too, so
+// no card could have mounted one). Computed per request on purpose: the value
+// exists to notice an on-disk edit, and a cache in front of it would freeze
+// exactly the staleness it is here to expose. ui.js files are kilobytes, so
+// the per-request stat+read is noise.
+func uiHashOf(p *plugins.ResolvedPlugin) string {
+	if p.Manifest == nil || p.Manifest.UI == "" {
+		return ""
+	}
+	file := resolveUIFile(p.RootPath, p.Manifest.UI)
+	if file == "" {
+		return ""
+	}
+	data, err := os.ReadFile(file)
+	if err != nil {
+		return ""
+	}
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:4])
+}
+
 func assetContentType(file string) string {
 	switch filepath.Ext(file) {
 	case ".js", ".mjs":
@@ -202,6 +230,7 @@ func discoverPluginCards(hub *transport.Hub) ([]pluginCard, error) {
 		cards = append(cards, pluginCard{
 			Name:    p.Name,
 			UI:      "/plugins/" + p.Name + uiRoutePath,
+			UIHash:  uiHashOf(p),
 			Running: runningState(hub, p.Name),
 		})
 	}

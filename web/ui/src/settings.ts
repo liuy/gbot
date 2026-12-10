@@ -18,6 +18,7 @@ import { refuseUpgrade } from './upgrade_mode'
 import { notifyCapsule } from './capsule'
 import { markUpgrading, failUpgrade } from './ws'
 import { createTargetStore, isLoopbackHost } from './target_store'
+import { pluginUiUpdates } from './plugin_host'
 
 // Settings page — provider CRUD against /api/settings/*. The page is a
 // full-screen overlay (z above sidebar and artifact sheet) opened from the
@@ -232,6 +233,10 @@ export interface PluginItem { name: string; description: string }
 export interface PluginService { id: string; binary: string; version: string; image?: string; state: string; hostPort?: number }
 export interface SettingsPlugin {
   name: string; displayName: string; version: string; description: string; enabled: boolean
+  // The daemon's current ui.js hash — the lazy check diffs it against the
+  // hash recorded when a card last mounted the module. Absent on payloads
+  // from older daemons (no badge is then possible).
+  uiHash?: string
   skills: PluginItem[]; agents: PluginItem[]; hooks: PluginItem[]; replHelpers: string[]; services: PluginService[]
 }
 export interface SettingsPlugins { plugins: SettingsPlugin[] }
@@ -470,7 +475,16 @@ interface KVRow {
 }
 
 export function createSettingsPage(
-  opts: { onSelfClose?: () => void; onPluginsChanged?: () => void } = {},
+  opts: {
+    onSelfClose?: () => void
+    onPluginsChanged?: () => void
+    // The lazy update check's report, fired after every plugin-list render:
+    // the stale plugins as name → disk hash. chat.ts mirrors it onto the
+    // sidebar's header badge, so one check result feeds both surfaces.
+    onPluginUpdates?: (updates: Array<{ name: string; uiHash: string }>) => void
+    // A row badge's tap: the shell hot-refreshes that plugin's card(s).
+    onPluginRefresh?: (name: string, uiHash: string) => void
+  } = {},
 ): SettingsPageHandles {
   // ------------------------------------------------------------------ state
   let payload: SettingsPayload = { providers: [], default: { provider: '', model: '' } }
@@ -2458,6 +2472,10 @@ export function createSettingsPage(
   const ITEM_NAME = 'font-mono text-[12px] font-semibold text-t1 opacity-80 break-all'
   const ITEM_DESC = 'text-t3 text-[11.5px] leading-[1.55]'
   let pluginsSeq = 0
+  // The lazy update check's result: stale plugins as name → disk hash,
+  // recomputed on every fresh plugin list (the check runs only when Settings
+  // opens or a flip/manual reload refetches the list — never on a timer).
+  const pluginUpdates = new Map<string, string>()
   const openPlugins = new Set<string>()
   const openSections = new Set<string>()
   const itemEl = (name: string | null, desc: Node | string) => {
@@ -2499,6 +2517,25 @@ export function createSettingsPage(
         const ver = createNode('span', { className: 'text-t3 text-[11px] font-normal ml-1.5', text: 'v' + p.version })
         ver.setAttribute('data-plugin-version', '')
         nameLine.append(ver)
+      }
+      // The update badge doubles as the row's refresh button: the tap
+      // hot-refreshes that plugin's card(s) and clears this row's badge. The
+      // glyph rides outside the anchored span so a language switch rewrites
+      // only the label, not the ⟳.
+      const updateHash = pluginUpdates.get(p.name)
+      if (updateHash) {
+        const upd = createNode('button', {
+          className: 'text-amber text-[11px] font-normal ml-1.5 cursor-pointer select-none',
+          attrs: { type: 'button', 'data-plugin-update': '', 'aria-label': p.displayName + ' ' + t('pluginUiUpdated') },
+        })
+        upd.append('⟳ ', createNode('span', { ...L('pluginUiUpdated') }))
+        upd.addEventListener('click', (e) => {
+          e.stopPropagation() // the badge must never toggle the row expansion
+          opts.onPluginRefresh?.(p.name, updateHash)
+          pluginUpdates.delete(p.name)
+          renderPlugins()
+        })
+        nameLine.append(upd)
       }
       const desc = createNode('div', { className: 'text-t3 text-[11.5px] leading-[1.5] mt-0.5 truncate', text: p.description, attrs: { 'data-plugin-desc': '' } })
       titles.append(nameLine, desc)
@@ -2583,7 +2620,14 @@ export function createSettingsPage(
   const loadPlugins = () => {
     const seq = ++pluginsSeq
     return fetchPlugins()
-      .then((body) => { if (seq !== pluginsSeq) return; pluginsState = body.plugins; renderPlugins() })
+      .then((body) => {
+        if (seq !== pluginsSeq) return
+        pluginsState = body.plugins
+        pluginUpdates.clear()
+        for (const [name, hash] of pluginUiUpdates(pluginsState)) pluginUpdates.set(name, hash)
+        renderPlugins()
+        opts.onPluginUpdates?.([...pluginUpdates].map(([name, uiHash]) => ({ name, uiHash })))
+      })
       .catch((e: Error) => {
         if (seq !== pluginsSeq) return
         pushDebugLog('settings: plugin list failed', e.message)

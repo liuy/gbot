@@ -31,11 +31,16 @@ type pluginServiceWire struct {
 // pluginSettingsWire is one plugin on the settings wire; the slice fields are
 // never nil (plugins.InventoryOf guarantees []).
 type pluginSettingsWire struct {
-	Name        string                  `json:"name"`
-	DisplayName string                  `json:"displayName"`
-	Version     string                  `json:"version"`
-	Description string                  `json:"description"`
-	Enabled     bool                    `json:"enabled"`
+	Name        string `json:"name"`
+	DisplayName string `json:"displayName"`
+	Version     string `json:"version"`
+	Description string `json:"description"`
+	Enabled     bool   `json:"enabled"`
+	// UIHash is the ui.js content hash the settings page's lazy check diffs
+	// against the hash recorded when a card last mounted the module. Always
+	// serialized ("" = no ui.js), never omitted: an absent field and "no ui"
+	// would be indistinguishable to the diff.
+	UIHash      string                  `json:"uiHash"`
 	Skills      []plugins.InventoryItem `json:"skills"`
 	Agents      []plugins.InventoryItem `json:"agents"`
 	Hooks       []plugins.InventoryItem `json:"hooks"`
@@ -67,11 +72,15 @@ func servePluginSettings(stateFn ServiceStateFn) http.HandlerFunc {
 		}
 		inv := plugins.InventoryOf(list)
 		out := make([]pluginSettingsWire, 0, len(inv))
-		for _, p := range inv {
+		for i, p := range inv {
 			wire := pluginSettingsWire{
 				Name: p.Name, DisplayName: p.DisplayName, Version: p.Version, Description: p.Description,
 				Enabled: p.Enabled,
-				Skills:  p.Skills, Agents: p.Agents, Hooks: p.Hooks, ReplHelpers: p.ReplHelpers,
+				// InventoryOf maps the discovery list 1:1 in order, so list[i]
+				// is the plugin behind inv[i] — the inventory carries no root
+				// path, and the hash needs the manifest's ui file.
+				UIHash: uiHashOf(list[i]),
+				Skills: p.Skills, Agents: p.Agents, Hooks: p.Hooks, ReplHelpers: p.ReplHelpers,
 				Services: make([]pluginServiceWire, 0, len(p.Services)),
 			}
 			for _, s := range p.Services {

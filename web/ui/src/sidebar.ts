@@ -28,6 +28,8 @@ export interface SidebarHandles {
   onDeviceClick: (handler: (device: RemoteDevice) => void) => void
   setPlugins: (cards: PluginCard[]) => void
   onPluginClick: (handler: (card: PluginCard) => void) => void
+  setPluginUpdates: (names: string[]) => void
+  onPluginUpdatesClick: (handler: () => void) => void
   onOpenSettings: (handler: () => void) => void
   onOpen: (handler: () => void) => void
   setDesktop: (on: boolean) => void
@@ -160,13 +162,23 @@ export function createSidebar(opts: { mainContent: HTMLElement }): SidebarHandle
   // Plugin live cards: one row per plugin that provides transport channels
   // (e.g. the browser live view). Same opt-in rule as Desktops — no
   // channels, no section.
-  const pluginsSection = createElement('div', 'sidebar-plugins')
+  const pluginsSection = createElement('div', 'sidebar-plugins relative')
   const pluginsHeader = createNode('div', {
     className: 'text-[11px] text-t3 px-3 pt-4 pb-1 font-medium',
     ...L('sidebarPlugins', { 'data-plugins-header': '' }),
   })
   const pluginsList = createElement('div', '')
-  pluginsSection.append(pluginsHeader, pluginsList)
+  // The update badge sits beside the i18n-anchored header, not inside it:
+  // retranslate rewrites an anchored node's textContent, which would wipe a
+  // child. Absolute positioning keeps the header's pinned classes untouched.
+  const pluginUpdatesBadge = createNode('span', {
+    className: 'hidden absolute right-3 top-[15px] text-[11px] text-amber cursor-pointer select-none',
+    attrs: { 'data-plugin-updates': '', title: t('sidebarPluginUpdates'), 'data-i18n-title': 'sidebarPluginUpdates' },
+  })
+  pluginUpdatesBadge.addEventListener('click', () => {
+    handlers.pluginUpdatesClick()
+  })
+  pluginsSection.append(pluginUpdatesBadge, pluginsHeader, pluginsList)
   listContainer.appendChild(pluginsSection)
   // Artifacts lists the projectspace artifacts directory. Rows open the
   // artifact; the header trash button clears everything (two-tap confirm —
@@ -294,6 +306,7 @@ export function createSidebar(opts: { mainContent: HTMLElement }): SidebarHandle
     refreshArtifacts: () => {},
     deviceClick: (_d: RemoteDevice) => {},
     pluginClick: (_card: PluginCard) => {},
+    pluginUpdatesClick: () => {},
     openSettings: () => {},
     open: () => {},
   }
@@ -543,6 +556,13 @@ export function createSidebar(opts: { mainContent: HTMLElement }): SidebarHandle
     }
   }
 
+  // The update count lives on the header row — visible whatever the rows'
+  // states, since the card to refresh may be closed (and its row long gone).
+  const setPluginUpdates = (names: string[]) => {
+    pluginUpdatesBadge.classList.toggle('hidden', names.length === 0)
+    pluginUpdatesBadge.textContent = '⟳ ' + names.length
+  }
+
   const startRename = (
     row: HTMLElement,
     titleSpan: HTMLElement,
@@ -597,6 +617,7 @@ export function createSidebar(opts: { mainContent: HTMLElement }): SidebarHandle
     },
     setRemoteDevices,
     setPlugins,
+    setPluginUpdates,
     onSessionClick: (handler) => {
       handlers.sessionClick = handler
     },
@@ -620,6 +641,9 @@ export function createSidebar(opts: { mainContent: HTMLElement }): SidebarHandle
     },
     onPluginClick: (handler) => {
       handlers.pluginClick = handler
+    },
+    onPluginUpdatesClick: (handler) => {
+      handlers.pluginUpdatesClick = handler
     },
     onOpenSettings: (handler) => {
       handlers.openSettings = handler

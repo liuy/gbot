@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import fs from 'node:fs'
 import path from 'node:path'
 import { setLocale } from './i18n'
+import { refreshPluginCard, recordedUiHash } from './plugin_host'
 import {
   createSettingsPage, fetchPlugins, setPluginEnabled,
   type SettingsPlugin, type ReloadStatus, type ReloadReport,
@@ -162,7 +163,15 @@ const flushMicrotasks = async (): Promise<void> => {
   for (let i = 0; i < 12; i++) await Promise.resolve()
 }
 
-async function openPage(mock: FetchMock, expectedRows = 3, opts: { onPluginsChanged?: () => void } = {}) {
+async function openPage(
+  mock: FetchMock,
+  expectedRows = 3,
+  opts: {
+    onPluginsChanged?: () => void
+    onPluginUpdates?: (updates: Array<{ name: string; uiHash: string }>) => void
+    onPluginRefresh?: (name: string, uiHash: string) => void
+  } = {},
+) {
   vi.stubGlobal('fetch', mock)
   const page = createSettingsPage(opts)
   document.body.appendChild(page.root)
@@ -648,6 +657,82 @@ describe('plugins section', () => {
 
     vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ plugins: 'x' }) })))
     await expect(fetchPlugins()).rejects.toThrow('malformed plugin list')
+  })
+})
+
+// The lazy update check: on every Settings open the status payload's uiHash
+// is diffed against the hash recorded when a card last mounted the module.
+// The host-side baseline is seeded here with the real refreshPluginCard —
+// the same entry the shell's refresh path uses — so the chain across both
+// modules is what gets pinned.
+describe('plugins section update check', () => {
+  const withHash = (hashes: Record<string, string>): SettingsPlugin[] =>
+    structuredClone(PLUGINS).map((p) => (hashes[p.name] !== undefined ? { ...p, uiHash: hashes[p.name] } : p))
+
+  it('a hash mismatch against the mount baseline badges that row only, in amber, and reports the stale list', async () => {
+    refreshPluginCard('apps', 'disk-old')
+    const onUpdates = vi.fn()
+    const page = await openPage(makeFetchHandler({ plugins: withHash({ apps: 'disk-new', browser: 'disk-new', terminal: '' }) }), 3, { onPluginUpdates: onUpdates })
+
+    const badge = prow(page, 'apps').querySelector('[data-plugin-update]') as HTMLElement
+    expect(badge).not.toBeNull()
+    expect(badge.textContent).toBe('⟳ update')
+    expect(badge.className).toBe('text-amber text-[11px] font-normal ml-1.5 cursor-pointer select-none')
+    expect(badge.querySelector('[data-i18n="pluginUiUpdated"]')!.textContent).toBe('update')
+    // browser has a hash but no mount baseline (never opened this session):
+    // nothing hosted, nothing stale. terminal has no ui at all.
+    expect(prow(page, 'browser').querySelector('[data-plugin-update]')).toBeNull()
+    expect(prow(page, 'terminal').querySelector('[data-plugin-update]')).toBeNull()
+    expect(onUpdates).toHaveBeenCalledWith([{ name: 'apps', uiHash: 'disk-new' }])
+  })
+
+  it('matching hashes show no badge and report an empty update list', async () => {
+    refreshPluginCard('apps', 'same')
+    const onUpdates = vi.fn()
+    const page = await openPage(makeFetchHandler({ plugins: withHash({ apps: 'same' }) }), 3, { onPluginUpdates: onUpdates })
+    expect(page.root.querySelector('[data-plugin-update]')).toBeNull()
+    expect(onUpdates).toHaveBeenCalledWith([])
+  })
+
+  it('a payload without uiHash fields (older daemon) badges nothing', async () => {
+    const onUpdates = vi.fn()
+    const page = await openPage(makeFetchHandler(), 3, { onPluginUpdates: onUpdates })
+    expect(page.root.querySelector('[data-plugin-update]')).toBeNull()
+    expect(onUpdates).toHaveBeenCalledWith([])
+  })
+
+  it('the badge tap hands (name, hash) to the shell and clears the row badge', async () => {
+    refreshPluginCard('apps', 'disk-old')
+    const onRefresh = vi.fn()
+    const page = await openPage(makeFetchHandler({ plugins: withHash({ apps: 'disk-new' }) }), 3, { onPluginRefresh: onRefresh })
+    const badge = prow(page, 'apps').querySelector('[data-plugin-update]') as HTMLElement
+    badge.click()
+    expect(onRefresh).toHaveBeenCalledTimes(1)
+    expect(onRefresh).toHaveBeenCalledWith('apps', 'disk-new')
+    expect(prow(page, 'apps').querySelector('[data-plugin-update]')).toBeNull()
+  })
+
+  it('a refresh through the shell entry moves the baseline: the next check is in sync', async () => {
+    refreshPluginCard('apps', 'disk-old')
+    // chat.ts's onPluginRefresh verbatim — the shell's only job is the host
+    // call, so the full settings → host chain runs against the real record.
+    const page = await openPage(makeFetchHandler({ plugins: withHash({ apps: 'disk-new' }) }), 3, {
+      onPluginRefresh: (name, uiHash) => refreshPluginCard(name, uiHash),
+    })
+    ;(prow(page, 'apps').querySelector('[data-plugin-update]') as HTMLElement).click()
+    expect(recordedUiHash('apps')).toBe('disk-new')
+    // The next settings open re-checks and finds nothing stale.
+    const page2 = await openPage(makeFetchHandler({ plugins: withHash({ apps: 'disk-new' }) }))
+    expect(page2.root.querySelector('[data-plugin-update]')).toBeNull()
+  })
+
+  it('the badge tap does not toggle the row expansion', async () => {
+    refreshPluginCard('apps', 'old')
+    const page = await openPage(makeFetchHandler({ plugins: withHash({ apps: 'new' }) }))
+    const badge = prow(page, 'apps').querySelector('[data-plugin-update]') as HTMLElement
+    badge.click()
+    expect(panelOf(page, 'apps').classList.contains('hidden')).toBe(true)
+    expect(rowChev(page, 'apps').classList.contains('rotate-90')).toBe(false)
   })
 })
 

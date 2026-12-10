@@ -59,6 +59,10 @@ const pluginHost = vi.hoisted(() => {
     openPluginCalls,
     openPluginCard,
     closePluginCard,
+    // chat.ts's card-snapshot diff and refresh path need these from the
+    // first test too; the stub keeps every diff empty (never stale).
+    refreshPluginCard: vi.fn(),
+    pluginUiUpdates: vi.fn(() => new Map<string, string>()),
     fetchPluginList: vi.fn(async () => [
       { name: 'terminal', ui: '/plugins/terminal/ui', running: true },
       { name: 'browser', ui: '/plugins/browser/ui', running: true },

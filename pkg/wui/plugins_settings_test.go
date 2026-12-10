@@ -1,6 +1,8 @@
 package wui
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -211,6 +213,67 @@ func TestPluginSettingsGet_ShapeEnabledAndState(t *testing.T) {
 		if p.Skills == nil || p.Agents == nil || p.Hooks == nil || p.ReplHelpers == nil || p.Services == nil {
 			t.Errorf("plugins[%d] has a nil slice: %+v", i, p)
 		}
+	}
+}
+
+// sha256Prefix8 is the exact fingerprint uiHashOf must produce: sha256
+// truncated to the first 8 hex chars.
+func sha256Prefix8(t *testing.T, s string) string {
+	t.Helper()
+	sum := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(sum[:4])
+}
+
+// The settings payload's uiHash is the lazy update check's disk truth: exact
+// sha256 prefix of the declared ui file, recomputed per request so an edit
+// between two GETs is visible, and "" for a plugin without a ui declaration.
+func TestPluginSettingsGet_UiHashTracksFileContent(t *testing.T) {
+	srv := setupPluginSettingsFixture(t, nil)
+	dir, err := plugins.PluginsDir()
+	if err != nil {
+		t.Fatalf("PluginsDir: %v", err)
+	}
+	appsDir := filepath.Join(dir, "apps")
+	// The shared fixture's apps manifest declares no ui; this test owns the
+	// declaration, so the rewrite cannot disturb the other GET shapes.
+	manifest := `{"name":"apps","version":"0.3.0","description":"x","ui":"./ui.js"}`
+	if err := os.WriteFile(filepath.Join(appsDir, "plugin.json"), []byte(manifest), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	uiPath := filepath.Join(appsDir, "ui.js")
+	v1 := "export function mount(c) { c.textContent = 'v1' }"
+	if err := os.WriteFile(uiPath, []byte(v1), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	_, body := getPluginSettings(t, srv)
+	pluginsWire := decodePlugins(t, body)
+	if len(pluginsWire) != 2 {
+		t.Fatalf("plugins = %d, want 2", len(pluginsWire))
+	}
+	if pluginsWire[0].Name != "apps" || pluginsWire[1].Name != "terminal" {
+		t.Fatalf("order = %s, %s; want apps, terminal", pluginsWire[0].Name, pluginsWire[1].Name)
+	}
+	if got := pluginsWire[0].UIHash; got != sha256Prefix8(t, v1) {
+		t.Errorf("apps.UIHash = %q, want the sha256 8-hex prefix of ui.js", got)
+	}
+	if got := pluginsWire[1].UIHash; got != "" {
+		t.Errorf("terminal.UIHash = %q, want \"\" (no ui declaration)", got)
+	}
+
+	// The whole point: the hash must move when the file moves — a cached
+	// value would freeze the staleness the badge exists to expose.
+	v2 := v1 + "\n// live edit"
+	if err := os.WriteFile(uiPath, []byte(v2), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, body = getPluginSettings(t, srv)
+	apps := decodePlugins(t, body)[0]
+	if apps.UIHash != sha256Prefix8(t, v2) {
+		t.Errorf("apps.UIHash after edit = %q, want %q (per-request recompute)", apps.UIHash, sha256Prefix8(t, v2))
+	}
+	if apps.UIHash == sha256Prefix8(t, v1) {
+		t.Errorf("apps.UIHash did not change after the ui.js edit: %q", apps.UIHash)
 	}
 }
 

@@ -53,7 +53,7 @@ import { avatarGStyle, initAvatars, renderAvatarInto } from './avatar'
 import { createHeader } from './header'
 import { createTakeoverBar } from './takeover_bar'
 import { createSidebar } from './sidebar'
-import { fetchPluginList, openPluginCard, closePluginCard } from './plugin_host'
+import { fetchPluginList, openPluginCard, closePluginCard, refreshPluginCard, pluginUiUpdates } from './plugin_host'
 import { createInputBar, type InputBarHandles, type AttachmentRef, type QueuedMsg } from './input_bar'
 import { createTaskPanel } from './task_panel'
 import type { JobsStoreHandle } from './jobs_store'
@@ -977,6 +977,17 @@ export function createChat(initial: { connected: boolean }): ChatHandles {
     onSelfClose: () => shellRef?.hostedSelfClosed(),
     // A plugin flip (once its reload applied) changes the sidebar's live cards.
     onPluginsChanged: () => refreshNavLists(),
+    // The settings-open check is one of the two badge sources (the other is
+    // refreshNavLists's card-snapshot diff below); both funnel through the
+    // same mirror so the sidebar count can never disagree with itself.
+    onPluginUpdates: (updates) => {
+      syncPluginUpdates(new Map(updates.map((u) => [u.name, u.uiHash])))
+    },
+    onPluginRefresh: (name, uiHash) => {
+      refreshPluginCard(name, uiHash)
+      pluginUpdates.delete(name)
+      sidebar.setPluginUpdates([...pluginUpdates.keys()])
+    },
   })
   root.appendChild(settingsPage.root)
   sidebar.onOpenSettings(() => {
@@ -995,6 +1006,12 @@ export function createChat(initial: { connected: boolean }): ChatHandles {
   // inside the callbacks are safe because the fetches resolve later, after
   // `shell` exists. Every setter rebuilds its rows bare, so each rebuild is
   // followed by the shell re-applying the docked bar.
+  const pluginUpdates = new Map<string, string>()
+  const syncPluginUpdates = (updates: Map<string, string>) => {
+    pluginUpdates.clear()
+    for (const [name, hash] of updates) pluginUpdates.set(name, hash)
+    sidebar.setPluginUpdates([...pluginUpdates.keys()])
+  }
   const refreshArtifactsOnly = () => {
     // The promise is surfaced for the sidebar refresh button's spin state.
     return fetchArtifactList()
@@ -1015,6 +1032,9 @@ export function createChat(initial: { connected: boolean }): ChatHandles {
     fetchPluginList()
       .then((cards) => {
         sidebar.setPlugins(cards)
+        // Mount-time snapshot diff: every card fetch is also an update check,
+        // so the badge stays truthful without waiting for a Settings open.
+        syncPluginUpdates(pluginUiUpdates(cards))
         shell.syncRows()
       })
       .catch(() => {})
@@ -2809,6 +2829,13 @@ export function createChat(initial: { connected: boolean }): ChatHandles {
   sidebar.onPluginClick((card) => {
     if (shell.active()) shell.openSurface({ kind: 'plugin', card })
     else void openPluginCard(card)
+  })
+  // The header badge is the one-tap "refresh everything that's stale": one
+  // stale plugin refreshes just that card, several refresh all of them.
+  sidebar.onPluginUpdatesClick(() => {
+    for (const [name, uiHash] of pluginUpdates) refreshPluginCard(name, uiHash)
+    pluginUpdates.clear()
+    sidebar.setPluginUpdates([])
   })
 
   let askEls: HTMLElement[] = []

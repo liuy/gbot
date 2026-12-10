@@ -82,8 +82,9 @@ describe('createSidebar', () => {
       { id: 's2', title: 'Second', updatedAt: Date.now() },
     ]
     sidebar.setSessions(sessions, 's1')
-    // Games group rows (Step 5) are always present; session tests exclude them.
-    const rows = sidebar.root.querySelectorAll('[class*="cursor-pointer"]:not([data-game-row])')
+    // Games group rows (Step 5) are always present; session tests exclude them
+    // (the plugin updates badge likewise — a clickable node, not a session row).
+    const rows = sidebar.root.querySelectorAll('[class*="cursor-pointer"]:not([data-game-row]):not([data-plugin-updates])')
     expect(rows.length).toBe(2)
     expect(rows[0].className).toContain('bg-blue/15')
     expect(rows[1].className).not.toContain('bg-blue/15')
@@ -173,7 +174,7 @@ describe('createSidebar', () => {
   it('setSessions with empty list renders no rows', () => {
     const { sidebar } = setup()
     sidebar.setSessions([], '')
-    const rows = sidebar.root.querySelectorAll('[class*="cursor-pointer"]:not([data-game-row])')
+    const rows = sidebar.root.querySelectorAll('[class*="cursor-pointer"]:not([data-game-row]):not([data-plugin-updates])')
     expect(rows.length).toBe(0)
   })
 
@@ -646,6 +647,52 @@ describe('sidebar plugins section', () => {
     expect((rows[0] as HTMLElement).hasAttribute('data-plugin-standby')).toBe(false)
     ;(rows[0] as HTMLElement).click()
     expect(handler).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('sidebar plugin updates badge', () => {
+  const CARDS = [{ name: 'browser', ui: '/plugins/browser/ui', running: true }]
+
+  it('the badge starts hidden, shows the amber count, and empty hides it again', () => {
+    const { sidebar } = setup()
+    sidebar.setPlugins(CARDS)
+    const badge = sidebar.root.querySelector('[data-plugin-updates]') as HTMLElement
+    expect(badge).not.toBeNull()
+    expect(badge.classList.contains('hidden')).toBe(true)
+    sidebar.setPluginUpdates(['a', 'b'])
+    expect(badge.classList.contains('hidden')).toBe(false)
+    expect(badge.textContent).toBe('⟳ 2')
+    // Amber is the update affordance's color everywhere (settings rows use
+    // the same tone); the pointer marks it clickable on the header row.
+    expect(badge.className).toContain('text-amber')
+    expect(badge.className).toContain('cursor-pointer')
+    expect(badge.getAttribute('data-i18n-title')).toBe('sidebarPluginUpdates')
+    sidebar.setPluginUpdates([])
+    expect(badge.classList.contains('hidden')).toBe(true)
+  })
+
+  it('the badge click fires onPluginUpdatesClick and keeps the sidebar open', () => {
+    const { sidebar } = setup()
+    const handler = vi.fn()
+    sidebar.onPluginUpdatesClick(handler)
+    sidebar.open()
+    sidebar.setPlugins(CARDS)
+    sidebar.setPluginUpdates(['a'])
+    const badge = sidebar.root.querySelector('[data-plugin-updates]') as HTMLElement
+    badge.click()
+    expect(handler).toHaveBeenCalledTimes(1)
+    // The refresh keeps the sidebar where it is: the count just drops.
+    expect(sidebar.root.style.transform).toBe('translateX(0px)')
+  })
+
+  it('the badge survives a setPlugins re-render', () => {
+    const { sidebar } = setup()
+    sidebar.setPlugins(CARDS)
+    sidebar.setPluginUpdates(['a'])
+    sidebar.setPlugins(CARDS)
+    const badge = sidebar.root.querySelector('[data-plugin-updates]') as HTMLElement
+    expect(badge.classList.contains('hidden')).toBe(false)
+    expect(badge.textContent).toBe('⟳ 1')
   })
 })
 
