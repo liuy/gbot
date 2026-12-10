@@ -1,7 +1,5 @@
 package repl
 
-import "runtime"
-
 // replDescription is the short tool description for the API tool definition.
 // LLM sees this when deciding whether to use REPL.
 // Detailed API reference and examples live in toolPrompt (system prompt contribution).
@@ -11,10 +9,6 @@ Supports console.log, setTimeout/clearTimeout, image(path) evidence. Use globalT
 
 // toolPrompt is the system prompt contribution for the REPL tool.
 // Provides full API reference, examples, and session management details.
-// Built at init from promptHead, the platform-gated cuaPrompt and promptTail.
-var toolPrompt = buildPrompt()
-
-// promptHead is toolPrompt up to the cua section.
 const promptHead = `JavaScript execution environment for orchestrating the tools.
 
 Write JavaScript (ES6+) code with access to every tool via the global tools object. Use it for complex multi-step operations, data transformation, and tool orchestration that would be awkward with individual calls.
@@ -47,48 +41,8 @@ Schedule a callback to run after delayMs milliseconds. Callbacks fire asynchrono
 
 `
 
-// cuaPrompt documents the `cua` global. It ships only where cuaPromptShips
-// says the local engine can answer: everywhere else the daemon still installs
-// the global, but connect() rejects with DESKTOP_UNREACHABLE, so the section
-// would spend the system prompt on a desktop this session cannot drive.
-const cuaPrompt = `### cua — Windows desktop automation (present only when the daemon mounts a desktop engine)
-Every method is async — always await. Errors reject with a CODE: prefix (DESKTOP_UNREACHABLE / STALE_ELEMENT / WINDOW_GONE / NO_SCREENSHOT / FOREGROUND_UNAVAILABLE / UIPI_BLOCKED / DRIVER_TIMEOUT / ACTION_UNCERTAIN / DRIVER_ERROR). Returns only — verify every action with a fresh tree()/vision() re-read.
+const toolPrompt = promptHead + promptTail
 
-const d = await cua.connect();                       // local desktop handle {name, status, host}; connect("http://host:8765") binds a remote endpoint
-await d.apps();                                      // running + installed apps
-await d.windows();                                   // [{app, pid, title, window_id, on_screen}]
-await d.start("notepad", {args: ["/a.txt"], startMinimized: true, expectWindow: false, resolveTimeoutMs: 20000});
-                                                     // verdict {ok, pid, name, windows, reason?}
-await d.vision();                                    // full-screen PNG → attached as image evidence
-await d.cursor(); await d.screenSize();              // pointer {x, y}; display {width, height, scale_factor}
-const w = d.window(pid, windowId);                   // per-window handle {pid, window_id, name?}
-await w.tree({query: "Save", maxElements: 100});     // accessibility Markdown; [N] indexes element rows
-await w.vision();                                    // window PNG → attached as image evidence
-await w.click(3);                                    // element row from the latest tree() (or {x, y} pixels)
-await w.type(3, "hello");                            // click + type at an element
-await w.setValue(3, "text");                         // UIA value write (editable elements only)
-await w.key("Enter"); await w.hotkey(["ctrl", "s"]); // keyboard; w.key("end", {element: 3}) focuses first
-await w.scroll("down", 3, {by: "page"});             // or {element: N} / {x, y}
-await w.zoom(0, 0, 400, 300);                        // native-resolution crop → attached as image evidence
-await w.drag(100, 200, 300, 400, {modifier: ["ctrl"]}); // SendInput drag; pixels = w.click({x, y}) space
-await w.toFront();                                   // bring the window to the foreground
-
-`
-
-// cuaPromptShips mirrors the default of the cua router's platform gate
-// (platformSupportsLocal, unexported: the real engine backend exists on
-// windows only). A mirror, not an import, so the two are pinned together by
-// TestToolPromptCuaSectionFollowsDefaultRouterGate.
-var cuaPromptShips = runtime.GOOS == "windows"
-
-func buildPrompt() string {
-	if !cuaPromptShips {
-		return promptHead + promptTail
-	}
-	return promptHead + cuaPrompt + promptTail
-}
-
-// promptTail is toolPrompt from the cwd section on.
 const promptTail = `### cwd (global variable)
 The current working directory, available as a global string.
 
