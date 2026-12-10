@@ -242,6 +242,8 @@ export const dict = {
   configPendingCount: (n: number) => `${n} ${pluralCat(n) === 'one' ? 'file' : 'files'} pending reload`,
   configBuiltinHint: 'Built-in default — file not created',
   configContentMissing: 'File does not exist',
+  configSkillsUnchanged: (n: number) => `${n} ${pluralCat(n) === 'one' ? 'other item' : 'other items'} unchanged`,
+  configSkillsSynced: (n: number) => `${n} ${pluralCat(n) === 'one' ? 'item' : 'items'} in sync`,
   configReloadedBtn: 'Reloaded',
   toolsSection: 'TOOLS',
   webCardEmpty: 'Not configured',

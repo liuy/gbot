@@ -116,6 +116,40 @@ func TestReloadContentRoute_ReturnsContent(t *testing.T) {
 	}
 }
 
+// The skills row's content view is a delta, not a file body: the wire carries
+// the structured section for skills and never for a text source (the TS
+// renderer branches on exactly this key).
+func TestReloadContentRoute_SkillsDeltaSection(t *testing.T) {
+	mux := http.NewServeMux()
+	RegisterReloadStatusRoutes(mux, &fakeSources{c: map[string]reload.SourceContent{
+		"skills": {ID: reload.SrcSkills, State: reload.StateStale, Skills: &reload.SkillsDelta{
+			Changed:   []reload.SkillChange{{Name: "taste-skill", Scope: "global"}},
+			Unchanged: 2,
+			Total:     3,
+		}},
+		"memory_md": {ID: reload.SrcMemory, State: reload.StateSynced, Content: "# mem\n"},
+	}})
+
+	req := httptest.NewRequest(http.MethodGet, "/api/reload/content?id=skills", nil)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	want := `{"id":"skills","state":"stale","content":"","skills":{"changed":[{"name":"taste-skill","scope":"global"}],"unchanged":2,"total":3}}`
+	if rec.Body.String() != want {
+		t.Errorf("body = %s, want %s", rec.Body.String(), want)
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "/api/reload/content?id=memory_md", nil)
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	wantText := `{"id":"memory_md","state":"synced","content":"# mem\n"}`
+	if rec.Body.String() != wantText {
+		t.Errorf("text-source body = %s, want %s", rec.Body.String(), wantText)
+	}
+}
+
 func TestReloadContentRoute_UnknownID400(t *testing.T) {
 	mux := http.NewServeMux()
 	RegisterReloadStatusRoutes(mux, &fakeSources{c: map[string]reload.SourceContent{}})

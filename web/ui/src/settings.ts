@@ -191,7 +191,9 @@ export async function postReloadConfig(): Promise<ReloadReport> {
 // Lazy reload status — the daemon stats the config sources against its
 // load-time snapshot on demand (settings open / row expand / after a
 // reload); nothing watches files in the background.
-export type ReloadScope = 'global' | 'project' | 'memory'
+// '' is the no-scope case: a row that spans both levels (skills) has no word
+// for itself in this vocabulary, and the chip is then simply not rendered.
+export type ReloadScope = 'global' | 'project' | 'memory' | ''
 export type ReloadSourceState = 'synced' | 'stale' | 'builtin' | 'missing'
 export interface ReloadSource {
   id: string
@@ -205,10 +207,25 @@ export interface ReloadStatus {
   stale: number
 }
 
+export interface ReloadSkillChange {
+  name: string
+  scope: 'global' | 'project'
+}
+
+export interface ReloadSkillsDelta {
+  changed: ReloadSkillChange[]
+  unchanged: number
+  total: number
+}
+
 export interface ReloadContent {
   id: string
   state: ReloadSourceState
   content: string
+  // The skills id's structured section: a skill has no file body to show, so
+  // its content view renders this delta instead of `content`. Absent for every
+  // other source.
+  skills?: ReloadSkillsDelta
 }
 
 export async function fetchReloadStatus(): Promise<ReloadStatus> {
@@ -1127,7 +1144,7 @@ export function createSettingsPage(
   // two-phase reload (plugins included) — the per-source rows, re-read after
   // the POST, ARE the report; only failed rows and an abort's err line are
   // spelled out separately.
-  const RELOAD_SCOPE_KEY: Record<ReloadScope, StaticKey> = {
+  const RELOAD_SCOPE_KEY: Record<Exclude<ReloadScope, ''>, StaticKey> = {
     global: 'configScopeGlobal',
     project: 'configScopeProject',
     memory: 'configScopeMemory',
@@ -1209,6 +1226,42 @@ export function createSettingsPage(
     return el
   }
 
+  // The skills row has no file body: its view is the delta against the loaded
+  // baseline — an amber dot + amber name + level chip per skill that moved,
+  // one muted count line for everything else. Nothing synced means nothing but
+  // that count line.
+  const skillsDeltaEl = (d: ReloadSkillsDelta): DocumentFragment => {
+    const frag = document.createDocumentFragment()
+    for (const s of d.changed) {
+      const line = createElement('div', 'flex items-center gap-2 py-1')
+      line.setAttribute('data-skill-delta', s.name)
+      line.append(
+        createElement('span', 'w-[6px] h-[6px] rounded-full flex-none bg-amber'),
+        createNode('span', { className: 'text-[12px] text-amber', text: s.name }),
+        createNode('span', {
+          className:
+            'text-[10.5px] text-t3 bg-ink3 border border-hairline rounded px-1.5 py-px whitespace-nowrap',
+          ...L(RELOAD_SCOPE_KEY[s.scope], { 'data-reload-scope': '' }),
+        }),
+      )
+      frag.append(line)
+    }
+    const summaryLine = (key: 'configSkillsUnchanged' | 'configSkillsSynced', n: number) => {
+      const el = createElement('div', 'text-[11.5px] text-t3 pt-1')
+      el.setAttribute('data-skill-summary', '')
+      el.setAttribute('data-i18n', key)
+      el.setAttribute('data-i18n-arg', String(n))
+      el.textContent = t(key)(n)
+      return el
+    }
+    if (d.changed.length > 0) {
+      if (d.unchanged > 0) frag.append(summaryLine('configSkillsUnchanged', d.unchanged))
+    } else {
+      frag.append(summaryLine('configSkillsSynced', d.total))
+    }
+    return frag
+  }
+
   const loadReloadContent = async (id: string, view: HTMLElement) => {
     const seq = (reloadContentSeqs.get(id) ?? 0) + 1
     reloadContentSeqs.set(id, seq)
@@ -1216,6 +1269,10 @@ export function createSettingsPage(
     try {
       const c = await fetchReloadContent(id)
       if (seq !== reloadContentSeqs.get(id)) return
+      if (c.skills) {
+        view.replaceChildren(skillsDeltaEl(c.skills))
+        return
+      }
       // textContent only: file bytes never reach innerHTML.
       view.textContent =
         c.state === 'builtin'
@@ -1242,15 +1299,19 @@ export function createSettingsPage(
           'hidden mt-0.5 mb-2.5 bg-ink3 border border-hairline rounded-lg px-2.5 py-2 font-mono text-[11.5px] leading-relaxed text-t2 whitespace-pre-wrap break-words max-h-[200px] overflow-auto',
         attrs: { 'data-reload-view': s.id },
       })
-      row.append(
-        createNode('span', { className: 'font-mono text-[12.5px] text-t1', text: s.name }),
-        createNode('span', {
-          className:
-            'text-[10.5px] text-t3 bg-ink3 border border-hairline rounded px-1.5 py-px whitespace-nowrap',
-          ...L(RELOAD_SCOPE_KEY[s.scope], { 'data-reload-scope': '' }),
-        }),
-        reloadStateEl(s.state),
-      )
+      row.append(createNode('span', { className: 'font-mono text-[12.5px] text-t1', text: s.name }))
+      // A cross-level row (skills) carries no scope: no chip at all, never an
+      // empty one — the level rides on the delta entries inside the view.
+      if (s.scope) {
+        row.append(
+          createNode('span', {
+            className:
+              'text-[10.5px] text-t3 bg-ink3 border border-hairline rounded px-1.5 py-px whitespace-nowrap',
+            ...L(RELOAD_SCOPE_KEY[s.scope], { 'data-reload-scope': '' }),
+          }),
+        )
+      }
+      row.append(reloadStateEl(s.state))
       row.addEventListener('click', () => {
         const open = view.classList.toggle('hidden')
         // toggle('hidden') is false when the class was just removed — i.e.

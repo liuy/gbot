@@ -1682,6 +1682,47 @@ func TestReload_InstallsStartOfReloadSourceScan(t *testing.T) {
 	}
 }
 
+// The skills row clears on the same install path as the file rows: the scan
+// stamped at the start of Reload is what the fingerprint rebaselines against,
+// and Phase 2's SkillReg.Load is what actually loaded the new skill.
+func TestReload_InstallsSkillsScanClearsRow(t *testing.T) {
+	env := newReloadTestEnv(t, settingsA)
+	env.sources = NewSourceTracker(env.work)
+	orch := env.orchestrator()
+	if _, ok := env.sources.Content("skills"); !ok {
+		t.Fatal("skills id must be known even with no skills on disk")
+	}
+	if st := env.sources.Status(); st.Stale != 0 {
+		t.Fatalf("Stale = %d before the skill lands, want 0", st.Stale)
+	}
+
+	writeFileT(t, filepath.Join(env.home, ".gbot", "skills", "taste-skill", "SKILL.md"), "---\nname: taste\n---\nbody\n")
+	if r := row(t, env.sources.Status(), SrcSkills); r.State != StateStale {
+		t.Fatalf("skills = %q after a new skill dir, want stale", r.State)
+	}
+
+	rep := orch.Reload(context.Background())
+	if !rep.Applied {
+		t.Fatalf("reload must apply, aborted: %s", rep.Err)
+	}
+	if !env.skillReg.HasSkill("taste-skill") {
+		t.Error("Phase 2 never loaded the new skill")
+	}
+	if r := row(t, env.sources.Status(), SrcSkills); r.State != StateSynced {
+		t.Errorf("skills after reload = %q, want synced (Install rebaselines the fingerprint)", r.State)
+	}
+	if st := env.sources.Status(); st.Stale != 0 {
+		t.Errorf("Stale = %d after reload, want 0", st.Stale)
+	}
+	c, ok := env.sources.Content("skills")
+	if !ok || c.Skills == nil {
+		t.Fatalf("Content(skills) = %+v ok=%v, want the structured section", c, ok)
+	}
+	if len(c.Skills.Changed) != 0 || c.Skills.Unchanged != 1 || c.Skills.Total != 1 {
+		t.Errorf("delta = %+v, want 0 changed / 1 unchanged / 1 total", c.Skills)
+	}
+}
+
 // An aborted reload must not install anything: the loaded snapshot stays, so
 // the pending change keeps showing stale. Chtimes pins the rewrite a fixed
 // hour away from the fixture's real-now mtime, immune to fs granularity.

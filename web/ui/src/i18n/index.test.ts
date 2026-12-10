@@ -397,6 +397,21 @@ describe('locale template pins — providers/status entries', () => {
     expect(t('configBannerOk')(2, 1, 0)).toBe('Reloaded · 2 changed · 1 unchanged · 0 failed')
     expect(t('configBannerErr')(2)).toBe('Aborted · 2 file parse failure · nothing applied')
   })
+  // The skills delta's two count lines: en pluralizes, zh/zh-TW never do.
+  it('config skills delta lines render verbatim in every locale', () => {
+    setLocale('en')
+    expect(t('configSkillsUnchanged')(2)).toBe('2 other items unchanged')
+    expect(t('configSkillsUnchanged')(1)).toBe('1 other item unchanged')
+    expect(t('configSkillsSynced')(3)).toBe('3 items in sync')
+    expect(t('configSkillsSynced')(1)).toBe('1 item in sync')
+    setLocale('zh')
+    expect(t('configSkillsUnchanged')(2)).toBe('其余 2 项未变')
+    expect(t('configSkillsUnchanged')(1)).toBe('其余 1 项未变')
+    expect(t('configSkillsSynced')(3)).toBe('3 项已同步')
+    setLocale('zh-TW')
+    expect(t('configSkillsUnchanged')(2)).toBe('其餘 2 項未變')
+    expect(t('configSkillsSynced')(3)).toBe('3 項已同步')
+  })
 })
 
 describe('retranslate — multi-digit and multi-arg values', () => {

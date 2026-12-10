@@ -215,6 +215,8 @@ export const dict: Dict = {
   configPendingCount: (n: number) => `${n} 個待重載`,
   configBuiltinHint: '內建底稿 — 檔案未建立',
   configContentMissing: '檔案不存在',
+  configSkillsUnchanged: (n: number) => `其餘 ${n} 項未變`,
+  configSkillsSynced: (n: number) => `${n} 項已同步`,
   configReloadedBtn: '已重新載入',
   toolsSection: '工具',
   webCardEmpty: '未配置',

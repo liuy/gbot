@@ -3,6 +3,8 @@ package reload
 import (
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -714,5 +716,554 @@ func TestSourceTracker_NoHomeLeavesGlobalSourcesUnstamped(t *testing.T) {
 	}
 	if _, err := config.ConfigDir(); err == nil {
 		t.Fatal("precondition: empty HOME must make config.ConfigDir fail")
+	}
+}
+
+// ---------------------------------------------------------------------------
+// skills source
+// ---------------------------------------------------------------------------
+
+// skill lays out <skillsDir>/<name>/SKILL.md and returns the SKILL.md path
+// (the skill DIR is that path's parent, which is what the fingerprint names).
+func (e *sourcesEnv) skill(t *testing.T, skillsDir, name, content string, mtime time.Time) string {
+	t.Helper()
+	p := filepath.Join(skillsDir, name, "SKILL.md")
+	e.write(t, p, content, mtime)
+	return p
+}
+
+func (e *sourcesEnv) userSkillsDir() string { return filepath.Join(e.home, ".gbot", "skills") }
+func (e *sourcesEnv) projSkillsDir() string { return filepath.Join(e.work, ".gbot", "skills") }
+
+func TestSourceTracker_SkillsRowSyncedWithBothLevels(t *testing.T) {
+	e := newSourcesEnv(t)
+	e.skill(t, e.userSkillsDir(), "taste-skill", "user skill", stampT0)
+	e.skill(t, e.projSkillsDir(), "proj-skill", "project skill", stampT0)
+	tr := NewSourceTracker(e.work)
+
+	st := tr.Status()
+	r := row(t, st, SrcSkills)
+	if r.State != StateSynced {
+		t.Errorf("skills state = %q, want synced", r.State)
+	}
+	if r.Name != "skills" {
+		t.Errorf("skills name = %q, want skills", r.Name)
+	}
+	// A cross-level row carries no scope: the level belongs to the listing
+	// entries inside the content view, never to the row.
+	if r.Scope != "" {
+		t.Errorf("skills scope = %q, want empty", r.Scope)
+	}
+	if st.Stale != 0 {
+		t.Errorf("Stale = %d, want 0", st.Stale)
+	}
+	// newSourcesEnv creates home before work, so the user dir sorts first.
+	want := []string{"~/.gbot/skills", filepath.Join(e.work, ".gbot", "skills")}
+	if len(r.Paths) != 2 || r.Paths[0] != want[0] || r.Paths[1] != want[1] {
+		t.Errorf("skills paths = %v, want the level roots %v", r.Paths, want)
+	}
+}
+
+func TestSourceTracker_SkillsNewDirIsStale(t *testing.T) {
+	e := newSourcesEnv(t)
+	e.skill(t, e.userSkillsDir(), "alpha", "a", stampT0)
+	tr := NewSourceTracker(e.work)
+
+	e.skill(t, e.userSkillsDir(), "beta", "b", stampT0)
+	st := tr.Status()
+	if r := row(t, st, SrcSkills); r.State != StateStale {
+		t.Errorf("skills state after a new skill dir = %q, want stale", r.State)
+	}
+	if st.Stale != 1 {
+		t.Errorf("Stale = %d, want 1", st.Stale)
+	}
+}
+
+func TestSourceTracker_SkillsProjectLevelDirIsStale(t *testing.T) {
+	e := newSourcesEnv(t)
+	e.skill(t, e.userSkillsDir(), "alpha", "a", stampT0)
+	tr := NewSourceTracker(e.work)
+
+	e.skill(t, e.projSkillsDir(), "proj-skill", "p", stampT0)
+	if r := row(t, tr.Status(), SrcSkills); r.State != StateStale {
+		t.Errorf("skills state after a new PROJECT skill dir = %q, want stale", r.State)
+	}
+}
+
+func TestSourceTracker_SkillsEditedSkillMDIsStale(t *testing.T) {
+	e := newSourcesEnv(t)
+	md := e.skill(t, e.userSkillsDir(), "alpha", "v1", stampT0)
+	tr := NewSourceTracker(e.work)
+
+	// Same size, new mtime: the mtime half of the stamp is what flips the row
+	// here, so a fingerprint that ignored it would stay synced.
+	e.write(t, md, "v2", stampT1)
+	if r := row(t, tr.Status(), SrcSkills); r.State != StateStale {
+		t.Errorf("skills state after a SKILL.md edit = %q, want stale", r.State)
+	}
+}
+
+func TestSourceTracker_SkillsRemovedDirIsStale(t *testing.T) {
+	e := newSourcesEnv(t)
+	e.skill(t, e.userSkillsDir(), "alpha", "a", stampT0)
+	betaMD := e.skill(t, e.userSkillsDir(), "beta", "b", stampT0)
+	tr := NewSourceTracker(e.work)
+
+	if err := os.RemoveAll(filepath.Dir(betaMD)); err != nil {
+		t.Fatalf("remove skill dir: %v", err)
+	}
+	st := tr.Status()
+	if r := row(t, st, SrcSkills); r.State != StateStale {
+		t.Errorf("skills state after a removed skill dir = %q, want stale", r.State)
+	}
+	if st.Stale != 1 {
+		t.Errorf("Stale = %d, want 1", st.Stale)
+	}
+	// A removed skill is a change the engine has not applied yet, so it must
+	// appear by name — the baseline stamp is the only place that name survives.
+	c, ok := tr.Content(string(SrcSkills))
+	if !ok {
+		t.Fatal("Content(skills) ok = false")
+	}
+	if c.Skills == nil {
+		t.Fatal("Content(skills) has no structured section while the row is stale")
+	}
+	want := []SkillChange{{Name: "beta", Scope: "global"}}
+	if !reflect.DeepEqual(c.Skills.Changed, want) {
+		t.Errorf("changed = %+v, want %+v", c.Skills.Changed, want)
+	}
+	if c.Skills.Unchanged != 1 || c.Skills.Total != 2 {
+		t.Errorf("unchanged/total = %d/%d, want 1/2 (total is the union of loaded and on-disk)", c.Skills.Unchanged, c.Skills.Total)
+	}
+}
+
+// Every loaded skill gone: the row must survive the empty scan (the engine
+// still holds the old skills) with the snapshot's level roots as its paths,
+// and the delta must name every removed skill.
+func TestSourceTracker_SkillsAllRemovedKeepsRowWithBaselineDelta(t *testing.T) {
+	e := newSourcesEnv(t)
+	e.skill(t, e.userSkillsDir(), "alpha", "a", stampT0)
+	e.skill(t, e.userSkillsDir(), "beta", "b", stampT0)
+	e.skill(t, e.projSkillsDir(), "proj-skill", "p", stampT0)
+	tr := NewSourceTracker(e.work)
+
+	if err := os.RemoveAll(e.userSkillsDir()); err != nil {
+		t.Fatalf("remove user skills dir: %v", err)
+	}
+	if err := os.RemoveAll(e.projSkillsDir()); err != nil {
+		t.Fatalf("remove project skills dir: %v", err)
+	}
+	st := tr.Status()
+	r := row(t, st, SrcSkills) // row() Fatalfs if the row vanished with the dirs
+	if r.State != StateStale {
+		t.Errorf("skills state after every skill dir vanished = %q, want stale", r.State)
+	}
+	if st.Stale != 1 {
+		t.Errorf("Stale = %d, want 1", st.Stale)
+	}
+	wantPaths := []string{"~/.gbot/skills", filepath.Join(e.work, ".gbot", "skills")}
+	if len(r.Paths) != len(wantPaths) || r.Paths[0] != wantPaths[0] || r.Paths[1] != wantPaths[1] {
+		t.Errorf("skills paths = %v, want the snapshot level roots %v", r.Paths, wantPaths)
+	}
+	c, ok := tr.Content(string(SrcSkills))
+	if !ok || c.Skills == nil {
+		t.Fatalf("Content(skills) = %+v ok=%v, want the structured section", c, ok)
+	}
+	want := []SkillChange{{Name: "alpha", Scope: "global"}, {Name: "beta", Scope: "global"}, {Name: "proj-skill", Scope: "project"}}
+	if !reflect.DeepEqual(c.Skills.Changed, want) {
+		t.Errorf("changed = %+v, want %+v", c.Skills.Changed, want)
+	}
+	if c.Skills.Unchanged != 0 || c.Skills.Total != 3 {
+		t.Errorf("unchanged/total = %d/%d, want 0/3 (total = the baseline count)", c.Skills.Unchanged, c.Skills.Total)
+	}
+	if c.State != StateStale {
+		t.Errorf("content state = %q, want stale", c.State)
+	}
+}
+
+// One scan that adds, edits and removes: all three land in Changed, in path
+// order — the removed entry sorts by the path it had in the baseline. The
+// removed name sorts BEFORE the added one on purpose: each diff walk yields
+// a sorted run, and this inversion is what forces the merge sort — with the
+// roles swapped the concatenation is already ordered and the sort survives.
+func TestSourceTracker_SkillsDeltaMixedAddEditRemoveIsSorted(t *testing.T) {
+	e := newSourcesEnv(t)
+	alphaMD := e.skill(t, e.userSkillsDir(), "alpha", "v1", stampT0)
+	e.skill(t, e.userSkillsDir(), "keep", "k", stampT0)
+	betaMD := e.skill(t, e.userSkillsDir(), "beta", "z", stampT0)
+	tr := NewSourceTracker(e.work)
+
+	e.skill(t, e.userSkillsDir(), "zeta", "a", stampT0) // added
+	e.write(t, betaMD, "v2", stampT1)                   // edited
+	if err := os.RemoveAll(filepath.Dir(alphaMD)); err != nil {
+		t.Fatalf("remove alpha: %v", err)
+	}
+	c, ok := tr.Content(string(SrcSkills))
+	if !ok || c.Skills == nil {
+		t.Fatalf("Content(skills) = %+v ok=%v, want the structured section", c, ok)
+	}
+	want := []SkillChange{{Name: "alpha", Scope: "global"}, {Name: "beta", Scope: "global"}, {Name: "zeta", Scope: "global"}}
+	if !reflect.DeepEqual(c.Skills.Changed, want) {
+		t.Errorf("changed = %+v, want path-sorted %+v", c.Skills.Changed, want)
+	}
+	if c.Skills.Unchanged != 1 || c.Skills.Total != 4 {
+		t.Errorf("unchanged/total = %d/%d, want 1/4", c.Skills.Unchanged, c.Skills.Total)
+	}
+}
+
+// The Changed order is part of the wire contract, and the two diff walks each
+// yield a sorted run whose concatenation need not be: an unsorted result would
+// still pass a small case by luck, so eight skills created in reverse order
+// pin it beyond any accidental ordering.
+func TestSourceTracker_SkillsDeltaChangedIsPathSorted(t *testing.T) {
+	e := newSourcesEnv(t)
+	names := []string{"zulu", "yankee", "xray", "whiskey", "victor", "uniform", "tango", "sierra"}
+	var mds []string
+	for _, n := range names {
+		mds = append(mds, e.skill(t, e.userSkillsDir(), n, "v1", stampT0))
+	}
+	tr := NewSourceTracker(e.work)
+	for _, md := range mds {
+		e.write(t, md, "v2", stampT1)
+	}
+	c, ok := tr.Content(string(SrcSkills))
+	if !ok || c.Skills == nil {
+		t.Fatalf("Content(skills) = %+v ok=%v, want the structured section", c, ok)
+	}
+	wantNames := slices.Clone(names)
+	slices.Sort(wantNames)
+	want := make([]SkillChange, 0, len(wantNames))
+	for _, n := range wantNames {
+		want = append(want, SkillChange{Name: n, Scope: "global"})
+	}
+	if !reflect.DeepEqual(c.Skills.Changed, want) {
+		t.Errorf("changed = %+v, want path-sorted %+v", c.Skills.Changed, want)
+	}
+	if c.Skills.Total != 8 || c.Skills.Unchanged != 0 {
+		t.Errorf("total/unchanged = %d/%d, want 8/0", c.Skills.Total, c.Skills.Unchanged)
+	}
+}
+
+func TestSourceTracker_SkillsProjectOnlyNoUserDir(t *testing.T) {
+	e := newSourcesEnv(t)
+	// No ~/.gbot/skills at all: a missing level must not stop the scan, the
+	// project level behind it still counts.
+	e.skill(t, e.projSkillsDir(), "proj-skill", "p", stampT0)
+	r := row(t, NewSourceTracker(e.work).Status(), SrcSkills)
+	want := filepath.Join(e.work, ".gbot", "skills")
+	if len(r.Paths) != 1 || r.Paths[0] != want {
+		t.Errorf("skills paths = %v, want [%s]", r.Paths, want)
+	}
+}
+
+func TestSourceTracker_SkillsDirWithoutSkillMDDoesNotStopScan(t *testing.T) {
+	e := newSourcesEnv(t)
+	// ReadDir is sorted, so the SKILL.md-less dir is visited first: skipping it
+	// must not end the entry scan.
+	if err := os.MkdirAll(filepath.Join(e.userSkillsDir(), "a-no-md"), 0o755); err != nil {
+		t.Fatalf("mkdir a-no-md: %v", err)
+	}
+	e.skill(t, e.userSkillsDir(), "b-skill", "b", stampT0)
+	r := row(t, NewSourceTracker(e.work).Status(), SrcSkills)
+	if len(r.Paths) != 1 || r.Paths[0] != "~/.gbot/skills" {
+		t.Errorf("skills paths = %v, want [~/.gbot/skills]", r.Paths)
+	}
+}
+
+// The loader refuses to read an SKILL.md over 1 MiB (pkg/skills/loader.go:291),
+// so such a dir is never a loaded skill: fingerprinting it would leave the row
+// permanently stale over a change reload can never apply. The boundary is the
+// loader's `>` — exactly 1 MiB is still a skill.
+func TestSourceTracker_SkillsOversizedSkillMDIsNotFingerprinted(t *testing.T) {
+	e := newSourcesEnv(t)
+	e.skill(t, e.userSkillsDir(), "huge", strings.Repeat("x", (1<<20)+1), stampT0)
+	e.skill(t, e.userSkillsDir(), "exact", strings.Repeat("y", 1<<20), stampT0)
+	tr := NewSourceTracker(e.work)
+
+	r := row(t, tr.Status(), SrcSkills)
+	if len(r.Paths) != 1 || r.Paths[0] != "~/.gbot/skills" {
+		t.Errorf("skills paths = %v, want [~/.gbot/skills] (only the 1 MiB skill counts)", r.Paths)
+	}
+	c, ok := tr.Content(string(SrcSkills))
+	if !ok || c.Skills == nil {
+		t.Fatalf("Content(skills) = %+v ok=%v, want the structured section", c, ok)
+	}
+	if c.Skills.Total != 1 || c.Skills.Unchanged != 1 || len(c.Skills.Changed) != 0 {
+		t.Errorf("delta = %+v, want 1 total / 1 unchanged / 0 changed", c.Skills)
+	}
+}
+
+// A working dir symlinked onto one of its own ancestors puts the same physical
+// skills dir in the level list twice under two spellings. The loader dedups by
+// resolved identity (pkg/skills/loader.go:322); the fingerprint must agree, or
+// every count in the delta doubles.
+func TestSourceTracker_SkillsSymlinkedLevelCountsOnce(t *testing.T) {
+	base := t.TempDir()
+	t.Setenv("HOME", base)
+	work := filepath.Join(base, "link")
+	if err := os.Symlink(base, work); err != nil {
+		t.Fatalf("symlink work dir: %v", err)
+	}
+	e := &sourcesEnv{home: base, work: work}
+	e.skill(t, filepath.Join(base, ".gbot", "skills"), "alpha", "a", stampT0)
+	tr := NewSourceTracker(work)
+
+	r := row(t, tr.Status(), SrcSkills)
+	if len(r.Paths) != 1 || r.Paths[0] != "~/.gbot/skills" {
+		t.Errorf("skills paths = %v, want [~/.gbot/skills] (the symlinked level deduped)", r.Paths)
+	}
+	c, ok := tr.Content(string(SrcSkills))
+	if !ok || c.Skills == nil {
+		t.Fatalf("Content(skills) = %+v ok=%v, want the structured section", c, ok)
+	}
+	if c.Skills.Total != 1 || c.Skills.Unchanged != 1 || len(c.Skills.Changed) != 0 {
+		t.Errorf("delta = %+v, want 1 total / 1 unchanged / 0 changed", c.Skills)
+	}
+}
+
+func TestSourceTracker_SkillsSizeOnlyEditIsStale(t *testing.T) {
+	e := newSourcesEnv(t)
+	md := e.skill(t, e.userSkillsDir(), "alpha", "v1", stampT0)
+	tr := NewSourceTracker(e.work)
+
+	// Same mtime, longer bytes: the size half of the stamp is what flips it.
+	e.write(t, md, "v1111", stampT0)
+	st := tr.Status()
+	if r := row(t, st, SrcSkills); r.State != StateStale {
+		t.Errorf("skills state after a size-only SKILL.md edit = %q, want stale", r.State)
+	}
+	c, ok := tr.Content(string(SrcSkills))
+	if !ok || c.Skills == nil {
+		t.Fatalf("Content(skills) = %+v ok=%v, want the structured section", c, ok)
+	}
+	want := []SkillChange{{Name: "alpha", Scope: "global"}}
+	if !reflect.DeepEqual(c.Skills.Changed, want) {
+		t.Errorf("changed = %+v, want %+v", c.Skills.Changed, want)
+	}
+}
+
+// The loader's upward walk stops at HOME: every level between cwd and HOME
+// counts, HOME's own dir counts once (it is also the user level), and an
+// ancestor of HOME never does. The three levels below land in a different
+// order walking than sorting, which is what pins the sort.
+func TestSourceTracker_SkillsProjectLevelsStopAtHome(t *testing.T) {
+	outer := t.TempDir()
+	home := filepath.Join(outer, "home")
+	work := filepath.Join(home, "proj", "work")
+	for _, d := range []string{home, work} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", d, err)
+		}
+	}
+	t.Setenv("HOME", home)
+	e := &sourcesEnv{home: home, work: work}
+	e.skill(t, e.userSkillsDir(), "user", "u", stampT0)
+	e.skill(t, filepath.Join(home, "proj", ".gbot", "skills"), "mid", "m", stampT0)
+	e.skill(t, filepath.Join(work, ".gbot", "skills"), "deep", "d", stampT0)
+	e.skill(t, filepath.Join(outer, ".gbot", "skills"), "ancestor", "a", stampT0)
+
+	r := row(t, NewSourceTracker(work).Status(), SrcSkills)
+	// HOME is <outer>/home, so the two project levels display under ~ too.
+	want := []string{
+		"~/.gbot/skills",
+		"~/proj/.gbot/skills",
+		"~/proj/work/.gbot/skills",
+	}
+	if len(r.Paths) != len(want) || r.Paths[0] != want[0] || r.Paths[1] != want[1] || r.Paths[2] != want[2] {
+		t.Fatalf("skills paths = %v, want %v", r.Paths, want)
+	}
+}
+
+// cwd == HOME is the loader's other quirk, mirrored exactly: the walk only
+// stops when its PARENT is HOME, so from HOME itself it keeps going upward and
+// an ancestor's .gbot/skills is a project level.
+func TestSourceTracker_SkillsCwdIsHomeWalkContinuesAboveHome(t *testing.T) {
+	outer := t.TempDir()
+	home := filepath.Join(outer, "home")
+	if err := os.MkdirAll(home, 0o755); err != nil {
+		t.Fatalf("mkdir home: %v", err)
+	}
+	t.Setenv("HOME", home)
+	e := &sourcesEnv{home: home, work: home}
+	e.skill(t, e.userSkillsDir(), "user", "u", stampT0)
+	e.skill(t, filepath.Join(outer, ".gbot", "skills"), "ancestor", "a", stampT0)
+
+	r := row(t, NewSourceTracker(home).Status(), SrcSkills)
+	want := []string{
+		filepath.Join(outer, ".gbot", "skills"),
+		"~/.gbot/skills",
+	}
+	if len(r.Paths) != len(want) || r.Paths[0] != want[0] || r.Paths[1] != want[1] {
+		t.Fatalf("skills paths = %v, want %v", r.Paths, want)
+	}
+}
+
+func TestSourceTracker_SkillsDisabledAndNonSkillDirsNeverCount(t *testing.T) {
+	e := newSourcesEnv(t)
+	// The .disabled marker dir is state: neither it nor anything parked under
+	// it is fingerprinted as a skill.
+	e.skill(t, filepath.Join(e.userSkillsDir(), ".disabled"), "retired", "x", stampT0)
+	// Even a SKILL.md directly inside .disabled/ is state, not a skill.
+	e.write(t, filepath.Join(e.userSkillsDir(), ".disabled", "SKILL.md"), "marker", stampT0)
+	e.write(t, filepath.Join(e.userSkillsDir(), "notes.txt"), "not a skill", stampT0)
+	if err := os.MkdirAll(filepath.Join(e.userSkillsDir(), "no-skill-md"), 0o755); err != nil {
+		t.Fatalf("mkdir no-skill-md: %v", err)
+	}
+	// A symlink is not a dir entry to os.ReadDir, and the loader skips it for
+	// the same reason — so it must stay unfingerprinted too.
+	e.skill(t, filepath.Join(e.home, "elsewhere"), "real", "r", stampT0)
+	if err := os.Symlink(filepath.Join(e.home, "elsewhere", "real"), filepath.Join(e.userSkillsDir(), "linked")); err != nil {
+		t.Fatalf("symlink skill dir: %v", err)
+	}
+	tr := NewSourceTracker(e.work)
+
+	st := tr.Status()
+	for _, id := range ids(st) {
+		if id == string(SrcSkills) {
+			t.Errorf("disabled/plain dirs must not emit a skills row, got %v", ids(st))
+		}
+	}
+	if st.Stale != 0 {
+		t.Errorf("Stale = %d, want 0", st.Stale)
+	}
+
+	// A real skill dir later on does count.
+	e.skill(t, e.userSkillsDir(), "alpha", "a", stampT0)
+	if r := row(t, tr.Status(), SrcSkills); r.State != StateStale {
+		t.Errorf("skills state after a real skill dir = %q, want stale", r.State)
+	}
+}
+
+func TestSourceTracker_SkillsNoSkillsEmitNoRow(t *testing.T) {
+	e := newSourcesEnv(t)
+	tr := NewSourceTracker(e.work)
+
+	st := tr.Status()
+	for _, id := range ids(st) {
+		if id == string(SrcSkills) {
+			t.Errorf("no skills on disk must emit no row, got %v", ids(st))
+		}
+	}
+	if st.Stale != 0 {
+		t.Errorf("Stale = %d, want 0", st.Stale)
+	}
+	c, ok := tr.Content(string(SrcSkills))
+	if !ok {
+		t.Fatal("Content(skills) ok = false for a known id")
+	}
+	if c.State != StateMissing || c.Content != "" || c.Skills != nil {
+		t.Errorf("Content(skills) = %+v, want missing/empty/no section", c)
+	}
+}
+
+// A project inside HOME: the loader's upward walk ends at HOME and re-adds
+// the user skills dir. The fingerprint must count that dir once — a doubled
+// entry would double every count in the delta view.
+func TestSourceTracker_SkillsHomeWalkCountsUserDirOnce(t *testing.T) {
+	home := t.TempDir()
+	work := filepath.Join(home, "proj", "work")
+	if err := os.MkdirAll(work, 0o755); err != nil {
+		t.Fatalf("mkdir work: %v", err)
+	}
+	t.Setenv("HOME", home)
+	e := &sourcesEnv{home: home, work: work}
+	e.skill(t, e.userSkillsDir(), "alpha", "a", stampT0)
+	tr := NewSourceTracker(work)
+
+	st := tr.Status()
+	r := row(t, st, SrcSkills)
+	if r.State != StateSynced {
+		t.Errorf("skills state = %q, want synced", r.State)
+	}
+	if len(r.Paths) != 1 || r.Paths[0] != "~/.gbot/skills" {
+		t.Errorf("skills paths = %v, want [~/.gbot/skills]", r.Paths)
+	}
+	c, ok := tr.Content(string(SrcSkills))
+	if !ok || c.Skills == nil {
+		t.Fatalf("Content(skills) = %+v ok=%v, want the structured section", c, ok)
+	}
+	if c.Skills.Total != 1 || c.Skills.Unchanged != 1 || len(c.Skills.Changed) != 0 {
+		t.Errorf("delta = %+v, want 1 total / 1 unchanged / 0 changed", c.Skills)
+	}
+}
+
+func TestSourceTracker_SkillsContentDeltaNewSkill(t *testing.T) {
+	e := newSourcesEnv(t)
+	e.skill(t, e.userSkillsDir(), "alpha", "a", stampT0)
+	e.skill(t, e.userSkillsDir(), "beta", "b", stampT0)
+	tr := NewSourceTracker(e.work)
+
+	e.skill(t, e.userSkillsDir(), "gamma", "g", stampT0)
+	c, ok := tr.Content(string(SrcSkills))
+	if !ok {
+		t.Fatal("Content(skills) ok = false")
+	}
+	if c.Skills == nil {
+		t.Fatal("Content(skills) has no structured section")
+	}
+	want := []SkillChange{{Name: "gamma", Scope: "global"}}
+	if !reflect.DeepEqual(c.Skills.Changed, want) {
+		t.Errorf("changed = %+v, want %+v", c.Skills.Changed, want)
+	}
+	if c.Skills.Unchanged != 2 || c.Skills.Total != 3 {
+		t.Errorf("unchanged/total = %d/%d, want 2/3", c.Skills.Unchanged, c.Skills.Total)
+	}
+	if c.State != StateStale {
+		t.Errorf("state = %q, want stale", c.State)
+	}
+	// The delta view replaces the text body: no file bytes for skills.
+	if c.Content != "" {
+		t.Errorf("content = %q, want empty for the skills id", c.Content)
+	}
+}
+
+func TestSourceTracker_SkillsContentDeltaEditedAndProjectScope(t *testing.T) {
+	e := newSourcesEnv(t)
+	md := e.skill(t, e.userSkillsDir(), "alpha", "v1", stampT0)
+	e.skill(t, e.userSkillsDir(), "beta", "b", stampT0)
+	tr := NewSourceTracker(e.work)
+
+	e.write(t, md, "v2", stampT1)
+	e.skill(t, e.projSkillsDir(), "proj-skill", "p", stampT0)
+	c, ok := tr.Content(string(SrcSkills))
+	if !ok {
+		t.Fatal("Content(skills) ok = false")
+	}
+	if c.Skills == nil {
+		t.Fatal("Content(skills) has no structured section")
+	}
+	// Sorted by path: the user dir (created first by newSourcesEnv) precedes
+	// the project dir.
+	want := []SkillChange{{Name: "alpha", Scope: "global"}, {Name: "proj-skill", Scope: "project"}}
+	if !reflect.DeepEqual(c.Skills.Changed, want) {
+		t.Errorf("changed = %+v, want %+v", c.Skills.Changed, want)
+	}
+	if c.Skills.Unchanged != 1 || c.Skills.Total != 3 {
+		t.Errorf("unchanged/total = %d/%d, want 1/3", c.Skills.Unchanged, c.Skills.Total)
+	}
+}
+
+func TestSourceTracker_SkillsContentAllSynced(t *testing.T) {
+	e := newSourcesEnv(t)
+	e.skill(t, e.userSkillsDir(), "alpha", "a", stampT0)
+	e.skill(t, e.userSkillsDir(), "beta", "b", stampT0)
+	e.skill(t, e.projSkillsDir(), "gamma", "g", stampT0)
+	tr := NewSourceTracker(e.work)
+
+	c, ok := tr.Content(string(SrcSkills))
+	if !ok {
+		t.Fatal("Content(skills) ok = false")
+	}
+	if c.Skills == nil {
+		t.Fatal("Content(skills) has no structured section for a synced row")
+	}
+	if !reflect.DeepEqual(c.Skills.Changed, []SkillChange{}) {
+		t.Errorf("changed = %+v, want empty non-nil", c.Skills.Changed)
+	}
+	if c.Skills.Unchanged != 3 || c.Skills.Total != 3 {
+		t.Errorf("unchanged/total = %d/%d, want 3/3", c.Skills.Unchanged, c.Skills.Total)
+	}
+	if c.State != StateSynced {
+		t.Errorf("state = %q, want synced", c.State)
 	}
 }

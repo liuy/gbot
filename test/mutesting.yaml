@@ -36,7 +36,16 @@ exclude_dirs:
 #    removal changes nothing observable (TrimSpace over strings.Fields, the
 #    f=nil deferred-Close dances over an ErrClosed-ignoring defer, the
 #    serving latch a second Serve cannot expose, iota probeErr↔0, map-cap
-#    arithmetic, comments).
+#    arithmetic, comments). The skills-source run of 2026-12-10 adds three:
+#    reload/sources.go:197 (on a failed open os.ReadDir returns nil entries
+#    with its error, so dropping the fail-open continue leaves a
+#    zero-iteration loop — File.ReadDir(-1) can return partial entries with a
+#    mid-read error, but no test here can produce one), :229 (filepath.Dir
+#    never returns "", so home=="" can never satisfy parent==home), :231 (the
+#    walk's home/.gbot/skills append is always the user-level dir already in
+#    the list, deduped by seen). A blacklist checksum hashes the edit's byte
+#    offset along with its file and text, so any edit ABOVE a blacklisted line
+#    invalidates its checksum — regenerate them after such an edit.
 # 3. Unreachable error paths: loopback :0 listen/close, json.Marshal of a
 #    decoded JSON document, SetTarget of a validated URL, the probeOK env
 #    error (preparePlugin validates secrets before every reconcile), the

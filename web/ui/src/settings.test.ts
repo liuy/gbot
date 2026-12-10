@@ -2666,7 +2666,7 @@ describe('config reload card', () => {
     const configKeys = Object.keys(enDict).filter((k) => k.startsWith('config')) as Array<
       keyof typeof enDict
     >
-    expect(configKeys.length).toBe(18)
+    expect(configKeys.length).toBe(20)
     for (const key of configKeys) {
       expect(String((zhDict as Record<string, unknown>)[key] ?? '')).not.toBe('')
       expect(String((zhTWDict as Record<string, unknown>)[key] ?? '')).not.toBe('')
@@ -6957,6 +6957,133 @@ describe('config files row', () => {
     expect((page.root.querySelector('[data-reload-view="settings_json"]') as HTMLElement).textContent).toBe(
       'Load failed: reload content failed: 500',
     )
+  })
+  it('skills row has no scope chip; its view is the delta, not a file body', async () => {
+    const page = await openPage(
+      makeFetchHandler({
+        payload: PAYLOAD,
+        reloadStatus: {
+          sources: [{ id: 'skills', name: 'skills', scope: '', state: 'stale', paths: ['~/.gbot/skills/taste-skill'] }],
+          stale: 1,
+        },
+        reloadContent: {
+          skills: {
+            id: 'skills',
+            state: 'stale',
+            content: '',
+            skills: { changed: [{ name: 'taste-skill', scope: 'global' }], unchanged: 2, total: 3 },
+          },
+        },
+      }),
+    )
+    const row = page.root.querySelector('[data-reload-file="skills"]') as HTMLElement
+    // Cross-level row: no chip at all, and the state element stays the last cell.
+    expect(row.querySelector('[data-reload-scope=""]')).toBe(null)
+    expect((row.children[0] as HTMLElement).textContent).toBe('skills')
+    expect((row.children[1] as HTMLElement).querySelector('.bg-amber')).not.toBe(null)
+    row.click()
+    await flushMicrotasks()
+    const view = page.root.querySelector('[data-reload-view="skills"]') as HTMLElement
+    const delta = view.querySelector('[data-skill-delta="taste-skill"]') as HTMLElement
+    expect(view.querySelectorAll('[data-skill-delta]')).toHaveLength(1)
+    expect((delta.children[0] as HTMLElement).className).toBe('w-[6px] h-[6px] rounded-full flex-none bg-amber')
+    expect((delta.children[1] as HTMLElement).textContent).toBe('taste-skill')
+    expect((delta.children[1] as HTMLElement).className).toBe('text-[12px] text-amber')
+    const chip = delta.querySelector('[data-reload-scope=""]') as HTMLElement
+    expect(chip.textContent).toBe('Global')
+    expect(chip.getAttribute('data-i18n')).toBe('configScopeGlobal')
+    const summary = view.querySelector('[data-skill-summary=""]') as HTMLElement
+    expect(summary.textContent).toBe('2 other items unchanged')
+    expect(summary.getAttribute('data-i18n')).toBe('configSkillsUnchanged')
+    expect(summary.getAttribute('data-i18n-arg')).toBe('2')
+  })
+  it('skills view with everything synced: the synced count line and nothing else', async () => {
+    const page = await openPage(
+      makeFetchHandler({
+        payload: PAYLOAD,
+        reloadStatus: {
+          sources: [{ id: 'skills', name: 'skills', scope: '', state: 'synced', paths: ['~/.gbot/skills/alpha'] }],
+          stale: 0,
+        },
+        reloadContent: {
+          skills: { id: 'skills', state: 'synced', content: '', skills: { changed: [], unchanged: 3, total: 3 } },
+        },
+      }),
+    )
+    ;(page.root.querySelector('[data-reload-file="skills"]') as HTMLElement).click()
+    await flushMicrotasks()
+    const view = page.root.querySelector('[data-reload-view="skills"]') as HTMLElement
+    expect(view.querySelectorAll('[data-skill-delta]')).toHaveLength(0)
+    const summary = view.querySelector('[data-skill-summary=""]') as HTMLElement
+    expect(summary.textContent).toBe('3 items in sync')
+    expect(summary.getAttribute('data-i18n')).toBe('configSkillsSynced')
+    expect(summary.getAttribute('data-i18n-arg')).toBe('3')
+  })
+  it('skills delta with every skill changed: no unchanged line', async () => {
+    const page = await openPage(
+      makeFetchHandler({
+        payload: PAYLOAD,
+        reloadStatus: {
+          sources: [{ id: 'skills', name: 'skills', scope: '', state: 'stale', paths: [] }],
+          stale: 1,
+        },
+        reloadContent: {
+          skills: {
+            id: 'skills',
+            state: 'stale',
+            content: '',
+            skills: {
+              changed: [
+                { name: 'alpha', scope: 'global' },
+                { name: 'beta', scope: 'project' },
+              ],
+              unchanged: 0,
+              total: 2,
+            },
+          },
+        },
+      }),
+    )
+    ;(page.root.querySelector('[data-reload-file="skills"]') as HTMLElement).click()
+    await flushMicrotasks()
+    const view = page.root.querySelector('[data-reload-view="skills"]') as HTMLElement
+    expect(view.querySelectorAll('[data-skill-delta]')).toHaveLength(2)
+    expect(view.querySelectorAll('[data-skill-summary]')).toHaveLength(0)
+    expect((view.querySelectorAll('[data-reload-scope=""]')[1] as HTMLElement).textContent).toBe('Project')
+  })
+  it('skills view for a removal-only change: the removed skill is an amber row, not the synced line', async () => {
+    // The payload the fixed Go side emits when one of two skills is deleted:
+    // the removed entry rides in `changed` (its name survives only in the
+    // baseline), so the view must never fall through to 「N items in sync」
+    // while the row is stale.
+    const page = await openPage(
+      makeFetchHandler({
+        payload: PAYLOAD,
+        reloadStatus: {
+          sources: [{ id: 'skills', name: 'skills', scope: '', state: 'stale', paths: ['~/.gbot/skills'] }],
+          stale: 1,
+        },
+        reloadContent: {
+          skills: {
+            id: 'skills',
+            state: 'stale',
+            content: '',
+            skills: { changed: [{ name: 'beta', scope: 'global' }], unchanged: 1, total: 2 },
+          },
+        },
+      }),
+    )
+    ;(page.root.querySelector('[data-reload-file="skills"]') as HTMLElement).click()
+    await flushMicrotasks()
+    const view = page.root.querySelector('[data-reload-view="skills"]') as HTMLElement
+    const delta = view.querySelector('[data-skill-delta="beta"]') as HTMLElement
+    expect(view.querySelectorAll('[data-skill-delta]')).toHaveLength(1)
+    expect((delta.children[1] as HTMLElement).textContent).toBe('beta')
+    expect(view.querySelectorAll('[data-skill-summary]')).toHaveLength(1)
+    const summary = view.querySelector('[data-skill-summary=""]') as HTMLElement
+    expect(summary.getAttribute('data-i18n')).toBe('configSkillsUnchanged')
+    expect(summary.getAttribute('data-i18n-arg')).toBe('1')
+    expect(summary.textContent).toBe('1 other item unchanged')
   })
 
   it('a stale content reply never overwrites a newer expand of the same row', async () => {
