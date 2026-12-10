@@ -1,6 +1,7 @@
 package llm
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,6 +12,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -231,6 +234,37 @@ func TestAnthropicComplete_ShortReadBody(t *testing.T) {
 		conn, err := ln.Accept()
 		if err != nil {
 			return
+		}
+		// Drain the request before answering: closing with unread request
+		// bytes pending makes the kernel send RST, and the client then
+		// surfaces a transport reset error instead of the truncated-body
+		// error this test pins — a load-dependent coin flip. A drained
+		// close is a clean FIN, so the client always reads the short body
+		// and fails on the Content-Length mismatch. Read exactly the
+		// request (headers + Content-Length body) — reading past it would
+		// block forever waiting for a client that waits for the response.
+		req := make([]byte, 0, 4096)
+		buf := make([]byte, 1024)
+		var headEnd, wantBody int
+		for {
+			n, err := conn.Read(buf)
+			if n > 0 {
+				req = append(req, buf[:n]...)
+				if headEnd == 0 {
+					if i := bytes.Index(req, []byte("\r\n\r\n")); i >= 0 {
+						headEnd = i + 4
+						if m := regexp.MustCompile(`(?i)content-length: (\d+)`).FindSubmatch(req[:headEnd]); m != nil {
+							wantBody, _ = strconv.Atoi(string(m[1]))
+						}
+					}
+				}
+				if headEnd > 0 && len(req)-headEnd >= wantBody {
+					break
+				}
+			}
+			if err != nil {
+				break
+			}
 		}
 		_, _ = conn.Write([]byte("HTTP/1.1 200 OK\r\nContent-Length: 100\r\nContent-Type: application/json\r\n\r\nshort"))
 		_ = conn.Close()
@@ -1047,7 +1081,7 @@ func TestAnthropicStream_ToolPhaseStaysDisabled(t *testing.T) {
 		_, _ = w.Write([]byte("event: content_block_delta\ndata: {\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{}\"}}\n\n"))
 		w.(http.Flusher).Flush()
 		select {
-		case <-time.After(500 * time.Millisecond):
+		case <-time.After(2 * time.Second):
 		case <-r.Context().Done():
 			return
 		}
@@ -1057,7 +1091,11 @@ func TestAnthropicStream_ToolPhaseStaysDisabled(t *testing.T) {
 	defer srv.Close()
 
 	p := newAnthropicMutProvider(srv.URL)
-	p.idleTimeout = 50 * time.Millisecond
+	// 250ms idle / 2s gap: the load-immune margins (the sibling test's
+	// starvation precedent). 50ms can expire before the parser goroutine
+	// lands the tool_start that disables the idle watch — a scheduler
+	// coin flip under parallel load.
+	p.idleTimeout = 250 * time.Millisecond
 	ch, err := p.Stream(t.Context(), &Request{Model: "m", MaxTokens: 1, Messages: []types.Message{{Role: types.RoleUser, Content: []types.ContentBlock{{Type: types.ContentTypeText, Text: "hi"}}}}})
 	if err != nil {
 		t.Fatalf("Stream: %v", err)

@@ -100,10 +100,10 @@ func TestRegisterBundledSkills_CuaSingleDocument(t *testing.T) {
 	if cmd == nil {
 		t.Fatal("FindSkill(\"cua\") returned nil")
 	}
-	if !strings.HasPrefix(cmd.Content, "# Windows Desktop Control") {
+	if !strings.HasPrefix(cmd.Content, "# Desktop Control") {
 		t.Errorf("cua skill Content does not start with the manual: %q", cmd.Content[:60])
 	}
-	for _, marker := range []string{"CuaWindow", "await w.toFront()", "## Behavior laws", "## API surface", "pid_redirected"} {
+	for _, marker := range []string{"CuaWindow", "w.toFront()", "## Behavior laws", "## API surface", "pid_redirected", "EXPECT_TIMEOUT"} {
 		if !strings.Contains(cmd.Content, marker) {
 			t.Errorf("cua skill Content missing marker %q", marker)
 		}

@@ -182,11 +182,17 @@ func callOK(t *testing.T, r *Router, ctx context.Context, d Desktop, tool string
 	return res
 }
 
-// Zero Options never yields a nil func.
+// Zero Options never yields a nil func; the per-call budget map ships its
+// three entries (New must not mutate it).
 func TestDefaults(t *testing.T) {
 	r := New(Options{})
-	if r.opts.ConnectTimeout != 10*time.Second || r.opts.RequestTimeout != 180*time.Second {
-		t.Fatalf("timeouts = %v %v", r.opts.ConnectTimeout, r.opts.RequestTimeout)
+	if r.opts.ConnectTimeout != defaultConnectTimeout {
+		t.Fatalf("ConnectTimeout = %v", r.opts.ConnectTimeout)
+	}
+	for _, tool := range []string{"start_app", "get_window_state", "list_windows"} {
+		if _, ok := perCallBudgets[tool]; !ok {
+			t.Fatalf("perCallBudgets missing %q: %v", tool, perCallBudgets)
+		}
 	}
 	if staleAfter >= engine.SessionIdleTimeout {
 		t.Fatalf("staleAfter %v must stay under the engine's idle timeout %v", staleAfter, engine.SessionIdleTimeout)
@@ -194,6 +200,27 @@ func TestDefaults(t *testing.T) {
 	// The zero-Options local factory errors rather than nil-panicking.
 	if _, _, err := r.opts.LocalEngine(); err == nil || err.Error() != "no local engine in this process" {
 		t.Fatalf("LocalEngine default = %v", err)
+	}
+}
+
+// The per-call budget map: the observation pair at 30s (a deep walk plus the
+// engine's expect wait must fit ONE call), start_app at 12s over its 10s
+// resolve budget, everything else at the default.
+func TestCallBudget_Map(t *testing.T) {
+	if d := callBudget("start_app"); d != 12*time.Second {
+		t.Fatalf("start_app = %v, want 12s", d)
+	}
+	if d := callBudget("get_window_state"); d != 30*time.Second {
+		t.Fatalf("get_window_state = %v, want 30s", d)
+	}
+	if d := callBudget("list_windows"); d != 30*time.Second {
+		t.Fatalf("list_windows = %v, want 30s", d)
+	}
+	if d := callBudget("click"); d != 10*time.Second {
+		t.Fatalf("click = %v, want the 10s default", d)
+	}
+	if d := callBudget("no_such_tool"); d != 10*time.Second {
+		t.Fatalf("unknown tool = %v, want the 10s default", d)
 	}
 }
 
@@ -776,12 +803,21 @@ func TestConnectDeadline(t *testing.T) {
 	}
 }
 
-// A call that outruns RequestTimeout is DRIVER_TIMEOUT and drops the
+// A call that outruns its per-call budget is DRIVER_TIMEOUT and drops the
 // session — the fake's server Run returned on the pipe close and the closer
 // was reached once — and the next call succeeds on the re-dialed session.
 func TestRequestTimeout(t *testing.T) {
+	prev, had := perCallBudgets["list_windows"]
+	perCallBudgets["list_windows"] = 150 * time.Millisecond
+	t.Cleanup(func() {
+		if had {
+			perCallBudgets["list_windows"] = prev
+		} else {
+			delete(perCallBudgets, "list_windows")
+		}
+	})
 	f := newMemFake(t)
-	r := New(Options{RequestTimeout: 150 * time.Millisecond,
+	r := New(Options{
 		Dial: func(ctx context.Context, _ Desktop) (*mcp.ClientSession, transportCloser, string, error) {
 			s, c, v, err := f.dial(ctx)
 			return s, c, v, err
@@ -1043,6 +1079,15 @@ func TestTransportSettings(t *testing.T) {
 	f := newFakeEngine(t)
 	srv := httpFake(t, f)
 	host := srv.Listener.Addr().String()
+	// The dialer carries ConnectTimeout as its connect bound and the TCP
+	// keepalive cadence (a dead peer surfaces at seconds-level instead of
+	// riding a call budget to its deadline).
+	dl := dialerFor(5 * time.Second)
+	// The keepalive cadence is the literal 15s, compared literally: a
+	// self-referential tcpKeepAlive comparison would survive any retune.
+	if dl.Timeout != 5*time.Second || dl.KeepAlive != 15*time.Second {
+		t.Fatalf("dialerFor = %+v, want Timeout 5s KeepAlive 15s", dl)
+	}
 	session, closer, version, err := dialHTTP(context.Background(), Desktop{Host: host}, defaultConnectTimeout)
 	if err != nil {
 		t.Fatal(err)

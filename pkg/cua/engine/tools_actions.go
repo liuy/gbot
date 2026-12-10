@@ -717,7 +717,7 @@ const dragSchema = `{"type":"object","required":["from_x","from_y","to_x","to_y"
 	"from_y":{"type":"number","description":"Drag-start Y in window-local screenshot pixels."},
 	"to_x":{"type":"number","description":"Drag-end X in window-local screenshot pixels."},
 	"to_y":{"type":"number","description":"Drag-end Y in window-local screenshot pixels."},
-	"duration_ms":{"type":"integer","minimum":0,"maximum":10000,"description":"Wall-clock duration of drag path. Default: 500."},
+	"duration_ms":{"type":"integer","minimum":0,"maximum":5000,"description":"Wall-clock duration of drag path. Default: 500."},
 	"steps":{"type":"integer","minimum":1,"maximum":200,"description":"Number of intermediate mouse-move events. Default: 20."},
 	"modifier":{"type":"array","items":{"type":"string"},"description":"Modifier keys held from press to release: ctrl, shift, alt, win."},
 	"button":{"type":"string","enum":["left","right","middle"],"description":"Mouse button. Default left."},
@@ -756,8 +756,8 @@ func (c *core) drag(ctx context.Context, req *mcp.CallToolRequest, in dragIn) (*
 		if durationMS < 0 {
 			durationMS = 0
 		}
-		if durationMS > 10000 {
-			durationMS = 10000
+		if durationMS > 5000 {
+			durationMS = 5000
 		}
 	}
 	steps := 20

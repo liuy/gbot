@@ -350,7 +350,7 @@ func emitCachedNode(el *element, depth, parentIndex int, inWebContent bool, stat
 			InWebContent: inWebContent,
 		}
 		if isActionable {
-			node.Element = NewRetainedElement(el.ptr, centerX, centerY, rect, hasRect, cachedPatternSet(el), state.hwnd, idx)
+			node.Element = NewRetainedElement(el.ptr, centerX, centerY, rect, hasRect, cachedPatternSet(el), state.hwnd, idx, controlType, name)
 		}
 		state.lines = append(state.lines, engine.WalkRow{Depth: depth, Row: engine.FormatNodeLine(&node)})
 		state.nodes = append(state.nodes, node)

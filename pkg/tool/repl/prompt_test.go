@@ -23,7 +23,7 @@ func TestToolPromptGeneric_NoCuaSection(t *testing.T) {
 	}
 	t.Cleanup(func() { sess.Close() })
 	out, _, err := sess.Execute(context.Background(), `
-		try { await cua.connect(); console.log("OPEN"); }
+		try { cua.connect(); console.log("OPEN"); }
 		catch (e) { console.log("GATED:", e.message); }
 	`, "", nil, 0, nil)
 	if err != nil {

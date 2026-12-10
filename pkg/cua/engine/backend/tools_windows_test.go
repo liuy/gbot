@@ -39,6 +39,27 @@ type testHarness struct {
 	pid     uint32
 }
 
+func firstLineOf(v any) string {
+	if str, ok := v.(string); ok {
+		if i := strings.IndexByte(str, '\n'); i >= 0 {
+			return str[:i]
+		}
+		return str
+	}
+	return fmt.Sprintf("%v", v)
+}
+
+// numOf reads a decoded-JSON number: the MCP pipe transport renders every
+// numeric field as float64 regardless of the engine's original int type.
+func numOf(t *testing.T, m map[string]any, key string) float64 {
+	t.Helper()
+	v, ok := m[key].(float64)
+	if !ok {
+		t.Fatalf("%s = %v (%T), want a number", key, m[key], m[key])
+	}
+	return v
+}
+
 func setupHarness(t *testing.T) *testHarness {
 	t.Helper()
 	b := newTestBackend(t)
@@ -194,8 +215,12 @@ func TestTools_GetWindowStateRows(t *testing.T) {
 		t.Fatalf("get_window_state errored: %v", resultTextOf(res))
 	}
 	structured := res.StructuredContent.(map[string]any)
-	if structured["element_count"].(int) < 2 {
-		t.Fatalf("element_count = %v, want the BUTTON + EDIT at least", structured["element_count"])
+	if n := numOf(t, structured, "element_count"); n < 2 {
+		// An element-less tree usually means the walk was abandoned at the
+		// budget backstop (the in-band note says so) — surface the diagnosis,
+		// not just the symptom.
+		t.Fatalf("element_count = %v, want the BUTTON + EDIT at least; tree says: %s",
+			structured["element_count"], firstLineOf(structured["tree_markdown"]))
 	}
 	if structured["elements_complete"] != true {
 		t.Fatalf("elements_complete = %v", structured["elements_complete"])
@@ -232,8 +257,8 @@ func TestTools_GetWindowStateRows(t *testing.T) {
 		t.Fatalf("rows missing BUTTON(%v)/EDIT(%v)", foundButton, foundEdit)
 	}
 	// The screenshot PNG dims = the structured dims; the PNG parses.
-	sw := structured["screenshot_width"].(int)
-	sh := structured["screenshot_height"].(int)
+	sw := int(numOf(t, structured, "screenshot_width"))
+	sh := int(numOf(t, structured, "screenshot_height"))
 	if sw <= 0 || sh <= 0 {
 		t.Fatalf("screenshot dims = %dx%d", sw, sh)
 	}
@@ -259,15 +284,15 @@ func TestTools_GetDesktopState(t *testing.T) {
 		t.Fatalf("get_desktop_state errored: %v", resultTextOf(res))
 	}
 	structured := res.StructuredContent.(map[string]any)
-	screenW := structured["screen_width"].(int32)
-	screenH := structured["screen_height"].(int32)
+	screenW := int32(numOf(t, structured, "screen_width"))
+	screenH := int32(numOf(t, structured, "screen_height"))
 	if screenW <= 0 || screenH <= 0 {
 		t.Fatalf("screen = %dx%d", screenW, screenH)
 	}
 	if structured["platform"] != "windows" || structured["display"] != "primary" {
 		t.Fatalf("identity = %v %v", structured["platform"], structured["display"])
 	}
-	if structured["screenshot_width"].(int) != int(screenW) || structured["screenshot_height"].(int) != int(screenH) {
+	if int(numOf(t, structured, "screenshot_width")) != int(screenW) || int(numOf(t, structured, "screenshot_height")) != int(screenH) {
 		t.Fatalf("native-size capture = %v %v, want %dx%d",
 			structured["screenshot_width"], structured["screenshot_height"], screenW, screenH)
 	}
@@ -286,7 +311,7 @@ func TestTools_ZoomCrop(t *testing.T) {
 		t.Fatalf("zoom errored: %v", resultTextOf(res))
 	}
 	structured := res.StructuredContent.(map[string]any)
-	w, h2 := structured["width"].(int), structured["height"].(int)
+	w, h2 := int(numOf(t, structured, "width")), int(numOf(t, structured, "height"))
 	if w <= 0 || h2 <= 0 || w > 500 {
 		t.Fatalf("crop dims = %dx%d", w, h2)
 	}

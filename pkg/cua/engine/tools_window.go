@@ -85,7 +85,8 @@ const getWindowStateSchema = `{"type":"object","required":["pid","window_id"],"p
 	"max_elements":{"type":"integer","minimum":1,"description":"Cap on the total number of UIA nodes walked. Truncates depth-first; markdown and structured elements truncate together. Default 250; the response states when the tree was cut. With query it caps the rows that match instead: rows that do not match cost nothing, and timeout_ms bounds the search."},
 	"max_depth":{"type":"integer","minimum":1,"description":"Cap on the UIA-tree walk depth. Anonymous Group/Pane/Custom wrappers (no name, value, automation id, help or action) do not count toward it; the raw depth stays capped at 25. Omit for the default (25). Lower for deep menu / Electron trees."},
 	"timeout_ms":{"type":"integer","minimum":100,"maximum":120000,"description":"Wall-clock budget for the accessibility walk. The walk stops at whichever budget runs out first and the tool returns the PARTIAL tree it has. Default 1000."},
-	"max_image_dimension":{"type":"integer","minimum":0,"description":"Per-call long-edge limit for the returned screenshot, in pixels (aspect ratio preserved). 0 returns native resolution. Default 1568."}
+	"max_image_dimension":{"type":"integer","minimum":0,"description":"Per-call long-edge limit for the returned screenshot, in pixels (aspect ratio preserved). 0 returns native resolution. Default 1568."},
+	"expect":{"type":"string","description":"Case-insensitive substring the tree must contain before the call answers (| separates alternatives). The tool re-walks up to its internal budget and reports expect_matched + expect_waited_ms; an expired expectation still returns the last tree with a warning."}
 },"additionalProperties":false}`
 
 type getWindowStateIn struct {
@@ -98,6 +99,7 @@ type getWindowStateIn struct {
 	MaxDepth                 *int   `json:"max_depth"`
 	TimeoutMs                *int   `json:"timeout_ms"`
 	MaxImageDimension        *int   `json:"max_image_dimension"`
+	Expect                   string `json:"expect"`
 }
 
 // elementEntry is one row of get_window_state's structured `elements`
@@ -181,16 +183,39 @@ func (c *core) getWindowState(ctx context.Context, req *mcp.CallToolRequest, in 
 			"Nothing to return: both include_accessibility_tree:false and include_screenshot:false. " +
 				"Set at least one to true.")), nil, nil
 	}
+	if in.Expect != "" && !doTree {
+		return errorResult(fmt.Errorf(
+			"expect requires the accessibility tree; include_accessibility_tree:false leaves nothing to match.")), nil, nil
+	}
 
 	// The tree walk runs under timeout_ms inside the backend (the backstop is
 	// the backend's own; an uninterruptible provider is abandoned at
-	// budget+grace and arrives as the fabricated empty tree).
+	// budget+grace and arrives as the fabricated empty tree). With expect set
+	// the walk re-runs inside waitExpect until the tree body carries the
+	// expectation, the budget expires, or ctx ends; a walk error inside the
+	// loop is remembered and surfaces only when the FINAL walk errored.
 	var tree *Tree
+	var expectMatched bool
+	var expectWaited time.Duration
 	if doTree {
-		var err error
-		tree, err = b.WalkTree(hwnd, in.Query, maxElements, maxDepth, time.Duration(timeoutMs)*time.Millisecond)
-		if err != nil {
-			return fail(err), nil, nil
+		var walkErr error
+		walk := func() string {
+			t, err := b.WalkTree(hwnd, in.Query, maxElements, maxDepth, time.Duration(timeoutMs)*time.Millisecond)
+			if err != nil {
+				walkErr = err
+				return ""
+			}
+			walkErr = nil
+			tree = t
+			return t.Markdown
+		}
+		if in.Expect != "" {
+			expectMatched, expectWaited = waitExpect(ctx, in.Expect, walk)
+		} else {
+			walk()
+		}
+		if walkErr != nil {
+			return fail(walkErr), nil, nil
 		}
 	}
 
@@ -228,6 +253,10 @@ func (c *core) getWindowState(ctx context.Context, req *mcp.CallToolRequest, in 
 
 	var content []mcp.Content
 	structured := map[string]any{"window_id": hwnd, "pid": pid}
+	if in.Expect != "" {
+		structured["expect_matched"] = expectMatched
+		structured["expect_waited_ms"] = expectWaited.Milliseconds()
+	}
 	var invalidated []string
 	revision := uint64(0)
 
@@ -265,6 +294,11 @@ func (c *core) getWindowState(ctx context.Context, req *mcp.CallToolRequest, in 
 			header += "\n" + note
 		}
 		markdown := header + "\n\n" + tree.Markdown
+		if in.Expect != "" && !expectMatched {
+			reason := fmt.Sprintf("no match for %q within %s", in.Expect, expectWaited.Round(time.Millisecond))
+			structured["expect_reason"] = reason
+			markdown += "\n⚠️ expect not matched: " + reason
+		}
 		content = append(content, &mcp.TextContent{Text: markdown})
 		structured["element_count"] = count
 		structured["elements_complete"] = tree.Complete

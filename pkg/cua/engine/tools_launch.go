@@ -120,7 +120,7 @@ const startAppSchema = `{"type":"object","properties":{
 	"additional_arguments":{"type":"array","items":{"type":"string"},"description":"Arguments appended to the launch."},
 	"start_minimized":{"type":"boolean","description":"Start without activation, windows dropped to the taskbar. Default false."},
 	"expect_window":{"type":"boolean","description":"Set true to skip the window wait — one immediate resolution pass still runs, so the verdict is honest either way: the real window-owner pid with its windows, or ok:false + reason (never ok:true with empty windows). Default false (polls up to resolve_timeout_ms)."},
-	"resolve_timeout_ms":{"type":"integer","minimum":1,"description":"How long to poll for the app's windows before reporting the no-window verdict. Default 20000."}
+	"resolve_timeout_ms":{"type":"integer","minimum":1,"description":"How long to poll for the app's windows before reporting the no-window verdict. Default 10000."}
 },"additionalProperties":false}`
 
 type startAppIn struct {
@@ -134,6 +134,9 @@ type startAppIn struct {
 	ExpectWindow     bool     `json:"expect_window"`
 	ResolveTimeoutMs *uint64  `json:"resolve_timeout_ms"`
 }
+
+// defaultResolveBudget bounds the window-wait after a launch (10000 ms).
+var defaultResolveBudget = 10000 * time.Millisecond
 
 func (c *core) startApp(ctx context.Context, req *mcp.CallToolRequest, in startAppIn) (*mcp.CallToolResult, any, error) {
 	b := c.backend
@@ -192,10 +195,11 @@ func (c *core) startApp(ctx context.Context, req *mcp.CallToolRequest, in startA
 	// previous foreground after the spawn (the UWP path restores
 	// synchronously inside the activation).
 	prevFG := b.ForegroundWindow()
-	// Pre-launch owner-pid snapshot (launch_app.rs pre_launch_pids, over
-	// window owners — see visibleWindowOwnerPIDs): taken before the spawn so
-	// the tier-2 diff can name the windows this launch created.
-	preOwners := visibleWindowOwnerPIDs(b)
+	// Pre-launch window snapshot (launch_app.rs pre_launch_pids, over
+	// visible windows — see preLaunchWindowSnapshot): taken before the
+	// spawn so the tier-2 diff can name the windows this launch created and
+	// the tier-3 handoff diff can require a NEW HWND.
+	preOwners, preHwnds := preLaunchWindowSnapshot(b)
 
 	// ── launch ──────────────────────────────────────────────────────────────
 	spec := LaunchSpec{Minimized: in.StartMinimized}
@@ -259,7 +263,9 @@ func (c *core) startApp(ctx context.Context, req *mcp.CallToolRequest, in startA
 	// Every pid swap away from the launched pid shows up in the verdict as
 	// pid_redirected + original_pid; the returned pid is always the window
 	// owner stop_app and the window calls must target.
-	budget := 20000 * time.Millisecond
+	// defaultResolveBudget is a package var so the budget test can shrink
+	// it (the real default costs the full windowless-launch wait per run).
+	budget := defaultResolveBudget
 	if in.ResolveTimeoutMs != nil && *in.ResolveTimeoutMs > 0 {
 		budget = time.Duration(*in.ResolveTimeoutMs) * time.Millisecond
 	}
@@ -350,15 +356,14 @@ func (c *core) startApp(ctx context.Context, req *mcp.CallToolRequest, in startA
 		if len(windows) > 0 {
 			return
 		}
-		// Tier 3: single-instance handoff — an already-running same-app
-		// instance's visible window (its owner sat in the pre-launch
-		// snapshot). First match in z-order.
-		if w, ok := existingWindowMatch(rows, names, preOwners, needles, launchPID); ok {
+		// Tier 3: single-instance handoff — a window this launch created
+		// (a NEW HWND) under an already-running same-app instance (its
+		// owner sat in the pre-launch snapshot). First match in z-order;
+		// the verdict reports exactly the handoff window, not the pid's
+		// pre-existing siblings.
+		if w, ok := existingWindowMatch(rows, names, preOwners, preHwnds, needles, launchPID); ok {
 			pid = w.PID
-			windows = c.pidWindows(pid)
-			if len(windows) == 0 {
-				windows = []Window{w}
-			}
+			windows = []Window{w}
 		}
 	}
 	resolvePass()
@@ -426,19 +431,24 @@ func (c *core) procNames() map[uint32]string {
 
 // launchWindowRow is one row of launch_app's structured `windows` (the
 // list_windows row shape).
-func launchWindowRow(total, position int, w Window) map[string]any {
+func launchWindowRow(total, position int, w Window, appName string) map[string]any {
 	return map[string]any{
 		"window_id":    w.Hwnd,
 		"pid":          w.PID,
+		"app_name":     appName,
 		"title":        w.Title,
 		"bounds":       map[string]any{"x": w.X, "y": w.Y, "width": w.W, "height": w.H},
 		"layer":        0,
 		"z_index":      ZIndexFromFrontToBack(total, position),
 		"is_on_screen": w.OnScreen,
+		"minimized":    w.Minimized,
 	}
 }
 
 func (c *core) launchVerdict(display, aumid string, pid uint32, windows []Window, resolvedMs int64, redirected bool, originalPID uint32) *mcp.CallToolResult {
+	// The verdict rows carry app_name like list_windows rows: one process
+	// list resolves the names (best-effort — an empty name on failure).
+	pidToName := c.procNames()
 	rows := make([]map[string]any, len(windows))
 	text := fmt.Sprintf("✅ Launched %s (pid %d) in background.", display, pid)
 	if redirected {
@@ -447,7 +457,7 @@ func (c *core) launchVerdict(display, aumid string, pid uint32, windows []Window
 	if len(windows) > 0 {
 		text += "\n\nWindows:"
 		for i, w := range windows {
-			rows[i] = launchWindowRow(len(windows), i, w)
+			rows[i] = launchWindowRow(len(windows), i, w, pidToName[w.PID])
 			title := w.Title
 			if title == "" {
 				title = "(no title)"

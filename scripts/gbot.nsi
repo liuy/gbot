@@ -41,11 +41,12 @@ Section "Install"
     ; non-login bash the bash tool runs.
     ;
     ; With autostart a daemon is almost always running, and Windows cannot
-    ; overwrite a running exe — stop the task and kill the process before
-    ; bin\ is written (the uninstaller does the same before its deletes).
-    ; Best-effort: each may fail when nothing is registered or running (a
-    ; first install), and none of that is an install failure.
-    ExecWait "schtasks /End /TN gbot-daemon"
+    ; overwrite a running exe — kill the process before bin\ is written
+    ; (the uninstaller does the same before its deletes). A gbot-daemon
+    ; task from an older install is retired here too: it must not survive
+    ; the upgrade and keep autostarting a daemon this version no longer
+    ; registers. Best-effort: each may fail when nothing is registered or
+    ; running, and none of that is an install failure.
     ExecWait "schtasks /Delete /TN gbot-daemon /F"
     ExecWait "taskkill /IM gbot.exe /F"
     SetOutPath "$INSTDIR\bin"
@@ -79,14 +80,9 @@ Section "Install"
     SetOutPath "$PROFILE\.gbot\plugins\browser"
     File /r "..\build\staging\plugins\browser\*.*"
 
-    ; daemon autostart: registers the per-user `gbot-daemon` logon task
-    ; (RunLevel Limited, admin-free — the UIPI model wants the daemon
-    ; un-elevated: it cannot drive elevated (admin) windows), then starts
-    ; the daemon for this session. The windowsgui exe opens no console.
-    ExecWait 'schtasks /Create /TN gbot-daemon /TR $\"$INSTDIR\bin\gbot.exe$\" -d /SC ONLOGON /RL LIMITED /F' $1
-    DetailPrint "cua: task create exit code $1"
-    Exec '"$INSTDIR\bin\gbot.exe" -d'
-    DetailPrint "cua: daemon started for this session"
+    ; no daemon autostart: the daemon is started by hand when needed. The
+    ; windowsgui exe opens no console and runs un-elevated — it cannot
+    ; drive elevated (admin) windows.
     DetailPrint "cua: the daemon runs un-elevated and cannot drive elevated (admin) windows"
 
     ; Start Menu shortcut — runs gbot.exe -d (Wails GUI mode)
@@ -138,11 +134,10 @@ Section "Uninstall"
     SendMessage ${HWND_BROADCAST} ${WM_SETTINGCHANGE} 0 "STR:Environment" /TIMEOUT=5000
 
     ; With autostart a daemon is almost always running, and Windows cannot
-    ; delete a running exe — stop the task and kill the process before the
-    ; bin\ deletes. Best-effort: each may fail when nothing is registered
-    ; or running (a prior uninstall), and none of that is an uninstall
-    ; failure.
-    ExecWait "schtasks /End /TN gbot-daemon"
+    ; delete a running exe — kill the process before the bin\ deletes, and
+    ; retire a gbot-daemon task an older install may have left behind.
+    ; Best-effort: each may fail when nothing is registered or running, and
+    ; none of that is an uninstall failure.
     ExecWait "schtasks /Delete /TN gbot-daemon /F"
     ExecWait "taskkill /IM gbot.exe /F"
 

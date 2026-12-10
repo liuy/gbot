@@ -192,17 +192,17 @@ func (lc *liveCua) launchTestapp(t *testing.T, exe string) (float64, float64) {
 func (lc *liveCua) launchTestappOnce(t *testing.T, exe string) (float64, float64) {
 	t.Helper()
 	out := lc.execOK(t, fmt.Sprintf(`
-		const d = await cua.connect();
+		const d = cua.connect();
 		if (d.name !== "local" || d.host !== "in-process") throw new Error("handle identity: " + JSON.stringify(d));
-		const verdict = await d.start(%q);
+		const verdict = d.start(%q);
 		if (verdict.ok !== true || !verdict.pid) throw new Error("launch verdict: " + JSON.stringify(verdict));
 		console.log("PID " + verdict.pid);
 		let row = null;
 		for (let i = 0; i < 5 && !row; i++) {
 			if (i > 0) await new Promise(r => setTimeout(r, 2000));
-			row = (await d.windows()).find(w => w.pid === verdict.pid);
+			row = (d.windows()).find(w => w.pid === verdict.pid);
 		}
-		if (!row) throw new Error("windows() missed the launched pid after 5 probes: " + JSON.stringify(await d.windows()));
+		if (!row) throw new Error("windows() missed the launched pid after 5 probes: " + JSON.stringify(d.windows()));
 		console.log("WID " + row.window_id);
 		globalThis.d = d;
 	`, exe))
@@ -341,7 +341,7 @@ func (lc *liveCua) reviveFixture(t *testing.T, staged string) (float64, float64,
 	out := lc.execOK(t, fmt.Sprintf(`
 		const d = globalThis.d;
 		const w = d.window(%g, %g);
-		const text = await w.tree();
+		const text = w.tree();
 		if (!/Click me/.test(text)) throw new Error("revive tree lost the button caption:\n" + text);
 		let editIdx = -1;
 		for (const m of text.matchAll(/\[(\d+)\] Edit/g)) editIdx = Number(m[1]);
@@ -436,7 +436,7 @@ func TestCuaLive_WindowFlow(t *testing.T) {
 	out := lc.execOK(t, fmt.Sprintf(`
 		const d = globalThis.d;
 		const w = d.window(%g, %g);
-		const text = await w.tree();
+		const text = w.tree();
 		if (!text.includes("snapshot_id=") || !text.includes("ui_tree_revision=")) {
 			throw new Error("tree header missing: " + text.split("\n")[0]);
 		}
@@ -476,11 +476,11 @@ func TestCuaLive_WindowFlow(t *testing.T) {
 		let last = "";
 		let ok = false;
 		for (let i = 0; i < 3 && !ok; i++) {
-			if (i > 0) await w.toFront();
+			if (i > 0) w.toFront();
 			try {
-				await w.type(%s, "typed-");
-				await w.setValue(%s, "typed-set");
-				const again = await w.tree({query: "typed-set"});
+				w.type(%s, "typed-");
+				w.setValue(%s, "typed-set");
+				const again = w.tree({query: "typed-set"});
 				if (!/typed-set/.test(String(again))) throw new Error("the edit value did not land:\n" + again);
 				ok = true;
 			} catch (e) { last = String(e); }
@@ -491,15 +491,15 @@ func TestCuaLive_WindowFlow(t *testing.T) {
 	// scroll / zoom / toFront resolve with the engine's verdicts.
 	out = lc.execOK(t, `
 		const w = globalThis.w;
-		const scrolled = await w.scroll("down", 2);
+		const scrolled = w.scroll("down", 2);
 		if (!/Scrolled/.test(String(scrolled))) throw new Error("scroll verdict: " + scrolled);
 		// zoom's pixel coordinates are pixels of the window's latest screenshot;
 		// tree() reads carry none (the wrapper pins include_screenshot:false), so
 		// the pixel tools refuse until a screenshot read refreshes the frame.
-		await w.vision();
-		const zoomed = await w.zoom(0, 0, 100, 100);
+		w.vision();
+		const zoomed = w.zoom(0, 0, 100, 100);
 		if (!/Zoom/.test(String(zoomed))) throw new Error("zoom verdict: " + zoomed);
-		const fronted = await w.toFront();
+		const fronted = w.toFront();
 		if (!/bring_to_front/.test(String(fronted))) throw new Error("toFront verdict: " + fronted);
 		console.log("ACTIONS ok");
 	`)
@@ -522,9 +522,9 @@ func TestCuaLive_WindowFlow(t *testing.T) {
 	}
 	_, evidence, err := lc.sess.Execute(context.Background(), `
 		const d = globalThis.d;
-		await d.vision();
+		d.vision();
 		const w = globalThis.w;
-		await w.vision();
+		w.vision();
 	`, "", nil, 0, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -542,9 +542,9 @@ func TestCuaLive_WindowFlow(t *testing.T) {
 	// dispatched envelope ends the testapp through the polite path.
 	out = lc.execOK(t, fmt.Sprintf(`
 		const d = globalThis.d;
-		const stopped = await d.stop(%g);
-		if (stopped.dispatched !== true) throw new Error("stop envelope: " + JSON.stringify(stopped));
-		if (!/exited/.test(stopped.detail)) throw new Error("stop verdict missing the exit: " + stopped.detail);
+		const stopped = d.stop(%g);
+		if (!/^✅ Closed pid/.test(stopped)) throw new Error("stop verdict: " + stopped);
+		if (!/exited/.test(stopped)) throw new Error("stop verdict missing the exit: " + stopped);
 		console.log("STOPPED");
 	`, pid))
 	if !strings.Contains(out, "STOPPED") {
@@ -566,7 +566,7 @@ func TestCuaLive_LatencyAB(t *testing.T) {
 	parkFixtureVisible(t, uint64(wid), uint32(pid))
 	lc.execOK(t, fmt.Sprintf(`
 		globalThis.w = globalThis.d.window(%g, %g);
-		await globalThis.w.tree();
+		globalThis.w.tree();
 	`, pid, wid))
 
 	median := func(samples []float64) float64 {
@@ -607,11 +607,11 @@ func TestCuaLive_LatencyAB(t *testing.T) {
 
 	for i := 0; i < runs; i++ {
 		start := time.Now() // REAL-TIME: the A/B samples are wall-clock latencies
-		lc.execOK(t, `await globalThis.w.tree();`)
+		lc.execOK(t, `globalThis.w.tree();`)
 		aTree = append(aTree, float64(time.Since(start).Milliseconds())) // REAL-TIME: one hostfunc tree() sample
 
 		start = time.Now() // REAL-TIME: the A/B samples are wall-clock latencies
-		if _, _, err := lc.sess.Execute(context.Background(), `await globalThis.w.vision();`, "", nil, 0, nil); err != nil {
+		if _, _, err := lc.sess.Execute(context.Background(), `globalThis.w.vision();`, "", nil, 0, nil); err != nil {
 			t.Fatal(err)
 		}
 		aVision = append(aVision, float64(time.Since(start).Milliseconds())) // REAL-TIME: one hostfunc vision() sample

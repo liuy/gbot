@@ -56,18 +56,28 @@ func endpointOf(host string) string {
 	return "http://" + host + "/cua"
 }
 
+// tcpKeepAlive is the dialer's probe cadence: a dead peer surfaces at
+// seconds-level via TCP keepalive probes instead of riding a call budget to
+// its deadline.
+const tcpKeepAlive = 15 * time.Second
+
+// dialerFor builds the transport's dialer: ConnectTimeout bounds the
+// connect, TCP keepalive catches a silently dead peer.
+func dialerFor(connectTimeout time.Duration) *net.Dialer {
+	return &net.Dialer{Timeout: connectTimeout, KeepAlive: tcpKeepAlive}
+}
+
 // dialHTTP opens the remote engine's streamable-HTTP endpoint. Client
 // transport settings: DisableStandaloneSSE (the endpoint answers GET with
 // 405, so a standalone SSE stream is a reconnect loop the router must not
 // spin), MaxRetries -1 (the router alone owns reconnect/replay policy),
-// ResponseHeaderTimeout 0 (the SDK server flushes POST headers with the
+// ResponseHeaderTimeout 0 (the SDK flushes POST headers with the
 // first event, i.e. after the handler returns — a header timeout tied to
-// ConnectTimeout would abort every call slower than 10s, and launch_app's
-// default resolve_timeout_ms is 20s).
+// ConnectTimeout would abort every call slower than 10s).
 func dialHTTP(ctx context.Context, d Desktop, connectTimeout time.Duration) (*mcp.ClientSession, transportCloser, string, error) {
 	t := &http.Transport{
 		Proxy:                 nil,
-		DialContext:           (&net.Dialer{Timeout: connectTimeout}).DialContext,
+		DialContext:           dialerFor(connectTimeout).DialContext,
 		ResponseHeaderTimeout: 0,
 		MaxIdleConnsPerHost:   1,
 		IdleConnTimeout:       90 * time.Second,

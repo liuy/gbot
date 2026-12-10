@@ -171,22 +171,27 @@ func windowIdentityMatch(w Window, procName string, needles []string) bool {
 	return false
 }
 
-// visibleWindowOwnerPIDs is the pre-launch snapshot (launch_app.rs
-// pre_launch_pids, taken over window-owner pids rather than all process
-// pids so the diff is a window-level one: a pre-existing process that only
-// now gains a window still counts as new). An enumeration error degrades to
-// an empty snapshot — tier 2 then treats every window as new and tier 3 has
-// nothing pre-existing; resolution stays best-effort around a sick shell.
-func visibleWindowOwnerPIDs(b Backend) map[uint32]bool {
+// preLaunchWindowSnapshot is the pre-launch snapshot (launch_app.rs
+// pre_launch_pids, taken over visible windows rather than all process pids
+// so the diffs are window-level ones): owners feeds tier 2's new-pid diff,
+// hwnds feeds tier 3's handoff diff — a same-identity window only counts as
+// the single-instance handoff when its HWND postdates the launch. One
+// enumeration keeps the two views consistent. An enumeration error degrades
+// to empty sets — tier 2 then treats every window as new and tier 3's
+// owner gate matches nothing; resolution stays best-effort around a sick
+// shell.
+func preLaunchWindowSnapshot(b Backend) (owners map[uint32]bool, hwnds map[uint64]bool) {
 	rows, err := b.ListWindows(nil)
-	set := make(map[uint32]bool, len(rows))
+	owners = make(map[uint32]bool, len(rows))
+	hwnds = make(map[uint64]bool, len(rows))
 	if err != nil {
-		return set
+		return owners, hwnds
 	}
 	for _, w := range rows {
-		set[w.PID] = true
+		owners[w.PID] = true
+		hwnds[w.Hwnd] = true
 	}
-	return set
+	return owners, hwnds
 }
 
 // newWindowMatch is tier 2: the first (z-order) visible window whose owner
@@ -206,16 +211,22 @@ func newWindowMatch(rows []Window, names map[uint32]string, pre map[uint32]bool,
 	return Window{}, false
 }
 
-// existingWindowMatch is tier 3: the first (z-order) visible window that
-// already existed pre-launch (its owner is in the snapshot) and matches the
-// launch identity — the single-instance handoff. The launched pid itself is
-// excluded: it had tier 1's chance.
-func existingWindowMatch(rows []Window, names map[uint32]string, pre map[uint32]bool, needles []string, launchedPID uint32) (Window, bool) {
+// existingWindowMatch is tier 3: the single-instance handoff, matching its
+// definition exactly — a window CREATED BY THIS LAUNCH (an HWND absent from
+// the pre-launch snapshot) owned by a PRE-EXISTING same-identity process.
+// The HWND delta is what separates a real handoff (Win11 Notepad's new
+// window under the old pid) from an unrelated pre-existing console that
+// merely shares the app identity. The launched pid itself is excluded: it
+// had tier 1's chance.
+func existingWindowMatch(rows []Window, names map[uint32]string, preOwners map[uint32]bool, preHwnds map[uint64]bool, needles []string, launchedPID uint32) (Window, bool) {
 	if len(needles) == 0 {
 		return Window{}, false
 	}
 	for _, w := range rows {
-		if !pre[w.PID] || w.PID == launchedPID {
+		if !preOwners[w.PID] || w.PID == launchedPID {
+			continue
+		}
+		if preHwnds[w.Hwnd] {
 			continue
 		}
 		if windowIdentityMatch(w, names[w.PID], needles) {

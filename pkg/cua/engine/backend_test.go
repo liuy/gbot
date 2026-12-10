@@ -613,6 +613,14 @@ func TestGetWindowState_HappyPath(t *testing.T) {
 	if !strings.Contains(text, `- Text "Display is 6"`) {
 		t.Fatalf("display-only row missing in %q", text)
 	}
+	// A plain read (no expect) carries no expect verdict: the reason key and
+	// the ⚠️ line belong to expired expectations only.
+	if _, has := structured["expect_reason"]; has {
+		t.Fatalf("a plain read carries an expect verdict: %v", structured["expect_reason"])
+	}
+	if strings.Contains(text, "⚠️") {
+		t.Fatalf("a plain read carries a warning: %q", text)
+	}
 	if structured["element_count"] != 3 || structured["elements_complete"] != true {
 		t.Fatalf("counts = %v %v", structured["element_count"], structured["elements_complete"])
 	}

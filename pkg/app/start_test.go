@@ -1866,6 +1866,10 @@ func TestPinStart_AdminSurface(t *testing.T) {
 	t.Setenv("HOME", pinHome(t, pinSettings))
 	t.Setenv("GBOT_PPROF_ADDR", "off")
 	t.Setenv("GBOT_WS_ADDR", "")
+	// The pin: no tableflip upgrader in-process, so the admin surface
+	// reports the empty refusal. Without this the test's outcome depends on
+	// whether the outer daemon happened to be app-supervised.
+	t.Setenv("GBOT_SUPERVISED", "1")
 	startInTempProject(t)
 	inst, err := Start(Options{WSPort: "8766"})
 	if err != nil {
@@ -2241,6 +2245,9 @@ func TestPinStart_WSPortAndAdminRefusal(t *testing.T) {
 	t.Setenv("HOME", pinHome(t, pinSettings))
 	t.Setenv("GBOT_PPROF_ADDR", "off")
 	t.Setenv("GBOT_WS_ADDR", "")
+	// Pin the supervised mode: no tableflip upgrader in-process, so the
+	// admin refusal stays empty regardless of the outer daemon's env.
+	t.Setenv("GBOT_SUPERVISED", "1")
 	startInTempProject(t)
 	inst, err := Start(Options{WSPort: "8791"})
 	if err != nil {

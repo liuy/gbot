@@ -162,7 +162,7 @@ func TestScrollAncestorsIntoView_MultiAncestorOwnership(t *testing.T) {
 	newAutomation = func() *uiAutomation { return &uiAutomation{ptr: automation.ptr()} }
 	defer func() { newAutomation = prevAutomation }()
 
-	re := NewRetainedElement(target.ptr(), 20, 1010, [4]int32{10, 1000, 30, 1020}, true, nil, 0, 0)
+	re := NewRetainedElement(target.ptr(), 20, 1010, [4]int32{10, 1000, 30, 1020}, true, nil, 0, 0, "Edit", "")
 	defer re.Release()
 	x, y, ok := ScrollIntoViewAndRecenter(0, re, func(int32, int32) bool { return true })
 	if !ok || x != 20 || y != 210 {

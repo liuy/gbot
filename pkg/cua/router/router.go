@@ -49,9 +49,9 @@ type Options struct {
 	// desktop plus its shutdown func. nil → a factory whose error becomes
 	// DESKTOP_UNREACHABLE: no local engine in this process.
 	LocalEngine func() (*mcp.Server, func() error, error)
-	// ConnectTimeout bounds a fresh dial; RequestTimeout bounds each call.
+	// ConnectTimeout bounds a fresh dial; each call is bounded by its
+	// perCallBudgets entry (conn.go).
 	ConnectTimeout time.Duration
-	RequestTimeout time.Duration
 	// Dial opens a desktop connection; tests inject fakes (the fake returns
 	// the engine's serverInfo version from the initialize it saw).
 	Dial func(ctx context.Context, d Desktop) (*mcp.ClientSession, transportCloser, string, error)
@@ -84,9 +84,6 @@ func New(opts Options) *Router {
 	}
 	if opts.ConnectTimeout == 0 {
 		opts.ConnectTimeout = defaultConnectTimeout
-	}
-	if opts.RequestTimeout == 0 {
-		opts.RequestTimeout = 180 * time.Second
 	}
 	if opts.Dial == nil {
 		localEngine, connectTimeout := opts.LocalEngine, opts.ConnectTimeout

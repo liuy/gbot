@@ -12,14 +12,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
-	"runtime"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/dop251/goja"
-	"github.com/dop251/goja_nodejs/eventloop"
 	"github.com/liuy/gbot/pkg/cua/engine"
 	"github.com/liuy/gbot/pkg/tool"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -141,49 +139,6 @@ func (se *scriptedEngine) argsFor(t *testing.T, tool string, n int) map[string]a
 
 // ── the goja harness ─────────────────────────────────────────────────────────
 
-// testLoop queues the host's settle timers; the test goroutine drains them,
-// so every vm access stays on one goroutine. SetTimeout records a timer and
-// returns a handle; drain runs pending timer bodies in registration order
-// and clears them.
-type testLoop struct {
-	mu      sync.Mutex
-	fns     []func(*goja.Runtime)
-	timers  []*eventloop.Timer
-	delays  []time.Duration // parallel to timers
-	cleared []*eventloop.Timer
-}
-
-func (l *testLoop) SetTimeout(fn func(*goja.Runtime), d time.Duration) *eventloop.Timer {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	t := &eventloop.Timer{}
-	l.timers = append(l.timers, t)
-	l.delays = append(l.delays, d)
-	l.fns = append(l.fns, fn)
-	return t
-}
-
-func (l *testLoop) ClearTimeout(t *eventloop.Timer) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	l.cleared = append(l.cleared, t)
-}
-
-func (l *testLoop) drain(vm *goja.Runtime) {
-	for {
-		l.mu.Lock()
-		fns := l.fns
-		l.fns = nil
-		l.mu.Unlock()
-		if len(fns) == 0 {
-			return
-		}
-		for _, fn := range fns {
-			fn(vm)
-		}
-	}
-}
-
 // sunkImageT is one image the fake evidence queue received.
 type sunkImageT struct{ mime, data string }
 
@@ -208,7 +163,6 @@ func (s *recordingSink) count() int {
 type cuaTest struct {
 	t      *testing.T
 	vm     *goja.Runtime
-	loop   *testLoop
 	sink   *recordingSink
 	host   *Host
 	engine *scriptedEngine
@@ -222,50 +176,41 @@ func newCuaTest(t *testing.T, handlers map[string]handlerFunc) *cuaTest {
 	}})
 	t.Cleanup(ct.host.Close)
 	ct.vm = goja.New()
-	ct.loop = &testLoop{}
 	ct.sink = &recordingSink{}
 	ctx := tool.WithImageSink(context.Background(), ct.sink)
-	ct.host.Install(ct.vm, ct.loop, func() context.Context { return ctx }, nil)
+	ct.host.Install(ct.vm, func() context.Context { return ctx }, nil)
 	return ct
 }
 
-// await evaluates `code` (an expression) in an async IIFE, pumps promises
-// to settlement, and returns the resolved value or the rejection message.
-func (ct *cuaTest) await(code string) (any, string) {
-	return ct.awaitBody("return (" + code + ");")
+// runRaw runs statements as a plain (synchronous) JS function and hands back
+// the raw goja error — the interrupt test asserts its concrete type.
+func (ct *cuaTest) runRaw(body string) (goja.Value, error) {
+	return ct.vm.RunString("(function(){ " + body + " })()")
 }
 
-// awaitBody runs statements in an async IIFE with the same pumping.
-func (ct *cuaTest) awaitBody(body string) (any, string) {
-	v, err := ct.vm.RunString("(async () => {\n" + body + "\n})()")
+// run evaluates `code` (an expression): its value, or the thrown error's
+// e.message ("" when nothing threw). The sync surface has no promises — a
+// pending promise escaping is a bug and fails the test.
+func (ct *cuaTest) run(code string) (any, string) {
+	return ct.runBody("return (" + code + ");")
+}
+
+func (ct *cuaTest) runBody(body string) (any, string) {
+	v, err := ct.runRaw(`try {` + body + `} catch (e) { return {__cua_thrown: true, __cua_message: String(e && e.message !== undefined ? e.message : e)}; }`)
 	if err != nil {
-		// A sync throw inside the async IIFE becomes a rejection; a script
-		// syntax error is a test bug.
-		if p, ok := v.Export().(*goja.Promise); ok && p.State() == goja.PromiseStateRejected {
-			return nil, p.Result().String()
+		if _, interrupted := err.(*goja.InterruptedError); interrupted {
+			ct.t.Fatalf("unexpected VM interrupt in %q: %v", body, err)
 		}
 		ct.t.Fatalf("js: %v", err)
 	}
-	p, ok := v.Export().(*goja.Promise)
-	if !ok {
-		ct.t.Fatalf("js did not return a promise: %T", v.Export())
+	if m, ok := v.Export().(map[string]any); ok && m["__cua_thrown"] == true {
+		msg, _ := m["__cua_message"].(string)
+		return nil, msg
 	}
-	deadline := time.Now().Add(5 * time.Second)                                // REAL-TIME: bounded wait for the worker + settle
-	for p.State() == goja.PromiseStatePending && time.Now().Before(deadline) { // REAL-TIME: bounded settle loop
-		ct.loop.drain(ct.vm)
-		if p.State() != goja.PromiseStatePending {
-			break
-		}
-		time.Sleep(time.Millisecond) // REAL-TIME: yield between polls
+	if _, ok := v.Export().(*goja.Promise); ok {
+		ct.t.Fatalf("a pending promise escaped the sync surface: %q", body)
 	}
-	ct.loop.drain(ct.vm)
-	if p.State() == goja.PromiseStateRejected {
-		return nil, p.Result().String()
-	}
-	if p.State() != goja.PromiseStateFulfilled {
-		ct.t.Fatalf("promise %v after the drain: %v", p.State(), p.Result())
-	}
-	return p.Result().Export(), ""
+	return v.Export(), ""
 }
 
 // mustMap asserts the resolved value is an object and returns it.
@@ -317,9 +262,9 @@ func TestCuaConnectLocal(t *testing.T) {
 		},
 	})
 
-	h, rej := ct.awaitBody(`
-		const a = await cua.connect();
-		const b = await cua.connect();
+	h, rej := ct.runBody(`
+		const a = cua.connect();
+		const b = cua.connect();
 		return {same: a === b, name: a.name, status: a.status, host: a.host};
 	`)
 	if rej != "" {
@@ -334,7 +279,7 @@ func TestCuaConnectLocal(t *testing.T) {
 	}
 
 	// The handle the dial produced drives tools.
-	apps, rej := ct.awaitBody(`const d = await cua.connect(); return await d.apps();`)
+	apps, rej := ct.runBody(`const d = cua.connect(); return d.apps();`)
 	if rej != "" {
 		t.Fatalf("apps rejected: %s", rej)
 	}
@@ -352,12 +297,12 @@ func TestCuaPlatformGate(t *testing.T) {
 	t.Cleanup(func() { platformSupportsLocal = prev })
 	ct := newCuaTest(t, map[string]handlerFunc{})
 
-	_, rej := ct.await(`cua.connect()`)
+	_, rej := ct.run(`cua.connect()`)
 	expectRejection(t, "connect", rej, "DESKTOP_UNREACHABLE: local cua unsupported on this platform")
 
-	// The async surface downstream of a gated connect gates the same way.
+	// The handle surface downstream of a gated connect gates the same way.
 	ct2 := newCuaTest(t, map[string]handlerFunc{})
-	_, rej = ct2.await(`(async () => { const d = await cua.connect(); await d.apps(); })()`)
+	_, rej = ct2.run(`(function(){ const d = cua.connect(); d.apps(); })()`)
 	expectRejection(t, "apps", rej, "DESKTOP_UNREACHABLE: local cua unsupported on this platform")
 	if ct2.engine.saw("list_apps") != 0 {
 		t.Fatal("a gated call must not reach the engine")
@@ -370,10 +315,9 @@ func TestCuaPlatformGate(t *testing.T) {
 	gated := NewHost(HostOptions{Supported: &off})
 	t.Cleanup(gated.Close)
 	vm := goja.New()
-	loop := &testLoop{}
-	gated.Install(vm, loop, func() context.Context { return context.Background() }, nil)
-	ct3 := &cuaTest{t: t, vm: vm, loop: loop, host: gated}
-	_, rej = ct3.await(`cua.connect()`)
+	gated.Install(vm, func() context.Context { return context.Background() }, nil)
+	ct3 := &cuaTest{t: t, vm: vm, host: gated}
+	_, rej = ct3.run(`cua.connect()`)
 	expectRejection(t, "overridden gate", rej, "DESKTOP_UNREACHABLE: local cua unsupported on this platform")
 
 	// The gate arms only the local binding: a remote connect(url) on the
@@ -386,7 +330,7 @@ func TestCuaPlatformGate(t *testing.T) {
 		mux.Handle("DELETE /cua", handler)
 		ts := httptest.NewServer(mux)
 		t.Cleanup(ts.Close)
-		out, rej := ct.await(fmt.Sprintf(`cua.connect(%q)`, ts.URL))
+		out, rej := ct.run(fmt.Sprintf(`cua.connect(%q)`, ts.URL))
 		if rej != "" {
 			t.Fatalf("gated-platform remote connect rejected: %s", rej)
 		}
@@ -407,7 +351,7 @@ func TestCuaConnectURLValidation(t *testing.T) {
 	ct := newCuaTest(t, map[string]handlerFunc{})
 
 	for _, bad := range []string{"notaurl", "ftp://box:9000", "http://"} {
-		_, rej := ct.await(fmt.Sprintf(`cua.connect(%q)`, bad))
+		_, rej := ct.run(fmt.Sprintf(`cua.connect(%q)`, bad))
 		if !strings.Contains(rej, "invalid_arguments: connect(url) needs an http(s) URL with a host") {
 			t.Fatalf("connect(%q) rejection = %q, want the invalid_arguments code", bad, rej)
 		}
@@ -456,9 +400,9 @@ func TestCuaConnectRemoteHTTP(t *testing.T) {
 	ts := httptest.NewServer(mux)
 	t.Cleanup(ts.Close)
 
-	out, rej := ct.awaitBody(fmt.Sprintf(`
-		const d = await cua.connect(%q);
-		const wins = await d.windows();
+	out, rej := ct.runBody(fmt.Sprintf(`
+		const d = cua.connect(%q);
+		const wins = d.windows();
 		return {name: d.name, host: d.host, n: wins.length, first: wins[0]};
 	`, ts.URL))
 	if rej != "" {
@@ -490,7 +434,7 @@ func TestCuaApps(t *testing.T) {
 			})
 		},
 	})
-	apps, rej := ct.awaitBody(`const d = await cua.connect(); return await d.apps();`)
+	apps, rej := ct.runBody(`const d = cua.connect(); return d.apps();`)
 	if rej != "" {
 		t.Fatalf("apps rejected: %s", rej)
 	}
@@ -516,7 +460,7 @@ func TestCuaWindows(t *testing.T) {
 		},
 	}
 	ct := newCuaTest(t, handlers)
-	wins, rej := ct.awaitBody(`const d = await cua.connect(); return await d.windows();`)
+	wins, rej := ct.runBody(`const d = cua.connect(); return d.windows();`)
 	if rej != "" {
 		t.Fatalf("windows rejected: %s", rej)
 	}
@@ -525,9 +469,10 @@ func TestCuaWindows(t *testing.T) {
 		t.Fatalf("windows = %#v", wins)
 	}
 	row := mustMap(t, list[0], "windows[0]")
-	// The mapped shape: app/pid/title/window_id/on_screen/bounds.
+	// The sugar shape: app/pid/title/window_id/on_screen/minimized/z_index/bounds.
 	if row["app"] != "App.exe" || row["pid"] != float64(7) || row["title"] != "T" ||
-		row["window_id"] != float64(9) || row["on_screen"] != true {
+		row["window_id"] != float64(9) || row["on_screen"] != true ||
+		row["minimized"] != false || row["z_index"] != float64(0) {
 		t.Fatalf("window row = %#v", row)
 	}
 	bounds, ok := row["bounds"].(map[string]any)
@@ -544,7 +489,7 @@ func TestCuaWindows(t *testing.T) {
 			return okResult("✅", map[string]any{"windows": []any{"junk", windowRow()}})
 		},
 	})
-	wins2, rej := ct3.awaitBody(`const d = await cua.connect(); return await d.windows();`)
+	wins2, rej := ct3.runBody(`const d = cua.connect(); return d.windows();`)
 	if rej != "" {
 		t.Fatalf("windows with a junk row rejected: %s", rej)
 	}
@@ -558,7 +503,7 @@ func TestCuaWindows(t *testing.T) {
 			return okResult("text only", nil)
 		},
 	})
-	_, rej = ct2.awaitBody(`const d = await cua.connect(); return await d.windows();`)
+	_, rej = ct2.runBody(`const d = cua.connect(); return d.windows();`)
 	expectRejection(t, "windows no structured", rej, "DRIVER_ERROR: list_windows returned no structured windows")
 }
 
@@ -570,7 +515,11 @@ func TestCuaLaunch(t *testing.T) {
 	t.Cleanup(func() { platformSupportsLocal = prev })
 	verdict := map[string]any{
 		"ok": true, "pid": float64(42), "name": "notepad", "running": true, "active": false,
-		"windows": []any{map[string]any{"window_id": float64(9), "title": "T"}},
+		"windows": []any{map[string]any{
+			"window_id": float64(9), "pid": float64(42), "app_name": "notepad.exe", "title": "T",
+			"is_on_screen": true, "minimized": false, "z_index": float64(1),
+			"bounds": map[string]any{"x": float64(0), "y": float64(0), "width": float64(100), "height": float64(50)},
+		}},
 	}
 	ct := newCuaTest(t, map[string]handlerFunc{
 		"start_app": func(args map[string]any) *mcp.CallToolResult {
@@ -578,9 +527,9 @@ func TestCuaLaunch(t *testing.T) {
 		},
 	})
 
-	out, rej := ct.awaitBody(`
-		const d = await cua.connect();
-		const r = await d.start("notepad");
+	out, rej := ct.runBody(`
+		const d = cua.connect();
+		const r = d.start("notepad");
 		return {r};
 	`)
 	if rej != "" {
@@ -594,6 +543,15 @@ func TestCuaLaunch(t *testing.T) {
 	if !ok || len(wins) != 1 || mustMap(t, wins[0], "windows[0]")["window_id"] != float64(9) {
 		t.Fatalf("verdict windows = %#v", r["windows"])
 	}
+	// The verdict rows share the d.windows() sugar projection: the raw
+	// is_on_screen/app_name engine fields never leak through.
+	row := mustMap(t, wins[0], "windows[0]")
+	if row["on_screen"] != true || row["minimized"] != false || row["z_index"] != float64(1) || row["app"] != "notepad.exe" {
+		t.Fatalf("verdict row is not the sugar shape: %#v", row)
+	}
+	if _, has := row["is_on_screen"]; has {
+		t.Fatalf("verdict row leaks the raw engine field: %#v", row)
+	}
 	if _, has := r["reason"]; has {
 		t.Fatalf("ok verdict carries no reason: %#v", r)
 	}
@@ -606,15 +564,17 @@ func TestCuaLaunch(t *testing.T) {
 
 	// Target routing: a path-shaped target wins over opts.path, no second
 	// target key rides along; aumid/launchPath route by field; the opts ride
-	// through; resolveTimeoutMs maps onto the engine schema while timeoutMs
-	// (not a start_app argument) is dropped instead of rejected by it.
-	_, rej = ct.awaitBody(`
-		const d = await cua.connect();
-		await d.start("C:\\x\\app.exe", {args: ["--flag"], startMinimized: true, expectWindow: false, resolveTimeoutMs: 5000});
-		await d.start("C:\\x\\app.exe", {path: "C:\\other.exe", aumid: "AUMID", expectWindow: true, timeoutMs: 3000});
-		await d.start("notepad", {aumid: "A!B"});
-		await d.start("notepad", {launchPath: "C:\\tools\\np\\notepad.exe --flag"});
-		await d.start("notepad", {bundleID: "b!x"});
+	// through. The resolve budget is engine-owned: resolveTimeoutMs is not a
+	// knob any more (a stale caller passing it must not forward it), while
+	// timeoutMs (not a start_app argument) is dropped instead of rejected by
+	// the engine schema.
+	_, rej = ct.runBody(`
+		const d = cua.connect();
+		d.start("C:\\x\\app.exe", {args: ["--flag"], startMinimized: true, expectWindow: false, resolveTimeoutMs: 5000});
+		d.start("C:\\x\\app.exe", {path: "C:\\other.exe", aumid: "AUMID", expectWindow: true, timeoutMs: 3000});
+		d.start("notepad", {aumid: "A!B"});
+		d.start("notepad", {launchPath: "C:\\tools\\np\\notepad.exe --flag"});
+		d.start("notepad", {bundleID: "b!x"});
 		return 0;
 	`)
 	if rej != "" {
@@ -632,7 +592,9 @@ func TestCuaLaunch(t *testing.T) {
 	check(launches, "path", `C:\x\app.exe`)
 	check(launches, "start_minimized", true)
 	check(launches, "expect_window", false)
-	check(launches, "resolve_timeout_ms", float64(5000))
+	if _, has := ct.engine.argsFor(t, "start_app", launches)["resolve_timeout_ms"]; has {
+		t.Fatalf("launch %d forwards resolve_timeout_ms: the JS knob is retired", launches)
+	}
 	check(launches, "additional_arguments", []any{"--flag"})
 	launches = 2
 	check(launches, "path", `C:\x\app.exe`) // the path-shaped target wins over opts.path
@@ -652,7 +614,7 @@ func TestCuaLaunch(t *testing.T) {
 	check(launches, "name", "notepad")
 
 	// A non-path-shaped target with opts.path routes by field.
-	_, rej = ct.awaitBody(`const d = await cua.connect(); await d.start("notepad", {path: "C:\\p.exe"});`)
+	_, rej = ct.runBody(`const d = cua.connect(); d.start("notepad", {path: "C:\\p.exe"});`)
 	if rej != "" {
 		t.Fatalf("opts.path launch rejected: %s", rej)
 	}
@@ -667,7 +629,7 @@ func TestCuaLaunch(t *testing.T) {
 			return okResult("✅", map[string]any{"ok": true, "pid": float64(1), "name": "x"})
 		},
 	})
-	out3, rej := ct3.awaitBody(`const d = await cua.connect(); return await d.start("x");`)
+	out3, rej := ct3.runBody(`const d = cua.connect(); return d.start("x");`)
 	if rej != "" {
 		t.Fatalf("windowless verdict rejected: %s", rej)
 	}
@@ -690,7 +652,7 @@ func TestCuaLaunch(t *testing.T) {
 			})
 		},
 	})
-	out4, rej := ct4.awaitBody(`const d = await cua.connect(); return await d.start("notepad");`)
+	out4, rej := ct4.runBody(`const d = cua.connect(); return d.start("notepad");`)
 	if rej != "" {
 		t.Fatalf("handoff verdict rejected: %s", rej)
 	}
@@ -706,7 +668,7 @@ func TestCuaLaunch(t *testing.T) {
 				"ok": false, "pid": float64(42), "windows": []any{}, "reason": "no window within 20000 ms"})
 		},
 	})
-	out, rej = ct2.awaitBody(`const d = await cua.connect(); return await d.start("ghost");`)
+	out, rej = ct2.runBody(`const d = cua.connect(); return d.start("ghost");`)
 	if rej != "" {
 		t.Fatalf("miss verdict threw: %s", rej)
 	}
@@ -730,7 +692,7 @@ func TestCuaDesktopVisionSink(t *testing.T) {
 			return okResult("desktop screenshot 10x10 px", map[string]any{"screenshot_width": float64(10)}, imageContent(testPNG(4, 3)))
 		},
 	})
-	out, rej := ct.awaitBody(`const d = await cua.connect(); return await d.vision();`)
+	out, rej := ct.runBody(`const d = cua.connect(); return d.vision();`)
 	if rej != "" {
 		t.Fatalf("vision rejected: %s", rej)
 	}
@@ -761,13 +723,12 @@ func TestCuaStop(t *testing.T) {
 			return okResult("✅ Closed pid 42: 1/1 window(s) got WM_CLOSE, exited in 120 ms.", nil)
 		},
 	})
-	out, rej := ct.awaitBody(`const d = await cua.connect(); return await d.stop(42);`)
+	out, rej := ct.runBody(`const d = cua.connect(); return d.stop(42);`)
 	if rej != "" {
 		t.Fatalf("stop rejected: %s", rej)
 	}
-	m := mustMap(t, out, "stop")
-	if m["dispatched"] != true || m["detail"] != "✅ Closed pid 42: 1/1 window(s) got WM_CLOSE, exited in 120 ms." {
-		t.Fatalf("stop = %#v", m)
+	if txt, _ := out.(string); txt != "✅ Closed pid 42: 1/1 window(s) got WM_CLOSE, exited in 120 ms." {
+		t.Fatalf("stop = %#v, want the verdict text (the action-method convention)", out)
 	}
 }
 
@@ -786,13 +747,12 @@ func TestCuaStopModePassthrough(t *testing.T) {
 			return okResult("✅ Terminated pid 7.", nil)
 		},
 	})
-	out, rej := ct.awaitBody(`const d = await cua.connect(); return await d.stop(7, "kill");`)
+	out, rej := ct.runBody(`const d = cua.connect(); return d.stop(7, "kill");`)
 	if rej != "" {
 		t.Fatalf("stop(kill) rejected: %s", rej)
 	}
-	m := mustMap(t, out, "stop")
-	if m["dispatched"] != true || m["detail"] != "✅ Terminated pid 7." {
-		t.Fatalf("stop = %#v", m)
+	if txt, _ := out.(string); txt != "✅ Terminated pid 7." {
+		t.Fatalf("stop(kill) = %#v, want the verdict text", out)
 	}
 	if n := ct.engine.saw("stop_app"); n != 1 {
 		t.Fatalf("stop_app calls = %d", n)
@@ -820,9 +780,9 @@ func TestCuaDesktopCursorScreenSize(t *testing.T) {
 				map[string]any{"width": float64(100), "height": float64(50), "scale_factor": 1.25})
 		},
 	})
-	out, rej := ct.awaitBody(`
-		const d = await cua.connect();
-		return {c: await d.cursor(), s: await d.screenSize()};
+	out, rej := ct.runBody(`
+		const d = cua.connect();
+		return {c: d.cursor(), s: d.screenSize()};
 	`)
 	if rej != "" {
 		t.Fatalf("cursor/screenSize rejected: %s", rej)
@@ -867,16 +827,16 @@ func TestCuaWindowMemoAndTree(t *testing.T) {
 		},
 	})
 
-	out, rej := ct.awaitBody(`
-		const d = await cua.connect();
+	out, rej := ct.runBody(`
+		const d = cua.connect();
 		const w1 = d.window(7, 9);
 		const w2 = d.window(7, 9);
 		const same = w1 === w2;
 		const other = d.window(7, 10);
 		const diff = other !== w1;
 		if (w1.pid !== 7 || w1.window_id !== 9) throw new Error("window identity fields");
-		const text = await w1.tree();
-		await w1.tree({query: "Save", maxElements: 100, maxDepth: 5});
+		const text = w1.tree();
+		w1.tree({query: "Save", maxElements: 100, maxDepth: 5});
 		return {same, diff, text};
 	`)
 	if rej != "" {
@@ -892,10 +852,10 @@ func TestCuaWindowMemoAndTree(t *testing.T) {
 
 	// The latest observation binds: the query read's token/revision ride the
 	// next click.
-	_, rej = ct.awaitBody(`
-		const d = await cua.connect();
-		await d.window(7, 9).tree({query: "Save"});
-		await d.window(7, 9).click(3);
+	_, rej = ct.runBody(`
+		const d = cua.connect();
+		d.window(7, 9).tree({query: "Save"});
+		d.window(7, 9).click(3);
 		return 0;
 	`)
 	if rej != "" {
@@ -907,7 +867,7 @@ func TestCuaWindowMemoAndTree(t *testing.T) {
 	}
 
 	// NO_OBSERVATION on a window never observed.
-	_, rej = ct.awaitBody(`const d = await cua.connect(); await d.window(7, 10).click(1);`)
+	_, rej = ct.runBody(`const d = cua.connect(); d.window(7, 10).click(1);`)
 	expectRejection(t, "no observation", rej, "NO_OBSERVATION: no observation state for this window — call tree() or vision() first")
 }
 
@@ -925,11 +885,11 @@ func TestCuaTreeHeaderFallback(t *testing.T) {
 			return okResult("✅ click", nil)
 		},
 	})
-	_, rej := ct.awaitBody(`
-		const d = await cua.connect();
+	_, rej := ct.runBody(`
+		const d = cua.connect();
 		const w = d.window(7, 9);
-		await w.tree();
-		await w.click(0);
+		w.tree();
+		w.click(0);
 		return 0;
 	`)
 	if rej != "" {
@@ -946,7 +906,7 @@ func TestCuaTreeHeaderFallback(t *testing.T) {
 			return okResult("no header here", nil)
 		},
 	})
-	_, rej = ct2.awaitBody(`const d = await cua.connect(); await d.window(7, 9).tree();`)
+	_, rej = ct2.runBody(`const d = cua.connect(); d.window(7, 9).tree();`)
 	expectRejection(t, "no snapshot", rej, "DRIVER_ERROR: get_window_state response carries no snapshot_id")
 }
 
@@ -969,10 +929,10 @@ func TestCuaWindowVision(t *testing.T) {
 			return okResult("✅ click", nil)
 		},
 	})
-	out, rej := ct.awaitBody(`
-		const d = await cua.connect();
+	out, rej := ct.runBody(`
+		const d = cua.connect();
 		const w = d.window(7, 9);
-		const v = await w.vision();
+		const v = w.vision();
 		return {v, named: w.name};
 	`)
 	if rej != "" {
@@ -989,7 +949,7 @@ func TestCuaWindowVision(t *testing.T) {
 		t.Fatalf("sink received %d images, want the window PNG", n)
 	}
 	// The vision bind satisfies element actions.
-	_, rej = ct.awaitBody(`const d = await cua.connect(); await d.window(7, 9).click(2);`)
+	_, rej = ct.runBody(`const d = cua.connect(); d.window(7, 9).click(2);`)
 	if rej != "" {
 		t.Fatalf("click after vision rejected: %s", rej)
 	}
@@ -1041,24 +1001,24 @@ func TestCuaWindowActions(t *testing.T) {
 	t.Cleanup(func() { platformSupportsLocal = prev })
 	ct := newCuaTest(t, actionHandlers(t))
 
-	out, rej := ct.awaitBody(`
-		const d = await cua.connect();
+	out, rej := ct.runBody(`
+		const d = cua.connect();
 		const w = d.window(7, 9);
 		const r = {};
-		r.tree = await w.tree();
-		r.pixel = await w.click({x: 5, y: 6});
-		r.click = await w.click(3, {button: "right", count: 2, action: "expand"});
-		r.type = await w.type(3, "hi");
-		r.typeBtn = await w.type(3, "hi", {button: "right"});
-		r.typeNoTarget = await w.type(null, "plain");
-		r.setValue = await w.setValue(4, "v");
-		r.key = await w.key("end", {modifiers: ["ctrl"], element: 1});
-		r.hotkey = await w.hotkey(["ctrl", "s"]);
-		r.scroll = await w.scroll("down", 3, {by: "page"});
-		r.scrollEl = await w.scroll("left", 2, {element: 4});
-		r.scrollXY = await w.scroll("up", 2, {x: 1, y: 2});
-		r.zoom = await w.zoom(0, 0, 10, 10);
-		r.toFront = await w.toFront();
+		r.tree = w.tree();
+		r.pixel = w.click({x: 5, y: 6});
+		r.click = w.click(3, {button: "right", count: 2, action: "expand"});
+		r.type = w.type(3, "hi");
+		r.typeBtn = w.type(3, "hi", {button: "right"});
+		r.typeNoTarget = w.type(null, "plain");
+		r.setValue = w.setValue(4, "v");
+		r.key = w.key("end", {modifiers: ["ctrl"], element: 1});
+		r.hotkey = w.hotkey(["ctrl", "s"]);
+		r.scroll = w.scroll("down", 3, {by: "page"});
+		r.scrollEl = w.scroll("left", 2, {element: 4});
+		r.scrollXY = w.scroll("up", 2, {x: 1, y: 2});
+		r.zoom = w.zoom(0, 0, 10, 10);
+		r.toFront = w.toFront();
 		return r;
 	`)
 	if rej != "" {
@@ -1166,16 +1126,16 @@ func TestCuaWindowActions(t *testing.T) {
 	}
 
 	// Validation rows.
-	_, rej = ct.awaitBody(`const d = await cua.connect(); await d.window(7, 9).hotkey(["ctrl"]);`)
+	_, rej = ct.runBody(`const d = cua.connect(); d.window(7, 9).hotkey(["ctrl"]);`)
 	expectRejection(t, "hotkey short", rej, "hotkey needs at least two keys")
-	_, rej = ct.awaitBody(`const d = await cua.connect(); await d.window(7, 9).click("bogus");`)
+	_, rej = ct.runBody(`const d = cua.connect(); d.window(7, 9).click("bogus");`)
 	expectRejection(t, "bad click target", rej, "invalid_arguments: click target must be an element index or {x, y}")
-	_, rej = ct.awaitBody(`const d = await cua.connect(); await d.window(7, 9).click(null);`)
+	_, rej = ct.runBody(`const d = cua.connect(); d.window(7, 9).click(null);`)
 	expectRejection(t, "null click target", rej, "invalid_arguments: click target must be an element index or {x, y}")
 
 	// A zoom call with only two coordinates still builds (missing corners
 	// default to 0 and the engine validates the region).
-	_, rej = ct.awaitBody(`const d = await cua.connect(); await d.window(7, 9).zoom(0, 0);`)
+	_, rej = ct.runBody(`const d = cua.connect(); d.window(7, 9).zoom(0, 0);`)
 	if rej != "" {
 		t.Fatalf("short zoom rejected: %s", rej)
 	}
@@ -1192,12 +1152,12 @@ func TestCuaScrollUnobservedElement(t *testing.T) {
 			return okResult("✅ Scrolled.", nil)
 		},
 	})
-	_, rej := ct.awaitBody(`const d = await cua.connect(); await d.window(7, 9).scroll("down", 1, {element: 2});`)
+	_, rej := ct.runBody(`const d = cua.connect(); d.window(7, 9).scroll("down", 1, {element: 2});`)
 	expectRejection(t, "unobserved element scroll", rej, "NO_OBSERVATION")
 	if ct.engine.saw("scroll") != 0 {
 		t.Fatal("a refused scroll must not dispatch")
 	}
-	_, rej = ct.awaitBody(`const d = await cua.connect(); await d.window(7, 9).scroll("down", 1, {x: 0, y: 0});`)
+	_, rej = ct.runBody(`const d = cua.connect(); d.window(7, 9).scroll("down", 1, {x: 0, y: 0});`)
 	if rej != "" {
 		t.Fatalf("pixel scroll rejected: %s", rej)
 	}
@@ -1216,9 +1176,9 @@ func TestCuaWindowDrag(t *testing.T) {
 			return okResult("✅ Dragged from (10, 20) to (30, 40).", nil)
 		},
 	})
-	out, rej := ct.awaitBody(`
-		const d = await cua.connect();
-		return await d.window(7, 9).drag(10, 20, 30, 40,
+	out, rej := ct.runBody(`
+		const d = cua.connect();
+		return d.window(7, 9).drag(10, 20, 30, 40,
 			{durationMs: 800, steps: 40, button: "right", modifier: ["ctrl"], fromZoom: true});
 	`)
 	if rej != "" {
@@ -1240,7 +1200,7 @@ func TestCuaWindowDrag(t *testing.T) {
 	}
 
 	// The minimal form: coordinates only, no opts keys.
-	_, rej = ct.awaitBody(`const d = await cua.connect(); await d.window(7, 9).drag(1, 2, 3, 4);`)
+	_, rej = ct.runBody(`const d = cua.connect(); d.window(7, 9).drag(1, 2, 3, 4);`)
 	if rej != "" {
 		t.Fatalf("bare drag rejected: %s", rej)
 	}
@@ -1255,9 +1215,9 @@ func TestCuaWindowDrag(t *testing.T) {
 	}
 
 	// A non-numeric coordinate is the coded rejection; the engine never sees it.
-	_, rej = ct.awaitBody(`const d = await cua.connect(); await d.window(7, 9).drag(1, 2, 3);`)
+	_, rej = ct.runBody(`const d = cua.connect(); d.window(7, 9).drag(1, 2, 3);`)
 	expectRejection(t, "short drag", rej, "invalid_arguments: drag needs fromX, fromY, toX, toY numbers")
-	_, rej = ct.awaitBody(`const d = await cua.connect(); await d.window(7, 9).drag("a", 2, 3, 4);`)
+	_, rej = ct.runBody(`const d = cua.connect(); d.window(7, 9).drag("a", 2, 3, 4);`)
 	expectRejection(t, "non-numeric drag", rej, "invalid_arguments: drag needs fromX, fromY, toX, toY numbers")
 	if ct.engine.saw("drag") != 2 {
 		t.Fatalf("drag dispatches = %d, want only the two valid rows", ct.engine.saw("drag"))
@@ -1275,7 +1235,7 @@ func TestCuaToFrontDirectHwnd(t *testing.T) {
 			return okResult("✅ bring_to_front: pid 7 hwnd 0x9 is now foreground (was 0x1).", nil)
 		},
 	})
-	out, rej := ct.awaitBody(`const d = await cua.connect(); return await d.window(7, 9).toFront();`)
+	out, rej := ct.runBody(`const d = cua.connect(); return d.window(7, 9).toFront();`)
 	if rej != "" {
 		t.Fatalf("toFront rejected: %s", rej)
 	}
@@ -1308,7 +1268,7 @@ func TestCuaToFrontResolvesZeroWindowID(t *testing.T) {
 			return okResult("✅ bring_to_front: pid 7 hwnd 0xb4 is now foreground (was 0x1).", nil)
 		},
 	})
-	out, rej := ct.awaitBody(`const d = await cua.connect(); return await d.window(7).toFront();`)
+	out, rej := ct.runBody(`const d = cua.connect(); return d.window(7).toFront();`)
 	if rej != "" {
 		t.Fatalf("toFront rejected: %s", rej)
 	}
@@ -1343,7 +1303,7 @@ func TestCuaToFrontZeroWindowIDUnresolvable(t *testing.T) {
 			return nil
 		},
 	})
-	_, rej := ct.awaitBody(`const d = await cua.connect(); await d.window(7).toFront();`)
+	_, rej := ct.runBody(`const d = cua.connect(); d.window(7).toFront();`)
 	expectRejection(t, "unresolvable toFront", rej,
 		"DRIVER_ERROR: bring_to_front: no windows found for pid 7. Provide window_id.")
 	if ct.engine.saw("bring_to_front") != 0 || ct.engine.saw("list_windows") != 1 {
@@ -1372,7 +1332,7 @@ func TestCuaToFrontStaleHwndReResolves(t *testing.T) {
 			return okResult("✅ bring_to_front: pid 7 hwnd 0x9 is now foreground (was 0x1).", nil)
 		},
 	})
-	out, rej := ct.awaitBody(`const d = await cua.connect(); return await d.window(7, 9).toFront();`)
+	out, rej := ct.runBody(`const d = cua.connect(); return d.window(7, 9).toFront();`)
 	if rej != "" {
 		t.Fatalf("toFront rejected after re-resolve: %s", rej)
 	}
@@ -1406,7 +1366,7 @@ func TestCuaToFrontStaleHwndGone(t *testing.T) {
 			return errResult("bring_to_front: hwnd 0x9 is not a valid window")
 		},
 	})
-	_, rej := ct.awaitBody(`const d = await cua.connect(); await d.window(7, 9).toFront();`)
+	_, rej := ct.runBody(`const d = cua.connect(); d.window(7, 9).toFront();`)
 	expectRejection(t, "gone-window toFront", rej,
 		"WINDOW_GONE: bring_to_front: hwnd 0x9 is not a valid window")
 	if ct.engine.saw("bring_to_front") != 1 || ct.engine.saw("list_windows") != 1 {
@@ -1446,7 +1406,7 @@ func TestCuaErrorMapping(t *testing.T) {
 			"list_apps": func(args map[string]any) *mcp.CallToolResult { return errResult(row.raw) },
 		}
 		ct := newCuaTest(t, handlers)
-		_, rej := ct.awaitBody(`const d = await cua.connect(); return await d.apps();`)
+		_, rej := ct.runBody(`const d = cua.connect(); return d.apps();`)
 		if !strings.Contains(rej, row.want) {
 			t.Fatalf("row %d (%q) → %q, want containing %q", i, row.raw, rej, row.want)
 		}
@@ -1461,15 +1421,24 @@ func TestCuaErrorMapping(t *testing.T) {
 			return res
 		},
 	})
-	out, rej := ct.awaitBody(`const d = await cua.connect(); return await d.apps();`)
+	out, rej := ct.runBody(`const d = cua.connect(); return d.apps();`)
 	if rej != "" || out == nil {
 		t.Fatalf("non-map structured: out=%#v rej=%q", out, rej)
 	}
 }
 
-// A wedged engine (RequestTimeout) rejects the awaited call with the
+// A wedged engine (the per-call budget) rejects the blocking call with the
 // router's DRIVER_TIMEOUT text and the desktop still works after.
 func TestCuaDriverTimeout(t *testing.T) {
+	prevBudget, had := perCallBudgets["list_apps"]
+	perCallBudgets["list_apps"] = 120 * time.Millisecond
+	t.Cleanup(func() {
+		if had {
+			perCallBudgets["list_apps"] = prevBudget
+		} else {
+			delete(perCallBudgets, "list_apps")
+		}
+	})
 	prev := platformSupportsLocal
 	platformSupportsLocal = true
 	t.Cleanup(func() { platformSupportsLocal = prev })
@@ -1485,24 +1454,22 @@ func TestCuaDriverTimeout(t *testing.T) {
 			return okResult("✅ apps", map[string]any{"apps": []any{}}), nil
 		})
 	host := NewHost(HostOptions{
-		LocalEngine:    func() (*mcp.Server, func() error, error) { return srv, func() error { return nil }, nil },
-		RequestTimeout: 120 * time.Millisecond,
+		LocalEngine: func() (*mcp.Server, func() error, error) { return srv, func() error { return nil }, nil },
 	})
 	t.Cleanup(host.Close)
 	vm := goja.New()
-	loop := &testLoop{}
 	sink := &recordingSink{}
 	ctx := tool.WithImageSink(context.Background(), sink)
-	host.Install(vm, loop, func() context.Context { return ctx }, nil)
-	ct := &cuaTest{t: t, vm: vm, loop: loop, sink: sink, host: host, engine: nil}
+	host.Install(vm, func() context.Context { return ctx }, nil)
+	ct := &cuaTest{t: t, vm: vm, sink: sink, host: host, engine: nil}
 
-	_, rej := ct.awaitBody(`const d = await cua.connect(); return await d.apps();`)
+	_, rej := ct.runBody(`const d = cua.connect(); return d.apps();`)
 	if !strings.Contains(rej, "DRIVER_TIMEOUT") || !strings.Contains(rej, "local/list_apps did not finish in 120ms") {
 		t.Fatalf("timeout rejection = %q", rej)
 	}
 	close(release)
 	// After the drop the desktop re-dials and answers.
-	out, rej := ct.awaitBody(`const d = await cua.connect(); return await d.apps();`)
+	out, rej := ct.runBody(`const d = cua.connect(); return d.apps();`)
 	if rej != "" {
 		t.Fatalf("post-timeout call rejected: %s", rej)
 	}
@@ -1511,7 +1478,7 @@ func TestCuaDriverTimeout(t *testing.T) {
 	}
 }
 
-// A panicking Dial is guarded: the awaited call rejects with the coded
+// A panicking Dial is guarded: the call rejects with the coded
 // internal error instead of taking the process down, and the next call
 // succeeds.
 func TestCuaWorkerPanicGuarded(t *testing.T) {
@@ -1536,15 +1503,14 @@ func TestCuaWorkerPanicGuarded(t *testing.T) {
 	})
 	t.Cleanup(host.Close)
 	vm := goja.New()
-	loop := &testLoop{}
 	sink := &recordingSink{}
 	ctx := tool.WithImageSink(context.Background(), sink)
-	host.Install(vm, loop, func() context.Context { return ctx }, nil)
-	ct := &cuaTest{t: t, vm: vm, loop: loop, sink: sink, host: host, engine: nil}
+	host.Install(vm, func() context.Context { return ctx }, nil)
+	ct := &cuaTest{t: t, vm: vm, sink: sink, host: host, engine: nil}
 
-	_, rej := ct.awaitBody(`const d = await cua.connect(); return await d.apps();`)
+	_, rej := ct.runBody(`const d = cua.connect(); return d.apps();`)
 	expectRejection(t, "panicking dial", rej, "DRIVER_ERROR: cua internal error: boom")
-	out, rej := ct.awaitBody(`const d = await cua.connect(); return await d.apps();`)
+	out, rej := ct.runBody(`const d = cua.connect(); return d.apps();`)
 	if rej != "" || out == nil {
 		t.Fatalf("the call after the panic: out=%#v rej=%q", out, rej)
 	}
@@ -1566,10 +1532,9 @@ func TestCuaVisionWithoutSink(t *testing.T) {
 	}})
 	t.Cleanup(host.Close)
 	vm := goja.New()
-	loop := &testLoop{}
-	host.Install(vm, loop, func() context.Context { return context.Background() }, nil)
-	ct := &cuaTest{t: t, vm: vm, loop: loop, sink: &recordingSink{}, host: host, engine: nil}
-	out, rej := ct.awaitBody(`const d = await cua.connect(); return await d.vision();`)
+	host.Install(vm, func() context.Context { return context.Background() }, nil)
+	ct := &cuaTest{t: t, vm: vm, sink: &recordingSink{}, host: host, engine: nil}
+	out, rej := ct.runBody(`const d = cua.connect(); return d.vision();`)
 	if rej != "" || out != nil {
 		t.Fatalf("vision without a sink: out=%#v rej=%q", out, rej)
 	}
@@ -1644,18 +1609,18 @@ func TestCuaErrorPathsPerEntryPoint(t *testing.T) {
 		"start_app": boom, "stop_app": boom, "get_desktop_state": boom,
 	})
 	desktopErrBody := `
-		const d = await cua.connect();
+		const d = cua.connect();
 		%s
 	`
 	for i, body := range []string{
-		`await d.apps()`,
-		`await d.windows()`,
-		`await d.start("notepad")`,
-		`await d.stop(1)`,
-		`await d.vision()`,
-		`await d.window(7, 9).tree()`,
+		`d.apps()`,
+		`d.windows()`,
+		`d.start("notepad")`,
+		`d.stop(1)`,
+		`d.vision()`,
+		`d.window(7, 9).tree()`,
 	} {
-		_, rej := ct.awaitBody(fmt.Sprintf(desktopErrBody, body))
+		_, rej := ct.runBody(fmt.Sprintf(desktopErrBody, body))
 		if !strings.Contains(rej, "DRIVER_ERROR: refused (window_minimized)") {
 			t.Fatalf("row %d (%s) rejection = %q", i, body, rej)
 		}
@@ -1676,24 +1641,24 @@ func TestCuaErrorPathsPerEntryPoint(t *testing.T) {
 		"hotkey": boom, "scroll": boom, "zoom": boom, "bring_to_front": boom,
 	})
 	windowErrBody := `
-		const d = await cua.connect();
+		const d = cua.connect();
 		const w = d.window(7, 9);
-		await w.tree();
+		w.tree();
 		%s
 	`
 	for i, body := range []string{
-		`await w.vision()`,
-		`await w.click(1)`,
-		`await w.type(1, "x")`,
-		`await w.type(null, "x")`,
-		`await w.setValue(1, "x")`,
-		`await w.key("end")`,
-		`await w.hotkey(["ctrl", "s"])`,
-		`await w.scroll("down")`,
-		`await w.zoom(0, 0, 9, 9)`,
-		`await w.toFront()`,
+		`w.vision()`,
+		`w.click(1)`,
+		`w.type(1, "x")`,
+		`w.type(null, "x")`,
+		`w.setValue(1, "x")`,
+		`w.key("end")`,
+		`w.hotkey(["ctrl", "s"])`,
+		`w.scroll("down")`,
+		`w.zoom(0, 0, 9, 9)`,
+		`w.toFront()`,
 	} {
-		_, rej := ct2.awaitBody(fmt.Sprintf(windowErrBody, body))
+		_, rej := ct2.runBody(fmt.Sprintf(windowErrBody, body))
 		if !strings.Contains(rej, "DRIVER_ERROR: refused (window_minimized)") {
 			t.Fatalf("row %d (%s) rejection = %q", i, body, rej)
 		}
@@ -1711,7 +1676,7 @@ func TestCuaErrorPathsPerEntryPoint(t *testing.T) {
 		},
 		"type_text": boom,
 	})
-	_, rej := ct3.awaitBody(fmt.Sprintf(windowErrBody, `await w.type(0, "x")`))
+	_, rej := ct3.runBody(fmt.Sprintf(windowErrBody, `w.type(0, "x")`))
 	if !strings.Contains(rej, "DRIVER_ERROR: refused (window_minimized)") {
 		t.Fatalf("element type_text rejection = %q", rej)
 	}
@@ -1733,11 +1698,10 @@ func TestCuaConnectRemoteDialFailure(t *testing.T) {
 	}})
 	t.Cleanup(host.Close)
 	vm := goja.New()
-	loop := &testLoop{}
-	host.Install(vm, loop, func() context.Context { return context.Background() }, nil)
-	ct := &cuaTest{t: t, vm: vm, loop: loop, host: host}
+	host.Install(vm, func() context.Context { return context.Background() }, nil)
+	ct := &cuaTest{t: t, vm: vm, host: host}
 
-	_, rej := ct.await(`cua.connect("http://box:9000")`)
+	_, rej := ct.run(`cua.connect("http://box:9000")`)
 	if !strings.Contains(rej, "DESKTOP_UNREACHABLE") || !strings.Contains(rej, "box:9000") {
 		t.Fatalf("remote dial failure rejection = %q, want the coded unreachable naming the host", rej)
 	}
@@ -1768,7 +1732,7 @@ func TestCuaBranchTails(t *testing.T) {
 			return okResult("✅ Zoomed.", nil)
 		},
 	})
-	out, rej := ct.awaitBody(`const d = await cua.connect(); return await d.vision();`)
+	out, rej := ct.runBody(`const d = cua.connect(); return d.vision();`)
 	if rej != "" || out != nil {
 		t.Fatalf("vision with an unnormalizable block: out=%#v rej=%q", out, rej)
 	}
@@ -1776,16 +1740,16 @@ func TestCuaBranchTails(t *testing.T) {
 		t.Fatalf("sink received %d images, want 0", n)
 	}
 	// A non-numeric pid coerces to 0 and still dispatches.
-	if _, rej = ct.awaitBody(`const d = await cua.connect(); return await d.stop(undefined);`); rej != "" {
+	if _, rej = ct.runBody(`const d = cua.connect(); return d.stop(undefined);`); rej != "" {
 		t.Fatalf("stop(undefined) rejected: %s", rej)
 	}
 	// The missing-corners zoom builds with zeros (the engine validates).
-	if _, rej = ct.awaitBody(`const d = await cua.connect(); await d.window(7, 9).zoom(0, 0);`); rej != "" {
+	if _, rej = ct.runBody(`const d = cua.connect(); d.window(7, 9).zoom(0, 0);`); rej != "" {
 		t.Fatalf("short zoom rejected: %s", rej)
 	}
 	// An argument-less connect() is the LOCAL binding (no unknown-name
 	// concept any more); the argument tail is the invalid-url coded throw.
-	_, rej = ct.await(`cua.connect("nope")`)
+	_, rej = ct.run(`cua.connect("nope")`)
 	expectRejection(t, "connect(nope)", rej, "invalid_arguments")
 
 	// key with an element target on an unobserved window refuses before any
@@ -1795,19 +1759,19 @@ func TestCuaBranchTails(t *testing.T) {
 			return okResult("✅ end.", nil)
 		},
 	})
-	_, rej = ct2.awaitBody(`const d = await cua.connect(); await d.window(7, 9).key("end", {element: 2});`)
+	_, rej = ct2.runBody(`const d = cua.connect(); d.window(7, 9).key("end", {element: 2});`)
 	expectRejection(t, "unobserved key element", rej, "NO_OBSERVATION")
 	if ct2.engine.saw("press_key") != 0 {
 		t.Fatal("a refused key must not dispatch")
 	}
 
 	// A type or setValue on an unbound window refuses before any dispatch.
-	_, rej = ct2.awaitBody(`const d = await cua.connect(); await d.window(7, 10).type(1, "x");`)
+	_, rej = ct2.runBody(`const d = cua.connect(); d.window(7, 10).type(1, "x");`)
 	expectRejection(t, "unbound type", rej, "NO_OBSERVATION")
 	if ct2.engine.saw("click") != 0 || ct2.engine.saw("type_text") != 0 {
 		t.Fatal("a refused type must not dispatch")
 	}
-	_, rej = ct2.awaitBody(`const d = await cua.connect(); await d.window(7, 10).setValue(1, "x");`)
+	_, rej = ct2.runBody(`const d = cua.connect(); d.window(7, 10).setValue(1, "x");`)
 	expectRejection(t, "unbound setValue", rej, "NO_OBSERVATION")
 	if ct2.engine.saw("set_value") != 0 {
 		t.Fatal("a refused setValue must not dispatch")
@@ -1822,7 +1786,7 @@ func TestCuaBranchTails(t *testing.T) {
 			return okResult("✅ Typed.", nil)
 		},
 	})
-	if _, rej = ct3.awaitBody(`const d = await cua.connect(); await d.window(7, 9).type(null, "plain");`); rej != "" {
+	if _, rej = ct3.runBody(`const d = cua.connect(); d.window(7, 9).type(null, "plain");`); rej != "" {
 		t.Fatalf("targetless type rejected: %s", rej)
 	}
 }
@@ -1840,11 +1804,11 @@ func TestCuaTypeClickAborts(t *testing.T) {
 		},
 		"click": func(args map[string]any) *mcp.CallToolResult { return errResult("refused element_disabled") },
 	})
-	_, rej := ct.awaitBody(`
-		const d = await cua.connect();
+	_, rej := ct.runBody(`
+		const d = cua.connect();
 		const w = d.window(7, 9);
-		await w.tree();
-		await w.type(0, "x");
+		w.tree();
+		w.type(0, "x");
 	`)
 	expectRejection(t, "type after refused click", rej, "DRIVER_ERROR: refused element_disabled")
 	if ct.engine.saw("type_text") != 0 {
@@ -1852,230 +1816,312 @@ func TestCuaTypeClickAborts(t *testing.T) {
 	}
 }
 
-// TestCuaKeepAliveLadder pins the spawn-time keep-alive scheduling and the
-// settle boundary's bookkeeping: the timer arms through the VM's own
-// setTimeout when the VM provides one (so the run-loop count rises
-// synchronously) and through the loop fallback otherwise, it clears at
-// pending==0 and re-arms on the next call, and a caller-driven VM interrupt
-// landing in the settle boundary surfaces through interruptReport.
-func TestCuaKeepAliveLadder(t *testing.T) {
+// The windows filters are forwarded verbatim: pid/app/on_screen_only plus
+// expect all reach list_windows, and an absent option sends nothing. A
+// dropped forward silently returns the unfiltered list.
+// The windows filters' EDGE predicates, pinned by the exact forwarded args:
+// a blank expect, a non-positive pid, and a blank app send NOTHING (not
+// zero-values) — the engine's zero-value semantics differ (a zero pid would
+// filter everything out; an empty expect would still arm the wait budget).
+func TestCuaWindowsFilterEdges(t *testing.T) {
 	prev := platformSupportsLocal
 	platformSupportsLocal = true
 	t.Cleanup(func() { platformSupportsLocal = prev })
-
-	// drive runs one blocked desktop→apps flow: the handler holds until
-	// release, and the returned function drains the settle afterwards. The
-	// 20-minute loop timer (the fallback's keep-alive) is returned, nil when
-	// the VM's own setTimeout served the spawn.
-	const flowCode = `(async () => { const d = await cua.connect(); return await d.apps(); })()`
-	// waitEnter drains until the blocked handler is reached: the connect()
-	// settle (and with it the apps spawn) only lands on a loop pump, and the
-	// manual testLoop pumps nothing on its own.
-	waitEnter := func(ct *cuaTest, enter chan struct{}) {
-		t.Helper()
-		for range 100000 { // REAL-TIME: iteration budget, not wall clock
-			ct.loop.drain(ct.vm)
-			select {
-			case <-enter:
-				return
-			default:
-			}
-			runtime.Gosched()
+	var sent []map[string]any
+	ct := newCuaTest(t, map[string]handlerFunc{
+		"list_windows": func(args map[string]any) *mcp.CallToolResult {
+			sent = append(sent, args)
+			return okResult("✅ Found 0 window(s).", map[string]any{"windows": []any{}})
+		},
+	})
+	_, rej := ct.runBody(`
+		const d = cua.connect();
+		d.windows({expect: "", pid: 0, app: ""});
+		d.windows({pid: -5});
+		return {};
+	`)
+	if rej != "" {
+		t.Fatalf("filter-edge probes rejected: %s", rej)
+	}
+	if len(sent) != 2 {
+		t.Fatalf("list_windows calls = %d, want 2", len(sent))
+	}
+	for i, args := range sent {
+		if _, has := args["expect"]; has {
+			t.Fatalf("call %d forwarded a blank expect: %v", i, args)
 		}
-		t.Fatal("the blocked handler was never reached")
-	}
-	newBlocked := func(ct *cuaTest) (enter, release chan struct{}) {
-		enter, release = make(chan struct{}), make(chan struct{})
-		ct.engine.handlers["list_apps"] = func(args map[string]any) *mcp.CallToolResult {
-			close(enter)
-			<-release
-			return okResult("✅ apps", map[string]any{"apps": []any{}})
+		if _, has := args["pid"]; has {
+			t.Fatalf("call %d forwarded pid %v (non-positive pids send nothing)", i, args["pid"])
 		}
-		return enter, release
-	}
-	fallTimer := func(ct *cuaTest) *eventloop.Timer {
-		ct.loop.mu.Lock()
-		defer ct.loop.mu.Unlock()
-		var last *eventloop.Timer
-		for i, d := range ct.loop.delays {
-			if d == keepAliveTTL {
-				last = ct.loop.timers[i]
-			}
+		if _, has := args["app"]; has {
+			t.Fatalf("call %d forwarded a blank app: %v", i, args)
 		}
-		return last
-	}
-
-	// (1) No VM setTimeout: the fallback arms a loop timer, the settle clears
-	// it at pending==0, and the next call re-arms (keepAlive was nilled).
-	ct := newCuaTest(t, map[string]handlerFunc{})
-	enter, release := newBlocked(ct)
-	p, err := ct.vm.RunString(flowCode)
-	if err != nil {
-		t.Fatalf("js: %v", err)
-	}
-	waitEnter(ct, enter)
-	ct.loop.drain(ct.vm)
-	fall1 := fallTimer(ct)
-	if fall1 == nil {
-		t.Fatal("no loop keep-alive timer armed mid-flight — the fallback did not schedule it")
-	}
-	if p.Export().(*goja.Promise).State() != goja.PromiseStatePending {
-		t.Fatalf("call settled while the handler was still blocked: %v", p.Export())
-	}
-	close(release)
-	// REAL-TIME: bounded drain-poll — the worker goroutine queues the settle
-	// asynchronously, and the fulfilment crosses one boundary pump. The
-	// budget is iterations, not wall clock: each pass yields to the worker.
-	for range 100000 {
-		ct.loop.drain(ct.vm)
-		if p.Export().(*goja.Promise).State() != goja.PromiseStatePending {
-			break
-		}
-		runtime.Gosched()
-	}
-	if p.Export().(*goja.Promise).State() != goja.PromiseStateFulfilled {
-		t.Fatalf("call did not fulfil after release: %v", p.Export().(*goja.Promise).State())
-	}
-	cleared := false
-	ct.loop.mu.Lock()
-	for _, c := range ct.loop.cleared {
-		if c == fall1 {
-			cleared = true
+		if args["on_screen_only"] != false {
+			t.Fatalf("call %d = %v, want the on_screen_only:false base", i, args)
 		}
 	}
-	ct.loop.mu.Unlock()
-	if !cleared {
-		t.Fatal("the keep-alive timer was not cleared at pending==0")
-	}
-	// The re-arm: a second call schedules a fresh 20-minute timer.
-	enter2, release2 := newBlocked(ct)
-	_, err = ct.vm.RunString(flowCode)
-	if err != nil {
-		t.Fatalf("js 2: %v", err)
-	}
-	waitEnter(ct, enter2)
-	ct.loop.drain(ct.vm)
-	fall2 := fallTimer(ct)
-	if fall2 == nil || fall2 == fall1 {
-		t.Fatalf("second call re-armed keep-alive %v (first %v) — keepAlive was not nilled at settle", fall2, fall1)
-	}
-	close(release2)
-	ct.loop.drain(ct.vm)
-
-	// (2) The VM's own setTimeout serves the spawn: no loop keep-alive, and
-	// the VM timer is what the settle clears.
-	ct2 := newCuaTest(t, map[string]handlerFunc{})
-	vmTimer := &eventloop.Timer{}
-	if err := ct2.vm.Set("setTimeout", func(call goja.FunctionCall) goja.Value {
-		return ct2.vm.ToValue(vmTimer)
-	}); err != nil {
-		t.Fatalf("set setTimeout: %v", err)
-	}
-	enter3, release3 := newBlocked(ct2)
-	p2, err := ct2.vm.RunString(flowCode)
-	if err != nil {
-		t.Fatalf("js vm-path: %v", err)
-	}
-	waitEnter(ct2, enter3)
-	ct2.loop.drain(ct2.vm)
-	if fallTimer(ct2) != nil {
-		t.Fatal("the loop fallback armed a keep-alive although the VM's setTimeout served the spawn")
-	}
-	close(release3)
-	for range 100000 {
-		ct2.loop.drain(ct2.vm)
-		if p2.Export().(*goja.Promise).State() != goja.PromiseStatePending {
-			break
-		}
-		runtime.Gosched()
-	}
-	if p2.Export().(*goja.Promise).State() != goja.PromiseStateFulfilled {
-		t.Fatalf("vm-path call did not fulfil after release: %v", p2.Export().(*goja.Promise).State())
-	}
-	vmCleared := false
-	ct2.loop.mu.Lock()
-	for _, c := range ct2.loop.cleared {
-		if c == vmTimer {
-			vmCleared = true
-		}
-	}
-	ct2.loop.mu.Unlock()
-	if !vmCleared {
-		t.Fatal("the VM setTimeout timer was not the one cleared at pending==0")
-	}
-
-	// (3) A caller-driven interrupt landing in the settle boundary surfaces
-	// through interruptReport (ctx clean — the session's own budget/cancel
-	// interrupts are reported elsewhere).
-	reported := make(chan string, 1)
-	ct3 := newCuaTest(t, map[string]handlerFunc{})
-	ctx3 := tool.WithImageSink(context.Background(), ct3.sink)
-	ct3.host.Install(ct3.vm, ct3.loop, func() context.Context { return ctx3 }, func(reason string) { reported <- reason })
-	enter4, release4 := newBlocked(ct3)
-	if _, err := ct3.vm.RunString(flowCode); err != nil {
-		t.Fatalf("js interrupt-path: %v", err)
-	}
-	waitEnter(ct3, enter4)
-	ct3.loop.drain(ct3.vm)
-	ct3.vm.Interrupt("test-interrupt")
-	close(release4)
-	// REAL-TIME: bounded drain-poll — the settle lands on the loop when the
-	// blocked handler's worker returns; iteration budget, not wall clock.
-	var reason string
-	got := false
-	for i := 0; i < 100000 && !got; i++ {
-		ct3.loop.drain(ct3.vm)
-		select {
-		case reason = <-reported:
-			got = true
-		default:
-			runtime.Gosched()
-		}
-	}
-	if !got {
-		t.Fatal("interruptReport never fired for a caller-driven VM interrupt in the settle boundary")
-	}
-	if reason == "" {
-		t.Fatal("interruptReport fired with an empty reason")
-	}
-	ct3.vm.ClearInterrupt()
-
-	// (4) A deadline-bearing ctx owns budget interrupts: the boundary must
-	// NOT report them (Session's deadline marker does), so the guard's
-	// ctx-err conjunct is load-bearing — with the ctx cancelled the report
-	// channel stays empty.
-	ct4 := newCuaTest(t, map[string]handlerFunc{})
-	ctx4, cancel4 := context.WithCancel(context.Background())
-	t.Cleanup(cancel4)
-	ct4.host.Install(ct4.vm, ct4.loop, func() context.Context { return ctx4 }, func(reason string) { reported <- reason })
-	enter5, release5 := newBlocked(ct4)
-	if _, err := ct4.vm.RunString(flowCode); err != nil {
-		t.Fatalf("js budget-path: %v", err)
-	}
-	waitEnter(ct4, enter5)
-	ct4.loop.drain(ct4.vm)
-	cancel4()
-	ct4.vm.Interrupt("test-interrupt")
-	close(release5)
-	for i := 0; i < 100000 && !got2(reported); i++ {
-		ct4.loop.drain(ct4.vm)
-		runtime.Gosched()
-	}
-	select {
-	case extra := <-reported:
-		t.Fatalf("budget-owned interrupt surfaced through interruptReport: %q", extra)
-	default:
-	}
-	ct4.vm.ClearInterrupt()
 }
 
-// got2 reports whether the shared report channel holds a value without
-// consuming it.
-func got2(ch chan string) bool {
-	select {
-	case <-ch:
-		return true
-	default:
-		return false
+func TestCuaWindowsFiltersForward(t *testing.T) {
+	prev := platformSupportsLocal
+	platformSupportsLocal = true
+	t.Cleanup(func() { platformSupportsLocal = prev })
+	ct := newCuaTest(t, map[string]handlerFunc{
+		"list_windows": func(args map[string]any) *mcp.CallToolResult {
+			if pid, ok := args["pid"].(float64); !ok || pid != 4321 {
+				return errResult(fmt.Sprintf("pid = %#v, want 4321", args["pid"]))
+			}
+			if a, _ := args["app"].(string); a != "Notepad" {
+				return errResult(fmt.Sprintf("app = %#v, want Notepad", args["app"]))
+			}
+			if o, _ := args["on_screen_only"].(bool); !o {
+				return errResult("on_screen_only = false, want true")
+			}
+			structured := map[string]any{"windows": []any{windowRow()}}
+			return okResult("✅ Found 1 window(s).", structured)
+		},
+	})
+	_, rej := ct.runBody(`const d = cua.connect(); return d.windows({pid: 4321, app: "Notepad", on_screen_only: true});`)
+	if rej != "" {
+		t.Fatalf("filtered windows rejected: %s", rej)
 	}
+	if _, has := ct.engine.argsFor(t, "list_windows", 0)["expect"]; has {
+		t.Fatal("windows forwarded expect without an expect argument")
+	}
+}
+
+func TestCuaExpectPassthrough(t *testing.T) {
+	prev := platformSupportsLocal
+	platformSupportsLocal = true
+	t.Cleanup(func() { platformSupportsLocal = prev })
+	ct := newCuaTest(t, map[string]handlerFunc{
+		"get_window_state": func(args map[string]any) *mcp.CallToolResult {
+			structured := map[string]any{"snapshot_id": "s0000000b", "ui_tree_revision": float64(4)}
+			text := "window_id=9 pid=7 elements=1 snapshot_id=s0000000b ui_tree_revision=4\n\n- [0] B"
+			if q, ok := args["expect"].(string); ok && q != "" {
+				if q != "Save" {
+					return errResult("unexpected expect " + q)
+				}
+				structured["expect_matched"] = true
+				structured["expect_waited_ms"] = float64(20)
+			}
+			return okResult(text, structured)
+		},
+		"list_windows": func(args map[string]any) *mcp.CallToolResult {
+			structured := map[string]any{"windows": []any{windowRow()}}
+			if q, ok := args["expect"].(string); ok && q != "" {
+				if q == "X" {
+					structured["expect_matched"] = false
+					structured["expect_reason"] = `no match for "X" within 3s`
+					structured["expect_waited_ms"] = float64(3000)
+				} else {
+					structured["expect_matched"] = true
+					structured["expect_waited_ms"] = float64(20)
+				}
+			}
+			return okResult("✅ Found 1 window(s).", structured)
+		},
+	})
+
+	// (a) tree({expect}) forwards the expectation into the engine args.
+	_, rej := ct.runBody(`const d = cua.connect(); const w = d.window(7, 9); return w.tree({expect: "Save"});`)
+	if rej != "" {
+		t.Fatalf("tree(expect) rejected: %s", rej)
+	}
+	a := ct.engine.argsFor(t, "get_window_state", 0)
+	if a["expect"] != "Save" {
+		t.Fatalf("tree expect arg = %#v, want Save forwarded", a["expect"])
+	}
+
+	// (b) tree({}) and tree() send no expect.
+	_, rej = ct.runBody(`const d = cua.connect(); const w = d.window(7, 9); w.tree({}); return w.tree();`)
+	if rej != "" {
+		t.Fatalf("plain tree rejected: %s", rej)
+	}
+	for i := 1; i <= 2; i++ {
+		if v, has := ct.engine.argsFor(t, "get_window_state", i)["expect"]; has {
+			t.Fatalf("tree without expect forwarded expect = %#v", v)
+		}
+	}
+
+	// (c) d.windows({expect}) forwards it.
+	_, rej = ct.runBody(`const d = cua.connect(); return d.windows({expect: "X"});`)
+	if rej == "" || !strings.Contains(rej, "EXPECT_TIMEOUT") {
+		t.Fatalf("windows(expect X) rejection = %q, want EXPECT_TIMEOUT", rej)
+	}
+	if a := ct.engine.argsFor(t, "list_windows", 0)["expect"]; a != "X" {
+		t.Fatalf("windows expect arg = %#v, want X forwarded", a)
+	}
+
+	// (d) expiry carries the engine's reason through the coded throw.
+	_, rej = ct.run(`cua.connect().windows({expect: "X"})`)
+	if !strings.Contains(rej, `no match for "X" within 3s`) || !strings.Contains(rej, "3000") {
+		t.Fatalf("EXPECT_TIMEOUT throw = %q, want the engine's reason and wait", rej)
+	}
+
+	// (e) a matched expectation returns the rows unchanged.
+	out, rej := ct.run(`cua.connect().windows({expect: "ok"})`)
+	if rej != "" {
+		t.Fatalf("matched windows rejected: %s", rej)
+	}
+	if list, ok := out.([]any); !ok || len(list) != 1 {
+		t.Fatalf("matched windows = %#v", out)
+	}
+}
+
+// The moved interrupt probe, pinned in the main-source shape: a blocking
+// native in flight when a caller-driven VM interrupt lands reports through
+// interruptReport (the timer-callback shape's only witness — the eventloop's
+// timer callback discards the InterruptedError), and the still-pending
+// interrupt unwinds the caller's RunString as *goja.InterruptedError. A
+// deadline/cancel interrupt (ctx error set) stays unreported here — Session
+// owns those markers.
+func TestCuaReportInterrupt(t *testing.T) {
+	prev := platformSupportsLocal
+	platformSupportsLocal = true
+	t.Cleanup(func() { platformSupportsLocal = prev })
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	srv := mcp.NewServer(&mcp.Implementation{Name: "wedged-cua", Version: "1"}, nil)
+	srv.AddTool(&mcp.Tool{Name: "list_windows", InputSchema: json.RawMessage(`{"type":"object"}`)},
+		func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			close(entered)
+			<-release
+			return okResult("✅ Found 0 window(s).", map[string]any{"windows": []any{}}), nil
+		})
+	host := NewHost(HostOptions{LocalEngine: func() (*mcp.Server, func() error, error) {
+		return srv, func() error { return nil }, nil
+	}})
+	t.Cleanup(host.Close)
+	vm := goja.New()
+	reported := make(chan string, 4)
+	host.Install(vm, func() context.Context { return context.Background() },
+		func(reason string) { reported <- reason })
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := vm.RunString(`(function(){ const d = cua.connect(); return d.windows(); })()`)
+		done <- err
+	}()
+	<-entered
+	vm.Interrupt("closing")
+	close(release)
+	select {
+	case err := <-done:
+		if _, ok := err.(*goja.InterruptedError); !ok {
+			t.Fatalf("RunString err = %T (%v), want *goja.InterruptedError", err, err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("RunString never returned after the wedge released")
+	}
+	select {
+	case reason := <-reported:
+		if !strings.Contains(reason, "closing") {
+			t.Fatalf("reporter reason = %q, want one naming the interrupt", reason)
+		}
+	default:
+		t.Fatal("the reporter stayed empty — reportInterrupt is gone: the interrupt produced output with no marker (the silent-output bug class)")
+	}
+	vm.ClearInterrupt()
+	// The negative branch: an un-canceled call ctx means the interrupt was
+	// NOT caller-driven, so the probe must stay silent — pinning the
+	// ctxFn().Err() == nil conjunct (the coverage TestCuaKeepAliveLadder
+	// part (4) carried before the sync conversion).
+	cancelCtx, cancel := context.WithCancel(context.Background())
+	entered2 := make(chan struct{})
+	release2 := make(chan struct{})
+	srv2 := mcp.NewServer(&mcp.Implementation{Name: "wedged-cua", Version: "1"}, nil)
+	srv2.AddTool(&mcp.Tool{Name: "list_windows", InputSchema: json.RawMessage(`{"type":"object"}`)},
+		func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			close(entered2)
+			<-release2
+			return okResult("✅ Found 0 window(s).", map[string]any{"windows": []any{}}), nil
+		})
+	host2 := NewHost(HostOptions{LocalEngine: func() (*mcp.Server, func() error, error) {
+		return srv2, func() error { return nil }, nil
+	}})
+	t.Cleanup(host2.Close)
+	vm2 := goja.New()
+	reported2 := make(chan string, 4)
+	host2.Install(vm2, func() context.Context { return cancelCtx },
+		func(reason string) { reported2 <- reason })
+	done2 := make(chan error, 1)
+	go func() {
+		_, err := vm2.RunString(`(function(){ const d = cua.connect(); return d.windows(); })()`)
+		done2 <- err
+	}()
+	<-entered2
+	vm2.Interrupt("closing")
+	cancel() // the caller canceled: the probe has nothing to report
+	close(release2)
+	select {
+	case err := <-done2:
+		if err == nil {
+			t.Fatal("RunString returned nil after an interrupt")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("RunString never returned after the wedge released")
+	}
+	select {
+	case reason := <-reported2:
+		t.Fatalf("the probe reported %q on a canceled ctx — the ctxFn().Err() == nil conjunct is broken", reason)
+	case <-time.After(300 * time.Millisecond):
+	}
+}
+
+// The connect native carries the same interrupt probe as the blocking
+// methods: a caller-driven interrupt landing while the DIAL itself blocks
+// (the streamable-HTTP initialize wedged server-side) is reported through
+// interruptReport — without it a close() during connect ends the run with
+// output and no marker — and the failed dial still surfaces as the coded
+// DESKTOP_UNREACHABLE rejection. The wedge is the raw POST /cua handler
+// (no engine: the handler itself blocks the initialize).
+func TestCuaConnectInterruptReport(t *testing.T) {
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var once sync.Once
+	mux := http.NewServeMux()
+	mux.Handle("POST /cua", http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		once.Do(func() { close(entered) })
+		<-release
+		w.WriteHeader(http.StatusOK)
+	}))
+	ts := httptest.NewServer(mux)
+	t.Cleanup(ts.Close)
+
+	host := NewHost(HostOptions{})
+	t.Cleanup(host.Close)
+	vm := goja.New()
+	reported := make(chan string, 4)
+	host.Install(vm, func() context.Context { return context.Background() },
+		func(reason string) { reported <- reason })
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := vm.RunString(fmt.Sprintf(`cua.connect(%q)`, ts.URL+"/cua"))
+		done <- err
+	}()
+	<-entered
+	vm.Interrupt("closing")
+	close(release)
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("RunString returned nil — the wedged dial's failure must surface")
+		}
+		if rej := err.Error(); !strings.Contains(rej, "DESKTOP_UNREACHABLE") {
+			t.Fatalf("connect error = %v, want the coded DESKTOP_UNREACHABLE rejection", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("RunString never returned after the wedge released")
+	}
+	select {
+	case reason := <-reported:
+		if !strings.Contains(reason, "closing") {
+			t.Fatalf("reporter reason = %q, want one naming the interrupt", reason)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the reporter stayed empty — the connect native's reportInterrupt is gone: an interrupt during a blocked dial produces no marker")
+	}
+	vm.ClearInterrupt()
 }

@@ -18,7 +18,7 @@ import (
 )
 
 // repl_cua_test.go drives the `cua` global through the real Execute path —
-// promise resolution, the evidence queue, cross-Execute observation state —
+// synchronous returns, the evidence queue, cross-Execute observation state —
 // against a scripted in-process engine. The windows live counterpart is
 // repl_cua_live_windows_test.go.
 
@@ -142,7 +142,7 @@ func TestCuaGlobal_PlatformGate(t *testing.T) {
 	sess, ce := newCuaSession(t, false, map[string]func(args map[string]any) *mcp.CallToolResult{})
 	out, _, err := sess.Execute(context.Background(), `
 		const kind = typeof cua;
-		try { await cua.connect(); console.log("opened"); }
+		try { cua.connect(); console.log("opened"); }
 		catch (e) { console.log("ERR:", e.message); }
 	`, "", nil, 0, nil)
 	if err != nil {
@@ -174,11 +174,11 @@ func TestCuaGlobal_ConnectVisionRejection(t *testing.T) {
 		},
 	})
 	out, evidence, err := sess.Execute(context.Background(), `
-		const d = await cua.connect();
+		const d = cua.connect();
 		console.log("HANDLE " + JSON.stringify({name: d.name, status: d.status, host: d.host}));
-		try { await d.apps(); }
+		try { d.apps(); }
 		catch (e) { console.log("ERR " + e.message); }
-		await d.vision();
+		d.vision();
 		console.log("VISION ok");
 	`, "", nil, 0, nil)
 	if err != nil {
@@ -223,16 +223,16 @@ func TestCuaGlobal_CrossExecuteBinding(t *testing.T) {
 		},
 	})
 	if _, _, err := sess.Execute(context.Background(), `
-		const d = await cua.connect();
+		const d = cua.connect();
 		const w = d.window(7, 9);
-		const text = await w.tree();
+		const text = w.tree();
 		console.log("TREE " + text.split("\n")[0]);
 		globalThis.w = w;
 	`, "", nil, 0, nil); err != nil {
 		t.Fatal(err)
 	}
 	out, _, err := sess.Execute(context.Background(), `
-		const res = await globalThis.w.click(1);
+		const res = globalThis.w.click(1);
 		console.log("CLICK " + res);
 	`, "", nil, 0, nil)
 	if err != nil {
@@ -249,12 +249,12 @@ func TestCuaGlobal_CrossExecuteBinding(t *testing.T) {
 }
 
 // A plain-JS setTimeout sleep between two cua calls must not strand the
-// post-sleep continuation. The keep-alive that holds the repl's Run-based
-// event loop open counts its timer only when the aux-scheduled timer lands,
-// so a continuation resumed by a plain timer resolve can spawn the next call
-// onto a loop whose run() sees a zero count and exits — Execute then returns
-// the partial output with no error (live 2026-12-08: launchTestapp's 5×2s
-// windows() retry returned "PID ...\n" without the WID line, no rejection).
+// post-sleep continuation. The surface is fully synchronous now, so the
+// worker/settle race that once returned partial output (live 2026-12-08:
+// launchTestapp's 5×2s windows() retry returned "PID ...\n" without the WID
+// line) is structurally gone — this row keeps pinning the timer-driven
+// continuation path itself: an await on a plain promise must still resume
+// into more blocking calls and print.
 func TestCuaGlobal_ContinuationAfterPlainSleepResumes(t *testing.T) {
 	sess, ce := newCuaSession(t, true, map[string]func(args map[string]any) *mcp.CallToolResult{
 		"list_windows": func(args map[string]any) *mcp.CallToolResult {
@@ -264,13 +264,13 @@ func TestCuaGlobal_ContinuationAfterPlainSleepResumes(t *testing.T) {
 		},
 	})
 	out, _, err := sess.Execute(context.Background(), `
-		const d = await cua.connect();
-		const r1 = await d.windows();
+		const d = cua.connect();
+		const r1 = d.windows();
 		if (!Array.isArray(r1) || r1.length !== 1 || r1[0].pid !== 42) {
 			throw new Error("first windows: " + JSON.stringify(r1));
 		}
 		await new Promise(r => setTimeout(r, 50));
-		const r2 = await d.windows();
+		const r2 = d.windows();
 		if (!Array.isArray(r2) || r2.length !== 1 || r2[0].pid !== 42) {
 			throw new Error("second windows: " + JSON.stringify(r2));
 		}
@@ -287,16 +287,14 @@ func TestCuaGlobal_ContinuationAfterPlainSleepResumes(t *testing.T) {
 	}
 }
 
-// Interrupt() while a cua call is parked must not detonate the settle
-// boundary. The spawn's settle resolves the promise and then pumps a
-// top-level boundary so the awaiter runs; a pending VM interrupt panics at
-// that boundary, and today the panic unwinds the event loop's run job into
-// Execute's recover — the session dies reporting "[JS fatal]" instead of the
-// interrupt (run 20261208-150000: the live A/B rows died in exactly this
-// ordering, and the same interrupted-settle/teardown race is what the SDK's
-// jsonrpc2 connection punished with a process exit on the guest). The
-// interrupt must surface in the output like any other interrupt and the
-// session must stay usable.
+// Interrupt() while a cua call is parked must surface in the output like any
+// other interrupt and leave the session usable. A caller-driven interrupt
+// (the terminate shape, no ctx error) landing while the blocking native runs
+// is reported by the native's post-call probe AND unwinds the source at the
+// next JS step — both land in the output as "[JS Error] interrupted"
+// (information-preserving duplication, the same throw-plus-marker shape the
+// budget case pins). What must never happen: "[JS fatal]" from a broken
+// unwind, or empty output (run 20261208-150000 class).
 func TestCuaGlobal_InterruptDuringInFlightCallSettlesCleanly(t *testing.T) {
 	entered := make(chan struct{})
 	release := make(chan struct{})
@@ -310,15 +308,15 @@ func TestCuaGlobal_InterruptDuringInFlightCallSettlesCleanly(t *testing.T) {
 	done := make(chan string, 1)
 	go func() {
 		out, _, _ := sess.Execute(context.Background(), `
-			const d = await cua.connect();
-			await d.vision();
+			const d = cua.connect();
+			d.vision();
 			console.log("VISION ok");
 		`, "", nil, 0, nil)
 		done <- out
 	}()
 	<-entered
-	// The interrupt is pending BEFORE the settle can possibly run, so the
-	// boundary panic is deterministic — no scheduling race in the red light.
+	// The interrupt is pending BEFORE the call can possibly return, so the
+	// probe sees it deterministically — no scheduling race in the red light.
 	sess.Interrupt()
 	close(release)
 	var out string
@@ -346,14 +344,10 @@ func TestCuaGlobal_InterruptDuringInFlightCallSettlesCleanly(t *testing.T) {
 }
 
 // The Execute budget expiring while a cua call is parked must surface in the
-// output. The keep-alive holds the loop until the ctx-cancelled call
-// settles, so Execute returns only after the deadline — and the interrupt
-// (whether it lands in the source's evalErr or in the settle boundary's
-// error) must leave "[JS Error] execution timeout" for the caller: the
-// pre-fix shape returned empty output with nil error and the flow kept
-// running blindly (run 20261208-150000 "left the rest of the flow an empty
-// string" — aVision's verdict was never reported and the A/B loop continued
-// against the wedged engine).
+// output. A blocking native holds the loop until its call returns, so
+// Execute returns only after the deadline — and the interrupt must leave
+// "[JS Error] execution timeout" for the caller (the settle-era second
+// report is gone with the keep-alive: the marker stays single).
 func TestCuaGlobal_ExecuteTimeoutDuringInFlightCallSurfaces(t *testing.T) {
 	entered := make(chan struct{})
 	release := make(chan struct{})
@@ -365,8 +359,8 @@ func TestCuaGlobal_ExecuteTimeoutDuringInFlightCallSurfaces(t *testing.T) {
 		},
 	})
 	out, _, err := sess.Execute(context.Background(), `
-		const d = await cua.connect();
-		await d.vision();
+		const d = cua.connect();
+		d.vision();
 		console.log("VISION ok");
 	`, "", nil, 80, nil)
 	close(release)
@@ -388,12 +382,14 @@ func TestCuaGlobal_ExecuteTimeoutDuringInFlightCallSurfaces(t *testing.T) {
 	}
 }
 
-// TestCuaSettleBoundaryBudgetMarkers pins the interrupted-with-nil-evalErr
-// markers through the real cua settle boundary: a cua call whose worker is
-// still blocked when the budget dies leaves evalErr nil (the boundary's
-// RunString consumes the interrupt), and Execute must surface the
-// timeout/cancel marker instead of empty output (run 20261208-150000: the
-// rest of the flow came back an empty string after exactly this).
+// TestCuaSettleBoundaryBudgetMarkers pins the budget-interrupt markers
+// through a real cua call blocked in the engine: the Execute budget's
+// interrupt lands mid-call, the ctx-cancelled call answers ACTION_UNCERTAIN,
+// and Execute must surface the timeout/cancel verdict — never empty output
+// (run 20261208-150000: the rest of the flow came back an empty string after
+// exactly this). Budget/cancel verdicts stay single-marker (Session's own
+// ctx-derived marker; see also the timer-context row for the caller-driven
+// shape).
 func TestCuaSettleBoundaryBudgetMarkers(t *testing.T) {
 	entered := make(chan struct{})
 	release := make(chan struct{})
@@ -406,16 +402,24 @@ func TestCuaSettleBoundaryBudgetMarkers(t *testing.T) {
 			}
 		},
 	})
-	// Deadline branch: the budget dies while the worker is blocked.
+	// Deadline branch: the budget dies while the call is blocked. The
+	// ctx-cancelled call answers ACTION_UNCERTAIN, but its coded throw never
+	// reaches the output: the pending budget interrupt fires at the next JS
+	// step, before the catch body can run — the verdict stays single-marker
+	// (Session's own ctx-derived marker), and the buffered output must ride
+	// along.
 	output, _, err := sess.Execute(context.Background(),
-		`console.log("partial"); const d = await cua.connect(); await d.apps();`,
+		`console.log("partial"); const d = cua.connect(); d.apps();`,
 		"", nil, 300, nil)
 	close(release)
 	if err != nil {
 		t.Fatalf("deadline execute returned error: %v", err)
 	}
-	if output != "partial\n\n[JS Error] execution timeout" {
-		t.Fatalf("deadline output = %q, want the buffered page joined to the timeout marker", output)
+	// Exact equality: the buffered page plus exactly one marker — the
+	// budget interrupt stays single-marker (no second report from the
+	// settle probe, which only fires on a caller-driven ctx).
+	if want := "partial\n\n[JS Error] execution timeout"; output != want {
+		t.Fatalf("deadline output = %q, want exactly %q", output, want)
 	}
 
 	// Cancel branch: the caller's ctx dies mid-call (budget far away).
@@ -436,7 +440,7 @@ func TestCuaSettleBoundaryBudgetMarkers(t *testing.T) {
 		cancel()
 	}()
 	output, _, err = sess2.Execute(ctx,
-		`const d = await cua.connect(); await d.apps();`,
+		`const d = cua.connect(); d.apps();`,
 		"", nil, 10000, nil)
 	close(release2)
 	if err != nil {
@@ -444,5 +448,102 @@ func TestCuaSettleBoundaryBudgetMarkers(t *testing.T) {
 	}
 	if !strings.Contains(output, "[JS Error] context canceled") {
 		t.Fatalf("canceled output = %q, want the canceled marker", output)
+	}
+}
+
+// TestCuaGlobal_ExpectVerdict pins the JS-side expect verdict mapping
+// end-to-end: an expired expectation throws EXPECT_TIMEOUT carrying the
+// engine's reason, a match returns the rows. The engine-side waiting itself
+// is pinned by the pkg/cua/engine expect tests — together they cover the
+// whole path.
+func TestCuaGlobal_ExpectVerdict(t *testing.T) {
+	calls := 0
+	sess, ce := newCuaSession(t, true, map[string]func(args map[string]any) *mcp.CallToolResult{
+		"list_windows": func(args map[string]any) *mcp.CallToolResult {
+			calls++
+			if calls == 1 {
+				return okResult("", map[string]any{"windows": []any{},
+					"expect_matched":   false,
+					"expect_reason":    `no match for "w" within 3s`,
+					"expect_waited_ms": float64(3000)})
+			}
+			return okResult("", map[string]any{"windows": []any{
+				map[string]any{"app_name": "t", "pid": 42, "title": "w", "window_id": 7, "is_on_screen": true},
+			}, "expect_matched": true, "expect_waited_ms": float64(20)})
+		},
+	})
+	out, _, err := sess.Execute(context.Background(), `
+		const d = cua.connect();
+		let threw = null;
+		try { d.windows({expect: "w"}); }
+		catch (e) { threw = e.message; }
+		if (threw === null) throw new Error("the expired expectation did not throw");
+		if (!threw.includes("EXPECT_TIMEOUT") || !threw.includes("no match for")) {
+			throw new Error("wrong throw: " + threw);
+		}
+		const rows = d.windows({expect: "w"});
+		if (!Array.isArray(rows) || rows.length !== 1 || rows[0].pid !== 42 || rows[0].title !== "w") {
+			throw new Error("matched rows: " + JSON.stringify(rows));
+		}
+		console.log("VERDICT ok");
+	`, "", nil, 0, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "VERDICT ok") {
+		t.Fatalf("output = %q", out)
+	}
+	if n := ce.saw("list_windows"); n != 2 {
+		t.Fatalf("list_windows = %d calls, want the expiry and the match", n)
+	}
+}
+
+// TestCuaGlobal_TimerContextInterruptSurfaces is the run-20261208-150000
+// class end-to-end: a caller-driven interrupt (Session.Interrupt — the
+// terminate shape, no ctx error) landing while a TIMER-CALLBACK cua call is
+// in flight must surface "[JS Error] interrupted" in the output. The timer
+// callback's frames discard the InterruptedError at the eventloop's callback
+// boundary (fn's error return is dropped), so the native's post-call
+// reportInterrupt probe is the only witness; without it the run returns
+// output with no marker and the flow keeps running blindly.
+func TestCuaGlobal_TimerContextInterruptSurfaces(t *testing.T) {
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	sess, ce := newCuaSession(t, true, map[string]func(args map[string]any) *mcp.CallToolResult{
+		"list_windows": func(args map[string]any) *mcp.CallToolResult {
+			close(entered)
+			<-release
+			return okResult("", map[string]any{"windows": []any{
+				map[string]any{"app_name": "t", "pid": 42, "title": "w", "window_id": 7, "is_on_screen": true},
+			}})
+		},
+	})
+	done := make(chan string, 1)
+	go func() {
+		out, _, _ := sess.Execute(context.Background(), `
+			setTimeout(() => {
+				const d = cua.connect();
+				globalThis.rows = d.windows();
+			}, 20);
+		`, "", nil, 0, nil)
+		done <- out
+	}()
+	<-entered
+	sess.Interrupt()
+	close(release)
+	select {
+	case out := <-done:
+		if !strings.Contains(out, "[JS Error]") || !strings.Contains(out, "interrupted") {
+			t.Fatalf("output = %q, want the probe's interrupt marker", out)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("Execute never returned after Interrupt + release")
+	}
+	alive, _, err := sess.Execute(context.Background(), `console.log("ALIVE");`, "", nil, 0, nil)
+	if err != nil || !strings.Contains(alive, "ALIVE") {
+		t.Fatalf("session unusable after the timer-context interrupt: %v (%q)", err, alive)
+	}
+	if n := ce.saw("list_windows"); n != 1 {
+		t.Fatalf("list_windows saw %d calls, want exactly the interrupted one", n)
 	}
 }

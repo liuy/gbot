@@ -839,9 +839,32 @@ func TestDrag_Clamps(t *testing.T) {
 	if res2.IsError {
 		t.Fatalf("drag refused: %s", resultText(res2))
 	}
-	// The schema maximums: 10000ms, 200 steps.
-	if len(b2.drags) != 1 || b2.drags[0] != "DragScreen(0x9,100,200,110,200,10000,200,left,[])" {
+	// The schema maximums: 5000ms (clamped), 200 steps.
+	if len(b2.drags) != 1 || b2.drags[0] != "DragScreen(0x9,100,200,110,200,5000,200,left,[])" {
 		t.Fatalf("drags = %v", b2.drags)
+	}
+	// The clamp boundary: 5001 clamps to 5000 (kills an off-by-one on the
+	// comparison's right side); 5000 itself passes through untouched.
+	b3 := actionBackendForTest()
+	c3 := newCoreForTest(b3)
+	publishElement(t, c3, &actionElement{})
+	res3 := callAction(t, c3.drag, dragIn{PID: 7, WindowID: 9,
+		FromX: pf(0), FromY: pf(0), ToX: pf(10), ToY: pf(0),
+		DurationMS: intPtr(5001)})
+	if res3.IsError {
+		t.Fatalf("5001 drag refused: %s", resultText(res3))
+	}
+	res4 := callAction(t, c3.drag, dragIn{PID: 7, WindowID: 9,
+		FromX: pf(0), FromY: pf(0), ToX: pf(10), ToY: pf(0),
+		DurationMS: intPtr(5000)})
+	if res4.IsError {
+		t.Fatalf("5000 drag refused: %s", resultText(res4))
+	}
+	if b3.drags[0] != "DragScreen(0x9,100,200,110,200,5000,20,left,[])" {
+		t.Fatalf("5001 clamps = %v, want 5000", b3.drags[0])
+	}
+	if b3.drags[1] != "DragScreen(0x9,100,200,110,200,5000,20,left,[])" {
+		t.Fatalf("5000 passes through = %v, want 5000 untouched", b3.drags[1])
 	}
 }
 
@@ -1178,12 +1201,15 @@ func TestLaunchApp_VerdictSuccessAndExpectWindow(t *testing.T) {
 		t.Fatalf("expect_window must not poll (%v)", time.Since(start))
 	}
 
-	// expect_window:true still resolves the real owner: a pre-existing
-	// single-instance window answers immediately via tier 3, with the
-	// handoff reported.
+	// expect_window:true still resolves the real owner: a window CREATED BY
+	// THE LAUNCH under the pre-existing single-instance pid answers
+	// immediately via tier 3, with the handoff reported. The pre-launch old
+	// window (hwnd 500) keeps pid 10912 in the snapshot so tier 2 skips and
+	// only the HWND-delta tier 3 can match.
 	b3 := actionBackendForTest()
 	b3.launchPID = 13020
-	b3.windows = append(b3.windows, Window{Hwnd: 501, PID: 10912, Title: "*Untitled - Notepad", OnScreen: true})
+	b3.windows = append(b3.windows, Window{Hwnd: 500, PID: 10912, Title: "old", OnScreen: true})
+	b3.spawnWindows = append(b3.spawnWindows, Window{Hwnd: 501, PID: 10912, Title: "*Untitled - Notepad", OnScreen: true, Minimized: true})
 	b3.procs = []Process{{PID: 10912, ParentPID: 4, Name: "Notepad.exe"}}
 	c3 := newCoreForTest(b3)
 	start = time.Now() // REAL-TIME: wall-clock guard — expect_window must not poll
@@ -1201,6 +1227,11 @@ func TestLaunchApp_VerdictSuccessAndExpectWindow(t *testing.T) {
 	rows3, _ := structured3["windows"].([]map[string]any)
 	if len(rows3) != 1 || rows3[0]["window_id"] != uint64(501) {
 		t.Fatalf("windows = %v", structured3["windows"])
+	}
+	// The verdict rows carry the list_windows fields: app_name resolved
+	// from the process list, minimized from the window state.
+	if rows3[0]["app_name"] != "Notepad.exe" || rows3[0]["minimized"] != true {
+		t.Fatalf("verdict row = %v, want app_name Notepad.exe and minimized true", rows3[0])
 	}
 	if time.Since(start) > 2*time.Second {
 		t.Fatalf("expect_window resolution must be immediate (%v)", time.Since(start))
@@ -1254,10 +1285,15 @@ func TestLaunchApp_Tier2SnapshotDiff(t *testing.T) {
 func TestLaunchApp_Tier3SingleInstanceHandoff(t *testing.T) {
 	b := actionBackendForTest()
 	b.launchPID = 13020
-	// z-order: a non-matching pre-existing window first; the scan must skip
-	// it and pick the identity match behind it.
-	b.windows = append(b.windows, Window{Hwnd: 500, PID: 10912, Title: "*Untitled - Notepad", OnScreen: true})
+	// Pre-launch: the existing instance's OLD window (pid 10912 pre-dates
+	// the launch, HWND 500 with it). The launch hands off by creating a NEW
+	// window (HWND 501) under that same pre-existing pid — the single-
+	// instance handoff definition. A pre-existing HWND must never match:
+	// that would hand the agent an unrelated window (the cmd.exe/console
+	// mis-target class).
+	b.windows = append(b.windows, Window{Hwnd: 500, PID: 10912, Title: "old", OnScreen: true})
 	b.procs = []Process{{PID: 10912, ParentPID: 4, Name: "Notepad.exe"}}
+	b.spawnWindows = append(b.spawnWindows, Window{Hwnd: 501, PID: 10912, Title: "*Untitled - Notepad", OnScreen: true})
 	c := newCoreForTest(b)
 	res := callAction(t, c.startApp, startAppIn{Name: "notepad", ResolveTimeoutMs: uptr(100)})
 	if res.IsError {
@@ -1271,8 +1307,8 @@ func TestLaunchApp_Tier3SingleInstanceHandoff(t *testing.T) {
 		t.Fatalf("handoff fields = %v", structured)
 	}
 	rows, _ := structured["windows"].([]map[string]any)
-	if len(rows) != 1 || rows[0]["window_id"] != uint64(500) {
-		t.Fatalf("windows = %v", structured["windows"])
+	if len(rows) != 1 || rows[0]["window_id"] != uint64(501) {
+		t.Fatalf("windows = %v, want exactly the launch-created window 501", structured["windows"])
 	}
 }
 
@@ -1309,7 +1345,7 @@ func TestLaunchApp_UWPHostAndStubDescendants(t *testing.T) {
 	}
 
 	// ListWindows failing degrades every rung at once: the snapshot stays
-	// empty (visibleWindowOwnerPIDs), the tier-2/3 scan rows stay nil
+	// empty (preLaunchWindowSnapshot), the tier-2/3 scan rows stay nil
 	// (allWindows), and tier 1's pidWindows is blind too — the verdict must
 	// be the honest miss, with the launched pid reported unswapped.
 	bErr := actionBackendForTest()

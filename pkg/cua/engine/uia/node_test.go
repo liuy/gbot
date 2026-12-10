@@ -37,7 +37,7 @@ func newFakeCOM() *fakeCOM {
 
 func TestNewRetainedElementTakesOwnReference(t *testing.T) {
 	obj := newFakeCOM()
-	re := NewRetainedElement(unsafe.Pointer(obj), 5, 6, [4]int32{1, 2, 3, 4}, true, nil, 9, 0)
+	re := NewRetainedElement(unsafe.Pointer(obj), 5, 6, [4]int32{1, 2, 3, 4}, true, nil, 9, 0, "Button", "Save")
 	if got := obj.addrefs; got != 1 {
 		t.Fatalf("AddRef count after NewRetainedElement = %d, want 1", got)
 	}
@@ -52,6 +52,22 @@ func TestNewRetainedElementTakesOwnReference(t *testing.T) {
 	}
 }
 
+func TestRetainedElementDescriptor(t *testing.T) {
+	obj := newFakeCOM()
+	re := NewRetainedElement(unsafe.Pointer(obj), 0, 0, [4]int32{}, false, nil, 0, 3, "MenuItem", "编辑")
+	role, name := re.Descriptor()
+	if role != "MenuItem" || name != "编辑" {
+		t.Fatalf("Descriptor = (%q, %q), want the walk-time row identity", role, name)
+	}
+	blank := NewRetainedElement(unsafe.Pointer(obj), 0, 0, [4]int32{}, false, nil, 0, 4, "", "")
+	role, name = blank.Descriptor()
+	if role != "" || name != "" {
+		t.Fatalf("blank Descriptor = (%q, %q), want empty", role, name)
+	}
+	re.Release()
+	blank.Release()
+}
+
 func TestRetainedElementWalkHandoffBalanced(t *testing.T) {
 	// The second-walk crash's exact shape: the walker wraps the raw pointer
 	// into a RetainedElement and then releases its own reference
@@ -59,7 +75,7 @@ func TestRetainedElementWalkHandoffBalanced(t *testing.T) {
 	// exactly once — before the AddRef fix both owners dropped the walker's
 	// single reference and the store's release faulted on freed memory.
 	obj := newFakeCOM()
-	re := NewRetainedElement(unsafe.Pointer(obj), 0, 0, [4]int32{}, false, nil, 0, 0)
+	re := NewRetainedElement(unsafe.Pointer(obj), 0, 0, [4]int32{}, false, nil, 0, 0, "", "")
 	walkerRef := &element{ptr: unsafe.Pointer(obj)}
 	walkerRef.release()
 	if got := obj.releases; got != 1 {

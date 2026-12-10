@@ -7,14 +7,14 @@ import (
 	"fmt"
 	"maps"
 	"net/url"
+	"os"
 	"regexp"
 	"runtime"
+	"runtime/debug"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/dop251/goja"
-	"github.com/dop251/goja_nodejs/eventloop"
 	gbotmcp "github.com/liuy/gbot/pkg/mcp"
 	"github.com/liuy/gbot/pkg/tool"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -25,12 +25,13 @@ import (
 // purely an MCP client of it, local through the go-sdk's in-memory
 // transports, remote over streamable HTTP.
 //
-// Concurrency model: the JS-call closures and every promise callback run on
-// the VM's event-loop goroutine (goja is single-threaded); the engine call
-// runs on a worker goroutine as pure Go and its outcome lands back on the
-// loop through a timer the loop runs. The per-window observation state is
-// therefore touched only on the loop goroutine — at call time (element
-// binding) and at settle time (snapshot/revision binding) — with no lock.
+// Concurrency model: every native runs on the VM goroutine and blocks until
+// the engine answers; the engine's handlers run on transport goroutines, so
+// a blocking call cannot deadlock the loop. After each blocking call the
+// native probes the pending VM interrupt (reportInterrupt) so a
+// caller-driven interrupt that landed mid-call surfaces in every calling
+// context — a timer-callback frame would otherwise eat the InterruptedError
+// at the eventloop's discarded-error boundary.
 
 // platformSupportsLocal is the default platform gate: the engine's real
 // backend wiring only exists on windows (everywhere else engine.New builds
@@ -51,7 +52,6 @@ type Host struct {
 type HostOptions struct {
 	LocalEngine    func() (*mcp.Server, func() error, error)
 	ConnectTimeout time.Duration
-	RequestTimeout time.Duration
 	// Dial overrides the transport dial (tests inject fakes).
 	Dial func(ctx context.Context, d Desktop) (*mcp.ClientSession, transportCloser, string, error)
 	// Supported overrides the platform gate (nil → windows build): on a
@@ -69,7 +69,6 @@ func NewHost(opts HostOptions) *Host {
 	return &Host{r: New(Options{
 		LocalEngine:    opts.LocalEngine,
 		ConnectTimeout: opts.ConnectTimeout,
-		RequestTimeout: opts.RequestTimeout,
 		Dial:           opts.Dial,
 	}), supported: supported}
 }
@@ -78,15 +77,6 @@ func NewHost(opts HostOptions) *Host {
 // Instance.CuaShutdown ahead of the engine's own release.
 func (h *Host) Close() { h.r.Close() }
 
-// loopRunner is the slice of the repl's event loop the host needs: the
-// timer-driven settles. *eventloop.EventLoop satisfies it (a settle
-// scheduled after Terminate never runs — the same fate an unawaited promise
-// earns anyway).
-type loopRunner interface {
-	SetTimeout(fn func(vm *goja.Runtime), delay time.Duration) *eventloop.Timer
-	ClearTimeout(t *eventloop.Timer)
-}
-
 // scope is one VM's object graph: the goja handle/window objects belong to
 // exactly one runtime, so the memo caches are per scope while the
 // connection cache (host) is shared across sessions. Everything below is
@@ -94,46 +84,35 @@ type loopRunner interface {
 type scope struct {
 	host *Host
 	vm   *goja.Runtime
-	loop loopRunner
 	// ctxFn hands back the current Execute's context (it carries the image
 	// sink and the deadline). Called on the loop goroutine at call time.
 	ctxFn func() context.Context
-	// interruptReport surfaces a VM interrupt that lands in a settle
-	// boundary (Execute budget, Close, the terminate action) — RunString
-	// answers it as a return error the boundary would otherwise discard,
-	// leaving the caller empty output with no error. nil tolerated (tests
-	// without an output buffer).
+	// interruptReport surfaces a VM interrupt that landed while a blocking
+	// call was in flight; without it a timer-callback frame discards the
+	// InterruptedError and the run ends with output and no marker. nil
+	// tolerated (tests without an output buffer).
 	interruptReport func(reason string)
 
 	handles map[string]*goja.Object
 	windows map[string]*goja.Object
-
-	// pending counts in-flight calls. keepAlive is the noop timer holding
-	// the repl's Run-based loop open while it is above zero. It is scheduled
-	// through the VM's own setTimeout when available so its run-loop count
-	// rises synchronously at spawn time — the Go-side loop.SetTimeout
-	// defers that to an aux job, and a continuation resumed by a plain JS
-	// timer can observe the transient zero and exit the run loop before the
-	// aux lands, stranding the in-flight call. Loop-goroutine-only (spawn
-	// and settle run there).
-	pending   int
-	keepAlive *eventloop.Timer
 }
 
 // Install registers the `cua` global on vm. Runs on the loop goroutine
 // (registerGlobals calls this from loop.Run). interruptReport may be nil.
-func (h *Host) Install(vm *goja.Runtime, loop loopRunner, ctxFn func() context.Context, interruptReport func(reason string)) {
-	s := &scope{host: h, vm: vm, loop: loop, ctxFn: ctxFn, interruptReport: interruptReport,
+func (h *Host) Install(vm *goja.Runtime, ctxFn func() context.Context, interruptReport func(reason string)) {
+	s := &scope{host: h, vm: vm, ctxFn: ctxFn, interruptReport: interruptReport,
 		handles: map[string]*goja.Object{}, windows: map[string]*goja.Object{}}
 	obj := vm.NewObject()
 	_ = obj.Set("connect", func(call goja.FunctionCall) goja.Value {
-		// stringArg runs on the loop goroutine; only the dial moves to the
-		// worker.
+		// stringArg runs on the loop goroutine; only the dial blocks below.
 		url := s.stringArg(call, 0)
 		ctx := s.ctxFn()
-		promise, resolve, reject := s.vm.NewPromise()
-		s.spawn(nil, nil, resolve, reject, func() (*callOutcome, error) { return s.connectRun(url, ctx) })
-		return s.vm.ToValue(promise)
+		out, err := s.runCua(func() (outcome, error) { return s.connectRun(url, ctx) })
+		s.reportInterrupt()
+		if err != nil {
+			panic(s.vm.NewGoError(err))
+		}
+		return s.vm.ToValue(out.value)
 	})
 	_ = vm.Set("cua", obj)
 }
@@ -164,35 +143,32 @@ func remoteDesktop(raw string) (Desktop, error) {
 // binds the machine's own desktop (the in-process engine); a URL binds a
 // remote daemon's streamable-HTTP endpoint. The dial is eager and its
 // failure is the coded rejection — the caller re-connects, there is no
-// auto-reconnect.
-func (s *scope) connectRun(url string, ctx context.Context) (*callOutcome, error) {
+// auto-reconnect. It runs on the loop goroutine (the dial blocks it), so
+// the handle object is built and memoized directly.
+func (s *scope) connectRun(url string, ctx context.Context) (outcome, error) {
 	d := DefaultDesktops()[0]
 	if url != "" {
 		remote, err := remoteDesktop(url)
 		if err != nil {
-			return nil, err
+			return outcome{}, err
 		}
 		d = remote
 	} else if err := s.platformGate(); err != nil {
-		return nil, err
+		return outcome{}, err
 	}
 	if _, err := s.host.r.connFor(ctx, d); err != nil {
-		return nil, &codedError{translateError(err.Error())}
+		return outcome{}, &codedError{translateError(err.Error())}
 	}
-	// The handle object is built at settle time (finish): goja object
-	// construction is loop-goroutine-only, and this runs on the worker.
-	return &callOutcome{finish: func() any {
-		key := connectionKey(d)
-		if obj, ok := s.handles[key]; ok {
-			return obj
-		}
-		obj := s.makeHandle(d.Name, "connected", d.Host)
-		s.handles[key] = obj
-		return obj
-	}}, nil
+	key := connectionKey(d)
+	if obj, ok := s.handles[key]; ok {
+		return outcome{value: obj}, nil
+	}
+	obj := s.makeHandle(d.Name, "connected", d.Host)
+	s.handles[key] = obj
+	return outcome{value: obj}, nil
 }
 
-// makeHandle builds the per-desktop JS handle: identity fields, the async
+// makeHandle builds the per-desktop JS handle: identity fields, the blocking
 // methods, and the synchronous window() constructor.
 func (s *scope) makeHandle(name, status, host string) *goja.Object {
 	h := s.vm.NewObject()
@@ -200,68 +176,86 @@ func (s *scope) makeHandle(name, status, host string) *goja.Object {
 	_ = h.Set("status", status)
 	_ = h.Set("host", host)
 	d := Desktop{Name: name, Host: host}
-	_ = h.Set("apps", s.async(func(args []any, ctx context.Context) (*callOutcome, error) {
+	_ = h.Set("apps", s.syncMethod(func(args []any, ctx context.Context) (outcome, error) {
 		res, err := drive(ctx, s.host.r, d, "list_apps", nil)
 		if err != nil {
-			return nil, err
+			return outcome{}, err
 		}
 		apps, _ := res.structured["apps"].([]any)
-		return &callOutcome{value: append([]any{}, apps...)}, nil
+		return outcome{value: append([]any{}, apps...)}, nil
 	}))
-	_ = h.Set("windows", s.async(func(args []any, ctx context.Context) (*callOutcome, error) {
-		res, err := drive(ctx, s.host.r, d, "list_windows", map[string]any{"on_screen_only": false})
+	_ = h.Set("windows", s.syncMethod(func(args []any, ctx context.Context) (outcome, error) {
+		engineArgs := map[string]any{"on_screen_only": false}
+		sentExpect := false
+		if opts := optsArg(args, 0); opts != nil {
+			if q, ok := opts["expect"].(string); ok && q != "" {
+				engineArgs["expect"] = q
+				sentExpect = true
+			}
+			if n, ok := toFloat(opts["pid"]); ok && n > 0 {
+				engineArgs["pid"] = int64(n)
+			}
+			if a, ok := opts["app"].(string); ok && a != "" {
+				engineArgs["app"] = a
+			}
+			if b, ok := opts["on_screen_only"].(bool); ok {
+				engineArgs["on_screen_only"] = b
+			}
+		}
+		res, err := drive(ctx, s.host.r, d, "list_windows", engineArgs)
 		if err != nil {
-			return nil, err
+			return outcome{}, err
 		}
 		raw, ok := res.structured["windows"].([]any)
 		if !ok {
-			return nil, errors.New("DRIVER_ERROR: list_windows returned no structured windows")
+			return outcome{}, errors.New("DRIVER_ERROR: list_windows returned no structured windows")
+		}
+		// An array cannot carry metadata, so an expired expectation throws
+		// the coded verdict (translateError passes an already-coded text
+		// verbatim); on match the rows travel unchanged.
+		if sentExpect && res.structured["expect_matched"] == false {
+			return outcome{}, &codedError{fmt.Sprintf("EXPECT_TIMEOUT: %v (waited %v ms)",
+				res.structured["expect_reason"], res.structured["expect_waited_ms"])}
 		}
 		rows := make([]any, 0, len(raw))
 		for _, w := range raw {
-			m, ok := w.(map[string]any)
-			if !ok {
-				continue
+			if m, ok := w.(map[string]any); ok {
+				rows = append(rows, sugarWindowRow(m))
 			}
-			rows = append(rows, map[string]any{
-				"app":       m["app_name"],
-				"pid":       m["pid"],
-				"title":     m["title"],
-				"window_id": m["window_id"],
-				"on_screen": m["is_on_screen"],
-				"bounds":    m["bounds"],
-			})
 		}
-		return &callOutcome{value: rows}, nil
+		return outcome{value: rows}, nil
 	}))
-	_ = h.Set("start", s.async(func(args []any, ctx context.Context) (*callOutcome, error) {
+	_ = h.Set("start", s.syncMethod(func(args []any, ctx context.Context) (outcome, error) {
 		return s.launchRun(args, d, ctx)
 	}))
-	_ = h.Set("vision", s.async(func(args []any, ctx context.Context) (*callOutcome, error) {
+	_ = h.Set("vision", s.syncMethod(func(args []any, ctx context.Context) (outcome, error) {
 		res, err := drive(ctx, s.host.r, d, "get_desktop_state", nil)
 		if err != nil {
-			return nil, err
+			return outcome{}, err
 		}
-		return &callOutcome{sunk: sinkImages(ctx, res.images)}, nil
+		return outcome{sunk: sinkImages(ctx, res.images)}, nil
 	}))
-	_ = h.Set("cursor", s.async(func(args []any, ctx context.Context) (*callOutcome, error) {
+	_ = h.Set("cursor", s.syncMethod(func(args []any, ctx context.Context) (outcome, error) {
 		res, err := drive(ctx, s.host.r, d, "get_cursor_position", nil)
 		if err != nil {
-			return nil, err
+			return outcome{}, err
 		}
-		return &callOutcome{value: res.structured}, nil
+		return outcome{value: res.structured}, nil
 	}))
-	_ = h.Set("screenSize", s.async(func(args []any, ctx context.Context) (*callOutcome, error) {
+	_ = h.Set("screenSize", s.syncMethod(func(args []any, ctx context.Context) (outcome, error) {
 		res, err := drive(ctx, s.host.r, d, "get_screen_size", nil)
 		if err != nil {
-			return nil, err
+			return outcome{}, err
 		}
-		return &callOutcome{value: res.structured}, nil
+		return outcome{value: res.structured}, nil
 	}))
 	_ = h.Set("window", func(call goja.FunctionCall) goja.Value {
 		return s.windowObject(d, s.numArg(call.Argument(0)), s.numArg(call.Argument(1)))
 	})
-	_ = h.Set("stop", s.async(func(args []any, ctx context.Context) (*callOutcome, error) {
+	_ = h.Set("stop", s.syncMethod(func(args []any, ctx context.Context) (outcome, error) {
+		if len(args) < 1 {
+			return outcome{}, errors.New("stop needs a pid, e.g. d.stop(4242)")
+		}
 		pid, _ := toFloat(args[0])
 		engineArgs := map[string]any{"pid": uint32(pid)}
 		if len(args) > 1 {
@@ -271,16 +265,17 @@ func (s *scope) makeHandle(name, status, host string) *goja.Object {
 		}
 		res, err := drive(ctx, s.host.r, d, "stop_app", engineArgs)
 		if err != nil {
-			return nil, err
+			return outcome{}, err
 		}
-		return &callOutcome{value: map[string]any{"dispatched": true, "detail": res.text}}, nil
+		return outcome{value: res.text}, nil
 	}))
 	return h
 }
 
 // launchArgs maps the harness's launch surface onto launch_app's schema:
 // exactly one target key, resolved once (a path-shaped target wins over
-// opts.path), plus the window-wait controls.
+// opts.path), plus the window-wait controls. The resolve budget is
+// engine-owned — the JS surface carries no timeout knob.
 func launchArgs(target string, opts map[string]any) map[string]any {
 	args := map[string]any{}
 	str := func(key string) string {
@@ -321,15 +316,15 @@ func launchArgs(target string, opts map[string]any) map[string]any {
 		expectWindow = v
 	}
 	args["expect_window"] = expectWindow
-	if ms, ok := toFloat(opts["resolveTimeoutMs"]); ok && ms > 0 {
-		args["resolve_timeout_ms"] = int64(ms)
-	}
 	return args
 }
 
 var pathRe = regexp.MustCompile(`^([A-Za-z]:\\|\\\\)`)
 
-func (s *scope) launchRun(args []any, d Desktop, ctx context.Context) (*callOutcome, error) {
+func (s *scope) launchRun(args []any, d Desktop, ctx context.Context) (outcome, error) {
+	if len(args) < 1 {
+		return outcome{}, errors.New("start needs a target: an app name or path, e.g. d.start('notepad')")
+	}
 	target, _ := args[0].(string)
 	var opts map[string]any
 	if len(args) > 1 {
@@ -340,13 +335,22 @@ func (s *scope) launchRun(args []any, d Desktop, ctx context.Context) (*callOutc
 	}
 	res, err := drive(ctx, s.host.r, d, "start_app", launchArgs(target, opts))
 	if err != nil {
-		return nil, err
+		return outcome{}, err
 	}
 	v := res.structured
 	windows, ok := v["windows"].([]any)
 	if !ok {
 		windows = []any{}
 	}
+	// The verdict's rows use the same sugar projection as d.windows(), so
+	// an agent reads on_screen/minimized/z_index identically on both paths.
+	sugared := make([]any, 0, len(windows))
+	for _, w := range windows {
+		if m, ok := w.(map[string]any); ok {
+			sugared = append(sugared, sugarWindowRow(m))
+		}
+	}
+	windows = sugared
 	verdict := map[string]any{
 		"ok":      v["ok"] == true,
 		"pid":     v["pid"],
@@ -365,7 +369,7 @@ func (s *scope) launchRun(args []any, d Desktop, ctx context.Context) (*callOutc
 			verdict["original_pid"] = orig
 		}
 	}
-	return &callOutcome{value: verdict}, nil
+	return outcome{value: verdict}, nil
 }
 
 // ── window handles ───────────────────────────────────────────────────────────
@@ -373,12 +377,9 @@ func (s *scope) launchRun(args []any, d Desktop, ctx context.Context) (*callOutc
 // windowState is one window's observation state: the snapshot id and tree
 // revision every element action sends, so a stale index surfaces as a coded
 // STALE_ELEMENT instead of a wrong click. pid/windowID are fixed at
-// construction; the mutable triple is guarded by mu because the settle
-// side writes it on the loop goroutine while a worker's element binding
-// reads it.
+// construction; the mutable triple is written and read only on the loop
+// goroutine (natives block on it, nothing else touches it).
 type windowState struct {
-	mu sync.Mutex
-
 	desktop    Desktop
 	pid        uint32
 	windowID   uint64
@@ -387,8 +388,8 @@ type windowState struct {
 	title      string
 }
 
-// obsUpdate is the observation delta a worker produced; the settle callback
-// applies it before the promise resolves.
+// obsUpdate is the observation delta a call produced; the native applies it
+// to the window state + the JS object before returning the value.
 type obsUpdate struct {
 	snapshotID string
 	revision   float64
@@ -406,165 +407,121 @@ func (s *scope) windowObject(d Desktop, pid, wid float64) *goja.Object {
 	w := s.vm.NewObject()
 	_ = w.Set("pid", pid)
 	_ = w.Set("window_id", wid)
-	_ = w.Set("tree", s.windowAsync(st, w, s.treeRun))
-	_ = w.Set("vision", s.windowAsync(st, w, s.windowVisionRun))
-	_ = w.Set("click", s.windowAsync(st, w, s.clickRun))
-	_ = w.Set("type", s.windowAsync(st, w, s.typeRun))
-	_ = w.Set("setValue", s.windowAsync(st, w, s.setValueRun))
-	_ = w.Set("key", s.windowAsync(st, w, s.keyRun))
-	_ = w.Set("hotkey", s.windowAsync(st, w, s.hotkeyRun))
-	_ = w.Set("scroll", s.windowAsync(st, w, s.scrollRun))
-	_ = w.Set("zoom", s.windowAsync(st, w, s.zoomRun))
-	_ = w.Set("drag", s.windowAsync(st, w, s.dragRun))
-	_ = w.Set("toFront", s.windowAsync(st, w, s.toFrontRun))
+	_ = w.Set("tree", s.windowSync(st, w, s.treeRun))
+	_ = w.Set("vision", s.windowSync(st, w, s.windowVisionRun))
+	_ = w.Set("click", s.windowSync(st, w, s.clickRun))
+	_ = w.Set("type", s.windowSync(st, w, s.typeRun))
+	_ = w.Set("setValue", s.windowSync(st, w, s.setValueRun))
+	_ = w.Set("key", s.windowSync(st, w, s.keyRun))
+	_ = w.Set("hotkey", s.windowSync(st, w, s.hotkeyRun))
+	_ = w.Set("scroll", s.windowSync(st, w, s.scrollRun))
+	_ = w.Set("zoom", s.windowSync(st, w, s.zoomRun))
+	_ = w.Set("drag", s.windowSync(st, w, s.dragRun))
+	_ = w.Set("toFront", s.windowSync(st, w, s.toFrontRun))
 	s.windows[key] = w
 	return w
 }
 
-// windowAsync wraps one window method: the closure exports the arguments on
-// the loop goroutine, the body runs on a worker, and the settle applies the
-// observation delta to st + the JS object before the promise resolves.
-func (s *scope) windowAsync(st *windowState, obj *goja.Object,
-	run func(args []any, st *windowState, ctx context.Context) (*callOutcome, error)) func(goja.FunctionCall) goja.Value {
-	return func(call goja.FunctionCall) goja.Value {
-		args := s.exportArgs(call)
-		ctx := s.ctxFn()
-		promise, resolve, reject := s.vm.NewPromise()
-		s.spawn(st, obj, resolve, reject, func() (*callOutcome, error) { return run(args, st, ctx) })
-		return s.vm.ToValue(promise)
-	}
-}
-
-// ── the async machinery ──────────────────────────────────────────────────────
+// ── the sync plumbing ────────────────────────────────────────────────────────
 
 // sunkImage is one image block normalized for the repl evidence queue.
 type sunkImage struct{ mime, data string }
 
-// callOutcome is what a worker hands back to the loop: the resolved value,
-// the images for the evidence queue, and the observation delta to apply.
-// finish, when non-nil, produces the resolved value at settle time — it runs
-// on the loop goroutine, which is the only place a goja object may be built
-// (connect's handle).
-type callOutcome struct {
-	value  any
-	sunk   []sunkImage
-	bind   *obsUpdate
-	finish func() any
+// outcome is one native's result: the JS value, the images for the
+// evidence queue, the observation delta to apply.
+type outcome struct {
+	value any
+	sunk  []sunkImage
+	bind  *obsUpdate
 }
 
-// async wraps a desktop-level method: export the JS arguments on the loop
-// goroutine, run the body on a worker, settle the promise on the loop.
-func (s *scope) async(fn func(args []any, ctx context.Context) (*callOutcome, error)) func(goja.FunctionCall) goja.Value {
-	return func(call goja.FunctionCall) goja.Value {
-		args := s.exportArgs(call)
-		ctx := s.ctxFn()
-		promise, resolve, reject := s.vm.NewPromise()
-		s.spawn(nil, nil, resolve, reject, func() (*callOutcome, error) { return fn(args, ctx) })
-		return s.vm.ToValue(promise)
-	}
-}
-
-// keepAliveTTL bounds the noop timer holding the repl's Run-based loop open
-// while a cua call is in flight. It only has to outlive the longest Execute
-// (@timeout caps at 10 min) and RunHook dispatch; if bookkeeping ever lost a
-// clear, the TTL — not a hang — would be the failure mode.
-const keepAliveTTL = 20 * time.Minute
-
-// spawn runs the body on a worker goroutine and settles its promise on the
-// loop goroutine. Two mechanics make this work with the repl's Run-based
-// event loop (whose run only pumps while a timer is pending):
-//   - a noop keep-alive timer holds the loop open from call time until the
-//     last settle, so the engine call never strands a suspended `await`;
-//   - the settle pumps a top-level boundary after resolving, because goja
-//     runs a promise's awaiter only when control next crosses back into the
-//     runtime — resolution from Go alone leaves the continuation queued.
-func (s *scope) spawn(st *windowState, obj *goja.Object, resolve, reject func(reason any) error, fn func() (*callOutcome, error)) {
-	// All bookkeeping below runs on the loop goroutine (this closure, the
-	// settle timers, the keep-alive noop) — no lock.
-	s.pending++
-	if s.keepAlive == nil {
-		// Prefer the VM's own setTimeout: the eventloop's JS-side schedule
-		// increments its run-loop count synchronously here, so the loop
-		// cannot exit on a transient zero between a resumed continuation and
-		// the aux job a Go-side SetTimeout would defer the count to.
-		if setTimeout, ok := goja.AssertFunction(s.vm.Get("setTimeout")); ok {
-			noop := func(goja.FunctionCall) goja.Value { return goja.Undefined() }
-			if val, callErr := setTimeout(goja.Undefined(), s.vm.ToValue(noop), s.vm.ToValue(keepAliveTTL.Milliseconds())); callErr == nil && val != nil {
-				timer, _ := val.Export().(*eventloop.Timer)
-				s.keepAlive = timer
-			}
-		}
-		if s.keepAlive == nil {
-			s.keepAlive = s.loop.SetTimeout(func(*goja.Runtime) {}, keepAliveTTL)
-		}
-	}
-	go func() {
-		out, err := guarded(fn)
-		s.loop.SetTimeout(func(vm *goja.Runtime) {
-			s.pending--
-			if err != nil {
-				_ = reject(vm.NewGoError(err))
-			} else {
-				_ = resolve(s.settle(out, st, obj))
-			}
-			// The boundary that runs the awaiter. A pending VM interrupt
-			// (Execute budget, Close, the terminate action) surfaces HERE as
-			// RunString's return error: the run is over either way, but
-			// discarding it left the caller empty output with no error
-			// (a flow whose output vanished with no error died exactly this
-			// way).
-			if _, runErr := vm.RunString("0"); runErr != nil {
-				if _, interrupted := runErr.(*goja.InterruptedError); interrupted &&
-					s.interruptReport != nil && s.ctxFn().Err() == nil {
-					// A budget/cancel interrupt is reported by Session's
-					// deadline marker against its own ctx; report only the
-					// caller-driven ones (Close, terminate) whose shape the
-					// session cannot see.
-					s.interruptReport(runErr.Error())
-				}
-			}
-			if s.pending == 0 && s.keepAlive != nil {
-				s.loop.ClearTimeout(s.keepAlive)
-				s.keepAlive = nil
-			}
-		}, 0)
-	}()
-}
-
-// guarded recovers a panicking worker body (a Dial that panics unwinds
-// here): the SDK runs engine handlers on async goroutines and the worker is
-// bare, so an unrecovered panic would kill the daemon. The panic surfaces
-// as the same coded rejection any other failure produces.
-func guarded(fn func() (*callOutcome, error)) (out *callOutcome, err error) {
+// runCua is the guarded body: a panicking call (a Dial that panics unwinds
+// here) surfaces as the same coded rejection any other failure produces —
+// an unrecovered panic on the loop goroutine would kill the daemon.
+func (s *scope) runCua(fn func() (outcome, error)) (out outcome, err error) {
 	defer func() {
 		if p := recover(); p != nil {
-			out, err = nil, &codedError{fmt.Sprintf("DRIVER_ERROR: cua internal error: %v", p)}
+			msg := fmt.Sprintf("DRIVER_ERROR: cua internal error: %v", p)
+			// A recovered panic carries no stack; the flag turns the coded
+			// error into a full trace for diagnosing the host-side panic
+			// class from the repl surface alone.
+			if os.Getenv("GBOT_DEBUG_PANIC_STACK") == "1" {
+				msg += "\n" + string(debug.Stack())
+			}
+			out, err = outcome{}, &codedError{msg}
 		}
 	}()
 	return fn()
 }
 
-// settle drains the outcome into the session: images into the evidence
-// queue (nil when this Execute collects none), the observation delta into
-// the window state, then the resolved value. Runs on the loop goroutine.
-func (s *scope) settle(out *callOutcome, st *windowState, obj *goja.Object) any {
-	sink := tool.ImageSinkFrom(s.ctxFn())
-	for _, img := range out.sunk {
-		sink.AddImage(img.mime, img.data)
+// syncMethod wraps one desktop-level method: export the JS arguments on the
+// loop goroutine, run the body inline (it blocks until the engine answers),
+// sink its images, return the value.
+func (s *scope) syncMethod(run func(args []any, ctx context.Context) (outcome, error)) func(goja.FunctionCall) goja.Value {
+	return func(call goja.FunctionCall) goja.Value {
+		args := s.exportArgs(call)
+		ctx := s.ctxFn()
+		out, err := s.runCua(func() (outcome, error) { return run(args, ctx) })
+		s.reportInterrupt()
+		if err != nil {
+			panic(s.vm.NewGoError(err))
+		}
+		if sink := tool.ImageSinkFrom(ctx); sink != nil {
+			for _, img := range out.sunk {
+				sink.AddImage(img.mime, img.data)
+			}
+		}
+		return s.vm.ToValue(out.value)
 	}
-	if out.bind != nil && st != nil {
-		applyBind(st, out.bind, obj)
+}
+
+// windowSync wraps one window method: the closure exports the arguments,
+// runs the body inline, and applies the observation delta to st + the JS
+// object before returning the value.
+func (s *scope) windowSync(st *windowState, obj *goja.Object,
+	run func(args []any, st *windowState, ctx context.Context) (outcome, error)) func(goja.FunctionCall) goja.Value {
+	return func(call goja.FunctionCall) goja.Value {
+		args := s.exportArgs(call)
+		ctx := s.ctxFn()
+		out, err := s.runCua(func() (outcome, error) { return run(args, st, ctx) })
+		s.reportInterrupt()
+		if err != nil {
+			panic(s.vm.NewGoError(err))
+		}
+		if sink := tool.ImageSinkFrom(ctx); sink != nil {
+			for _, img := range out.sunk {
+				sink.AddImage(img.mime, img.data)
+			}
+		}
+		if out.bind != nil {
+			applyBind(st, out.bind, obj)
+		}
+		return s.vm.ToValue(out.value)
 	}
-	if out.finish != nil {
-		return out.finish()
+}
+
+// reportInterrupt probes the pending VM interrupt after a blocking call
+// returned, with the settle-probe condition kept verbatim: caller-driven
+// interrupts (Close, terminate — ctxFn().Err() == nil) are written through
+// interruptReport because the session cannot see their shape; budget/cancel
+// interrupts are reported by Session against its own ctx. goja never clears
+// the flag when it fires, so after the probe the pending interrupt still
+// unwinds the caller's frames at the next JS step — execution does not
+// resume past the interrupt.
+func (s *scope) reportInterrupt() {
+	if _, runErr := s.vm.RunString("0"); runErr != nil {
+		if _, interrupted := runErr.(*goja.InterruptedError); interrupted &&
+			s.interruptReport != nil && s.ctxFn().Err() == nil {
+			// A budget/cancel interrupt is reported by Session's deadline
+			// marker against its own ctx; report only the caller-driven ones
+			// (Close, terminate) whose shape the session cannot see.
+			s.interruptReport(runErr.Error())
+		}
 	}
-	return out.value
 }
 
 // applyBind updates the window's observation state and the JS face's name.
 func applyBind(st *windowState, u *obsUpdate, obj *goja.Object) {
-	st.mu.Lock()
-	defer st.mu.Unlock()
 	if u.snapshotID != "" {
 		st.snapshotID = u.snapshotID
 	}
@@ -629,7 +586,7 @@ func optsArg(args []any, i int) map[string]any {
 	return m
 }
 
-// ── worker side (pure Go — no goja values cross this line) ──────────────────
+// ── call bodies (pure Go over the exported args) ─────────────────────────────
 
 // engineResult is one parsed tools/call response.
 type engineResult struct {
@@ -724,14 +681,12 @@ func isAllBase64(data []byte) bool {
 	return true
 }
 
-// ── window method bodies (worker side; st is read here only through the
-// args the loop-goroutine closure already prepared — see windowAsync) ────────
+// ── window method bodies (st is loop-goroutine-only state; the body runs on
+// the same goroutine between JS steps) ────────────────────────────────────────
 
 // boundElement is the element argument prepared from the window's latest
 // observation. NO_OBSERVATION before any bind.
 func (st *windowState) boundElement(target float64) (map[string]any, error) {
-	st.mu.Lock()
-	defer st.mu.Unlock()
 	if st.snapshotID == "" || st.revision == 0 {
 		return nil, errors.New("NO_OBSERVATION: no observation state for this window — call tree() or vision() first")
 	}
@@ -741,11 +696,14 @@ func (st *windowState) boundElement(target float64) (map[string]any, error) {
 	}, nil
 }
 
-func (s *scope) treeRun(args []any, st *windowState, ctx context.Context) (*callOutcome, error) {
+func (s *scope) treeRun(args []any, st *windowState, ctx context.Context) (outcome, error) {
 	extra := map[string]any{}
 	if opts := optsArg(args, 0); opts != nil {
 		if q, ok := opts["query"].(string); ok && q != "" {
 			extra["query"] = q
+		}
+		if q, ok := opts["expect"].(string); ok && q != "" {
+			extra["expect"] = q
 		}
 		if n, ok := toFloat(opts["maxElements"]); ok {
 			extra["max_elements"] = int64(n)
@@ -758,7 +716,7 @@ func (s *scope) treeRun(args []any, st *windowState, ctx context.Context) (*call
 	maps.Copy(full, extra)
 	res, err := drive(ctx, s.host.r, st.desktop, "get_window_state", full)
 	if err != nil {
-		return nil, err
+		return outcome{}, err
 	}
 	bind := bindFrom(res.structured)
 	if bind.snapshotID == "" {
@@ -769,9 +727,9 @@ func (s *scope) treeRun(args []any, st *windowState, ctx context.Context) (*call
 		}
 	}
 	if bind.snapshotID == "" {
-		return nil, errors.New("DRIVER_ERROR: get_window_state response carries no snapshot_id — cannot bind element actions")
+		return outcome{}, errors.New("DRIVER_ERROR: get_window_state response carries no snapshot_id — cannot bind element actions")
 	}
-	return &callOutcome{value: res.text, bind: bind}, nil
+	return outcome{value: res.text, bind: bind}, nil
 }
 
 var headerRe = regexp.MustCompile(`snapshot_id=(s[0-9a-f]{8})\s+ui_tree_revision=(\d+)`)
@@ -800,14 +758,14 @@ func bindFrom(structured map[string]any) *obsUpdate {
 	return u
 }
 
-func (s *scope) windowVisionRun(_ []any, st *windowState, ctx context.Context) (*callOutcome, error) {
+func (s *scope) windowVisionRun(_ []any, st *windowState, ctx context.Context) (outcome, error) {
 	res, err := drive(ctx, s.host.r, st.desktop, "get_window_state", map[string]any{
 		"pid": st.pid, "window_id": st.windowID, "include_accessibility_tree": false,
 	})
 	if err != nil {
-		return nil, err
+		return outcome{}, err
 	}
-	return &callOutcome{sunk: sinkImages(ctx, res.images), bind: bindFrom(res.structured)}, nil
+	return outcome{sunk: sinkImages(ctx, res.images), bind: bindFrom(res.structured)}, nil
 }
 
 // clickArgs resolves the click target at call time: a row number bound to
@@ -846,10 +804,13 @@ func mustNumber(v any) float64 {
 	return f
 }
 
-func (s *scope) clickRun(args []any, st *windowState, ctx context.Context) (*callOutcome, error) {
+func (s *scope) clickRun(args []any, st *windowState, ctx context.Context) (outcome, error) {
+	if len(args) < 1 {
+		return outcome{}, errors.New("click needs a target: an element index or {x, y}")
+	}
 	full, err := clickArgs(st, args[0])
 	if err != nil {
-		return nil, err
+		return outcome{}, err
 	}
 	if opts := optsArg(args, 1); opts != nil {
 		if v, ok := opts["button"].(string); ok && v != "" {
@@ -864,12 +825,15 @@ func (s *scope) clickRun(args []any, st *windowState, ctx context.Context) (*cal
 	}
 	res, err := drive(ctx, s.host.r, st.desktop, "click", full)
 	if err != nil {
-		return nil, err
+		return outcome{}, err
 	}
-	return &callOutcome{value: res.text, bind: bindFrom(res.structured)}, nil
+	return outcome{value: res.text, bind: bindFrom(res.structured)}, nil
 }
 
-func (s *scope) typeRun(args []any, st *windowState, ctx context.Context) (*callOutcome, error) {
+func (s *scope) typeRun(args []any, st *windowState, ctx context.Context) (outcome, error) {
+	if len(args) < 2 {
+		return outcome{}, errors.New("type needs (target, text), e.g. w.type(3, 'hello')")
+	}
 	target := args[0]
 	text, _ := args[1].(string)
 	button := ""
@@ -882,7 +846,7 @@ func (s *scope) typeRun(args []any, st *windowState, ctx context.Context) (*call
 		// did not already have.
 		el, err := st.boundElement(mustNumber(target))
 		if err != nil {
-			return nil, err
+			return outcome{}, err
 		}
 		clickFull := map[string]any{"pid": st.pid, "window_id": st.windowID}
 		maps.Copy(clickFull, el)
@@ -890,42 +854,48 @@ func (s *scope) typeRun(args []any, st *windowState, ctx context.Context) (*call
 			clickFull["button"] = button
 		}
 		if _, err := drive(ctx, s.host.r, st.desktop, "click", clickFull); err != nil {
-			return nil, err
+			return outcome{}, err
 		}
 		full := map[string]any{"pid": st.pid, "window_id": st.windowID, "text": text}
 		maps.Copy(full, el)
 		res, err := drive(ctx, s.host.r, st.desktop, "type_text", full)
 		if err != nil {
-			return nil, err
+			return outcome{}, err
 		}
-		return &callOutcome{value: res.text, bind: bindFrom(res.structured)}, nil
+		return outcome{value: res.text, bind: bindFrom(res.structured)}, nil
 	}
 	res, err := drive(ctx, s.host.r, st.desktop, "type_text", map[string]any{
 		"pid": st.pid, "window_id": st.windowID, "text": text,
 	})
 	if err != nil {
-		return nil, err
+		return outcome{}, err
 	}
-	return &callOutcome{value: res.text, bind: bindFrom(res.structured)}, nil
+	return outcome{value: res.text, bind: bindFrom(res.structured)}, nil
 }
 
-func (s *scope) setValueRun(args []any, st *windowState, ctx context.Context) (*callOutcome, error) {
+func (s *scope) setValueRun(args []any, st *windowState, ctx context.Context) (outcome, error) {
+	if len(args) < 2 {
+		return outcome{}, errors.New("setValue needs (target, value), e.g. w.setValue(3, 'text')")
+	}
 	target, _ := toFloat(args[0])
 	value, _ := args[1].(string)
 	el, err := st.boundElement(target)
 	if err != nil {
-		return nil, err
+		return outcome{}, err
 	}
 	full := map[string]any{"pid": st.pid, "window_id": st.windowID, "value": value}
 	maps.Copy(full, el)
 	res, err := drive(ctx, s.host.r, st.desktop, "set_value", full)
 	if err != nil {
-		return nil, err
+		return outcome{}, err
 	}
-	return &callOutcome{value: res.text, bind: bindFrom(res.structured)}, nil
+	return outcome{value: res.text, bind: bindFrom(res.structured)}, nil
 }
 
-func (s *scope) keyRun(args []any, st *windowState, ctx context.Context) (*callOutcome, error) {
+func (s *scope) keyRun(args []any, st *windowState, ctx context.Context) (outcome, error) {
+	if len(args) < 1 {
+		return outcome{}, errors.New("key needs a key name, e.g. w.key('enter')")
+	}
 	key, _ := args[0].(string)
 	full := map[string]any{"pid": st.pid, "window_id": st.windowID, "key": key}
 	if opts := optsArg(args, 1); opts != nil {
@@ -935,33 +905,39 @@ func (s *scope) keyRun(args []any, st *windowState, ctx context.Context) (*callO
 		if el, ok := toFloat(opts["element"]); ok {
 			bound, err := st.boundElement(el)
 			if err != nil {
-				return nil, err
+				return outcome{}, err
 			}
 			maps.Copy(full, bound)
 		}
 	}
 	res, err := drive(ctx, s.host.r, st.desktop, "press_key", full)
 	if err != nil {
-		return nil, err
+		return outcome{}, err
 	}
-	return &callOutcome{value: res.text, bind: bindFrom(res.structured)}, nil
+	return outcome{value: res.text, bind: bindFrom(res.structured)}, nil
 }
 
-func (s *scope) hotkeyRun(args []any, st *windowState, ctx context.Context) (*callOutcome, error) {
+func (s *scope) hotkeyRun(args []any, st *windowState, ctx context.Context) (outcome, error) {
+	if len(args) < 1 {
+		return outcome{}, errors.New("hotkey needs at least two keys, e.g. w.hotkey(['ctrl','s'])")
+	}
 	keys, _ := args[0].([]any)
 	if len(keys) < 2 {
-		return nil, errors.New("hotkey needs at least two keys, e.g. await w.hotkey(['ctrl','s'])")
+		return outcome{}, errors.New("hotkey needs at least two keys, e.g. w.hotkey(['ctrl','s'])")
 	}
 	res, err := drive(ctx, s.host.r, st.desktop, "hotkey", map[string]any{
 		"pid": st.pid, "window_id": st.windowID, "keys": keys,
 	})
 	if err != nil {
-		return nil, err
+		return outcome{}, err
 	}
-	return &callOutcome{value: res.text, bind: bindFrom(res.structured)}, nil
+	return outcome{value: res.text, bind: bindFrom(res.structured)}, nil
 }
 
-func (s *scope) scrollRun(args []any, st *windowState, ctx context.Context) (*callOutcome, error) {
+func (s *scope) scrollRun(args []any, st *windowState, ctx context.Context) (outcome, error) {
+	if len(args) < 1 {
+		return outcome{}, errors.New("scroll needs a direction: up/down/left/right")
+	}
 	direction, _ := args[0].(string)
 	amount := 3.0
 	if len(args) > 1 {
@@ -977,7 +953,7 @@ func (s *scope) scrollRun(args []any, st *windowState, ctx context.Context) (*ca
 		if el, ok := toFloat(opts["element"]); ok {
 			bound, err := st.boundElement(el)
 			if err != nil {
-				return nil, err
+				return outcome{}, err
 			}
 			maps.Copy(full, bound)
 		} else if x, ok := toFloat(opts["x"]); ok {
@@ -988,12 +964,12 @@ func (s *scope) scrollRun(args []any, st *windowState, ctx context.Context) (*ca
 	}
 	res, err := drive(ctx, s.host.r, st.desktop, "scroll", full)
 	if err != nil {
-		return nil, err
+		return outcome{}, err
 	}
-	return &callOutcome{value: res.text, bind: bindFrom(res.structured)}, nil
+	return outcome{value: res.text, bind: bindFrom(res.structured)}, nil
 }
 
-func (s *scope) zoomRun(args []any, st *windowState, ctx context.Context) (*callOutcome, error) {
+func (s *scope) zoomRun(args []any, st *windowState, ctx context.Context) (outcome, error) {
 	num := func(i int) float64 {
 		if i < len(args) {
 			v, _ := toFloat(args[i])
@@ -1006,16 +982,16 @@ func (s *scope) zoomRun(args []any, st *windowState, ctx context.Context) (*call
 		"x1": num(0), "y1": num(1), "x2": num(2), "y2": num(3),
 	})
 	if err != nil {
-		return nil, err
+		return outcome{}, err
 	}
-	return &callOutcome{value: res.text, sunk: sinkImages(ctx, res.images)}, nil
+	return outcome{value: res.text, sunk: sinkImages(ctx, res.images)}, nil
 }
 
 // dragRun maps w.drag(fromX, fromY, toX, toY, opts?) onto the drag tool. The
 // coordinates speak the same delivered-screenshot pixels w.click({x, y})
 // does — the engine's BitmapToScreen does the window-local→screen mapping,
 // the handle forwards them untouched.
-func (s *scope) dragRun(args []any, st *windowState, ctx context.Context) (*callOutcome, error) {
+func (s *scope) dragRun(args []any, st *windowState, ctx context.Context) (outcome, error) {
 	coord := func(i int) (float64, bool) {
 		if i < len(args) {
 			return toFloat(args[i])
@@ -1027,7 +1003,7 @@ func (s *scope) dragRun(args []any, st *windowState, ctx context.Context) (*call
 	tx, ok3 := coord(2)
 	ty, ok4 := coord(3)
 	if !ok1 || !ok2 || !ok3 || !ok4 {
-		return nil, &codedError{"invalid_arguments: drag needs fromX, fromY, toX, toY numbers"}
+		return outcome{}, &codedError{"invalid_arguments: drag needs fromX, fromY, toX, toY numbers"}
 	}
 	full := map[string]any{
 		"pid": st.pid, "window_id": st.windowID,
@@ -1052,9 +1028,9 @@ func (s *scope) dragRun(args []any, st *windowState, ctx context.Context) (*call
 	}
 	res, err := drive(ctx, s.host.r, st.desktop, "drag", full)
 	if err != nil {
-		return nil, err
+		return outcome{}, err
 	}
-	return &callOutcome{value: res.text, bind: bindFrom(res.structured)}, nil
+	return outcome{value: res.text, bind: bindFrom(res.structured)}, nil
 }
 
 // ── toFront: the one handle method whose tool consumes a raw hwnd ────────────
@@ -1073,12 +1049,12 @@ var staleHwndRe = regexp.MustCompile(`hwnd 0x[0-9a-fA-F]+ is not a valid window`
 // IsWindow-true set, so no row means the window is gone and the tool's
 // refusal stands verbatim. No retries beyond that single re-resolve, no
 // substitution of another window.
-func (s *scope) toFrontRun(_ []any, st *windowState, ctx context.Context) (*callOutcome, error) {
+func (s *scope) toFrontRun(_ []any, st *windowState, ctx context.Context) (outcome, error) {
 	hwnd := st.windowID
 	if hwnd == 0 {
 		id, err := s.resolveWindowID(ctx, st, 0)
 		if err != nil {
-			return nil, err
+			return outcome{}, err
 		}
 		hwnd = id
 	}
@@ -1089,9 +1065,9 @@ func (s *scope) toFrontRun(_ []any, st *windowState, ctx context.Context) (*call
 		}
 	}
 	if err != nil {
-		return nil, err
+		return outcome{}, err
 	}
-	return &callOutcome{value: res.text}, nil
+	return outcome{value: res.text}, nil
 }
 
 // resolveWindowID resolves one top-level hwnd out of a fresh list_windows
@@ -1179,4 +1155,19 @@ var codedPatterns = []struct {
 	{regexp.MustCompile(`window_target_not_found|belongs to pid|No window with window_id|window_id \d+ is closed|is not a valid window`), "WINDOW_GONE"},
 	{regexp.MustCompile(`screenshot_context_missing|No screenshot frame`), "NO_SCREENSHOT"},
 	{regexp.MustCompile(`foreground_unavailable|foreign window holds the foreground`), "FOREGROUND_UNAVAILABLE"},
+}
+
+// sugarWindowRow projects an engine window record onto the handle-surface
+// row shape: app/pid/title/window_id/on_screen/minimized/z_index/bounds.
+func sugarWindowRow(m map[string]any) map[string]any {
+	return map[string]any{
+		"app":       m["app_name"],
+		"pid":       m["pid"],
+		"title":     m["title"],
+		"window_id": m["window_id"],
+		"on_screen": m["is_on_screen"],
+		"minimized": m["minimized"],
+		"z_index":   m["z_index"],
+		"bounds":    m["bounds"],
+	}
 }

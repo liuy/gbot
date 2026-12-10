@@ -61,7 +61,15 @@ func SetPatternValue(host uint64, e *RetainedElement, idx int, v string) (string
 			}
 			return &uiaError{"RangeValuePattern.SetValue failed"}
 		}
-		return &uiaError{"set_value: element [" + strconv.Itoa(idx) + "] does not implement " +
+		desc := "element [" + strconv.Itoa(idx) + "]"
+		if role, name := e.Descriptor(); role != "" {
+			desc = "element [" + strconv.Itoa(idx) + "] (" + role
+			if name != "" {
+				desc += " " + strconv.Quote(name)
+			}
+			desc += ")"
+		}
+		return &uiaError{"set_value: " + desc + " does not implement " +
 			"ValuePattern or RangeValuePattern. For controls with TogglePattern (CheckBox) " +
 			"or SelectionItemPattern (RadioButton / ComboBoxItem), use the `click` tool instead."}
 	})

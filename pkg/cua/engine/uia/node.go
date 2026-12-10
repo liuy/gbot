@@ -44,9 +44,13 @@ type RetainedElement struct {
 
 	// hostHwnd / index are the walk context: SetValueRoute's UWP bypass is
 	// keyed by the walked window and the neither-pattern refusal names the
-	// row index.
+	// row index. role / name are the walk-time row identity: the refusals
+	// name what the index actually resolved to, so a mis-targeted action is
+	// diagnosable from the error alone.
 	hostHwnd uint64
 	index    int
+	role     string
+	name     string
 }
 
 // NewRetainedElement takes its own reference to the raw
@@ -56,7 +60,7 @@ type RetainedElement struct {
 // AddRef both owners would drop the same reference and the store's later
 // Release would fault on freed memory. patterns maps the pattern ids
 // GetCachedPattern reported at walk time.
-func NewRetainedElement(ptr unsafe.Pointer, centerX, centerY int32, rect [4]int32, hasRect bool, patterns map[int32]bool, hostHwnd uint64, index int) *RetainedElement {
+func NewRetainedElement(ptr unsafe.Pointer, centerX, centerY int32, rect [4]int32, hasRect bool, patterns map[int32]bool, hostHwnd uint64, index int, role, name string) *RetainedElement {
 	if patterns == nil {
 		patterns = map[int32]bool{}
 	}
@@ -72,7 +76,15 @@ func NewRetainedElement(ptr unsafe.Pointer, centerX, centerY int32, rect [4]int3
 		patterns: patterns,
 		hostHwnd: hostHwnd,
 		index:    index,
+		role:     role,
+		name:     name,
 	}
+}
+
+// Descriptor returns the walk-time row identity for error messages: the
+// control-type name and the (possibly empty) name.
+func (e *RetainedElement) Descriptor() (string, string) {
+	return e.role, e.name
 }
 
 // compile-time check: RetainedElement implements engine.Element.

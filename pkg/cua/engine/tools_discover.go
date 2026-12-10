@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -237,13 +238,15 @@ const listWindowsDescription = "List every top-level window currently known to t
 const listWindowsSchema = `{"type":"object","properties":{
 	"pid":{"type":"integer","description":"Optional pid filter. When set, only this pid's windows are returned."},
 	"app":{"type":"string","description":"Only windows of apps with a name that contains this text (case-insensitive), or whose bundle id equals it. Prefer this or ` + "`pid`" + ` over an unfiltered call, which returns every window on the host."},
-	"on_screen_only":{"type":"boolean","description":"When true, drop windows that aren't currently on-screen. Default false."}
+	"on_screen_only":{"type":"boolean","description":"When true, drop windows that aren't currently on-screen. Default false."},
+	"expect":{"type":"string","description":"Case-insensitive substring the window list must contain before the call answers (| separates alternatives). The tool re-lists up to its internal budget and reports expect_matched + expect_waited_ms; an expired expectation still returns the last list with a warning."}
 },"additionalProperties":false}`
 
 type listWindowsIn struct {
 	PID          *uint32 `json:"pid"`
 	App          *string `json:"app"`
 	OnScreenOnly bool    `json:"on_screen_only"`
+	Expect       string  `json:"expect"`
 }
 
 // windowRow is one list_windows record.
@@ -287,35 +290,70 @@ type processRow struct {
 
 func (c *core) listWindows(ctx context.Context, req *mcp.CallToolRequest, in listWindowsIn) (*mcp.CallToolResult, any, error) {
 	b := c.backend
-	var pidToName = map[uint32]string{}
-	procs, err := b.ListProcesses()
-	if err != nil {
-		return fail(err), nil, nil
-	}
-	for _, p := range procs {
-		pidToName[p.PID] = p.Name
-	}
-	windows, err := b.ListWindows(in.PID)
-	if err != nil {
-		return fail(err), nil, nil
-	}
-	if in.OnScreenOnly {
-		kept := windows[:0]
-		for _, w := range windows {
-			if w.OnScreen {
-				kept = append(kept, w)
-			}
+	// observe lists + filters one pass; with expect set it re-runs inside
+	// waitExpect and the last pass's rows are the response's.
+	pidToName := map[uint32]string{}
+	observe := func() ([]Window, error) {
+		procs, err := b.ListProcesses()
+		if err != nil {
+			return nil, err
 		}
-		windows = kept
-	}
-	if in.App != nil {
-		filtered := make([]Window, 0, len(windows))
-		for _, w := range windows {
-			if AppFilterMatches(*in.App, []string{pidToName[w.PID]}, "") {
-				filtered = append(filtered, w)
-			}
+		pidToName = map[uint32]string{}
+		for _, p := range procs {
+			pidToName[p.PID] = p.Name
 		}
-		windows = filtered
+		windows, err := b.ListWindows(in.PID)
+		if err != nil {
+			return nil, err
+		}
+		if in.OnScreenOnly {
+			kept := windows[:0]
+			for _, w := range windows {
+				if w.OnScreen {
+					kept = append(kept, w)
+				}
+			}
+			windows = kept
+		}
+		if in.App != nil {
+			filtered := make([]Window, 0, len(windows))
+			for _, w := range windows {
+				if AppFilterMatches(*in.App, []string{pidToName[w.PID]}, "") {
+					filtered = append(filtered, w)
+				}
+			}
+			windows = filtered
+		}
+		return windows, nil
+	}
+	var windows []Window
+	var expectMatched bool
+	var expectWaited time.Duration
+	if in.Expect != "" {
+		var walkErr error
+		expectMatched, expectWaited = waitExpect(ctx, in.Expect, func() string {
+			rows, err := observe()
+			if err != nil {
+				walkErr = err
+				return ""
+			}
+			walkErr = nil
+			windows = rows
+			var lines []string
+			for _, w := range rows {
+				lines = append(lines, pidToName[w.PID]+" "+w.Title)
+			}
+			return strings.Join(lines, "\n")
+		})
+		if walkErr != nil {
+			return fail(walkErr), nil, nil
+		}
+	} else {
+		var err error
+		windows, err = observe()
+		if err != nil {
+			return fail(err), nil, nil
+		}
 	}
 
 	// Swift surfaces a warning when a pid filter matches nothing.
@@ -397,6 +435,15 @@ func (c *core) listWindows(ctx context.Context, req *mcp.CallToolRequest, in lis
 		"windows":          records,
 		"current_space_id": nil, // Windows has no Spaces
 		"_legacy_windows":  legacy,
+	}
+	if in.Expect != "" {
+		structured["expect_matched"] = expectMatched
+		structured["expect_waited_ms"] = expectWaited.Milliseconds()
+		if !expectMatched {
+			reason := fmt.Sprintf("no match for %q within %s", in.Expect, expectWaited.Round(time.Millisecond))
+			structured["expect_reason"] = reason
+			lines = append(lines, "⚠️ expect not matched: "+reason)
+		}
 	}
 	return textStructured(strings.Join(lines, "\n"), structured), nil, nil
 }
