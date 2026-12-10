@@ -87,29 +87,34 @@ func TestRegisterBundledSkills_LoadsCua(t *testing.T) {
 	}
 }
 
-func TestRegisterBundledSkills_CuaCarriesReferencesInline(t *testing.T) {
-	// The embed FS is a bundled skill's only delivery path — SourceDir is a
-	// path inside the binary, not on disk, so the agent cannot Read the
-	// reference files. references/tools.md must therefore ride inside
-	// Content; if it does not, an agent invoking /cua never sees the API
-	// reference.
+func TestRegisterBundledSkills_CuaSingleDocument(t *testing.T) {
+	// The cua skill is ONE self-contained document: operating manual, error
+	// table and the full API surface merged (the references/ split was
+	// retired — the embed FS is the only delivery path, so a second file
+	// would just be a second header in the agent's single view). Pinned: the
+	// merged doc starts with the manual, carries the API surface, and the
+	// retired tools.md seams (duplicate intros, Rule 0) never return.
 	reg := NewRegistry(t.TempDir())
 	reg.RegisterBundledSkills()
-
 	cmd := reg.FindSkill("cua")
 	if cmd == nil {
 		t.Fatal("FindSkill(\"cua\") returned nil")
 	}
 	if !strings.HasPrefix(cmd.Content, "# Windows Desktop Control") {
-		t.Errorf("cua skill Content does not start with the SKILL.md body — the reference append clobbered it: %q", cmd.Content[:60])
+		t.Errorf("cua skill Content does not start with the manual: %q", cmd.Content[:60])
 	}
-	for _, marker := range []string{"CuaWindow", "await w.toFront()"} {
+	for _, marker := range []string{"CuaWindow", "await w.toFront()", "## Behavior laws", "## API surface", "pid_redirected"} {
 		if !strings.Contains(cmd.Content, marker) {
-			t.Errorf("cua skill Content missing reference marker %q — references/tools.md was not appended", marker)
+			t.Errorf("cua skill Content missing marker %q", marker)
+		}
+	}
+	for _, seam := range []string{"Rule 0", "# cua API — exact surface"} {
+		if strings.Contains(cmd.Content, seam) {
+			t.Errorf("cua skill Content carries the retired tools.md seam %q", seam)
 		}
 	}
 	if cmd.ContentLength != len(cmd.Content) {
-		t.Errorf("ContentLength = %d, want %d (appended references must be counted)", cmd.ContentLength, len(cmd.Content))
+		t.Errorf("ContentLength = %d, want %d", cmd.ContentLength, len(cmd.Content))
 	}
 }
 
