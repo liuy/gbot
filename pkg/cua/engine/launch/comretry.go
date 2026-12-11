@@ -81,9 +81,6 @@ func staRetry(attempt func() (staInitResult, error)) error {
 			staRetrySleepFn(staRetrySleep)
 		}
 		res, err := attempt()
-		if res == staInitOK {
-			return err
-		}
 		last = err
 		if res != staInitChangedMode {
 			break

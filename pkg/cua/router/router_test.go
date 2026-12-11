@@ -40,13 +40,15 @@ func TestMain(m *testing.M) {
 
 // fakeEngine is a canned SDK engine with behaviour toggles.
 type fakeEngine struct {
-	mu       sync.Mutex
-	calls    []string
-	args     []map[string]any
-	initials int
-	handler  *mcp.StreamableHTTPHandler
-	deletes  atomic.Int32
-	down     atomic.Bool // initialize POSTs answer 503 (an engine restarting)
+	mu         sync.Mutex
+	calls      []string
+	args       []map[string]any
+	initials   int
+	clientInfo map[string]any // the initialize's clientInfo (name/version)
+	handler    *mcp.StreamableHTTPHandler
+	deletes    atomic.Int32
+	gets       atomic.Int32 // standalone-SSE GETs (the disabled stream must never open)
+	down       atomic.Bool  // initialize POSTs answer 503 (an engine restarting)
 }
 
 func newFakeEngine(t *testing.T) *fakeEngine {
@@ -119,6 +121,17 @@ func (f *fakeEngine) sawInitialize() int {
 	return f.initials
 }
 
+// clientNameVersion returns the initialize's clientInfo (name, version) —
+// the router's own MCP client identity.
+func (f *fakeEngine) clientNameVersion(t *testing.T) (string, string) {
+	t.Helper()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	name, _ := f.clientInfo["name"].(string)
+	version, _ := f.clientInfo["version"].(string)
+	return name, version
+}
+
 // httpFake mounts the fake engine at /cua (POST/DELETE + bare-path 405,
 // the daemon's own route shape) so dialHTTP's endpoint resolution is
 // exercised for real.
@@ -132,6 +145,13 @@ func httpFake(t *testing.T, f *fakeEngine) *httptest.Server {
 		if bytes.Contains(body, []byte(`"method":"initialize"`)) {
 			f.mu.Lock()
 			f.initials++
+			var decoded struct {
+				Params struct {
+					ClientInfo map[string]any `json:"clientInfo"`
+				} `json:"params"`
+			}
+			_ = json.Unmarshal(body, &decoded)
+			f.clientInfo = decoded.Params.ClientInfo
 			f.mu.Unlock()
 			if f.down.Load() {
 				http.Error(w, "engine restarting", http.StatusServiceUnavailable)
@@ -147,6 +167,7 @@ func httpFake(t *testing.T, f *fakeEngine) *httptest.Server {
 		f.handler.ServeHTTP(w, r)
 	})
 	mux.HandleFunc("/cua", func(w http.ResponseWriter, r *http.Request) {
+		f.gets.Add(1)
 		w.Header().Set("Allow", "POST, DELETE")
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		_, _ = w.Write([]byte(`{"error":"method not allowed"}`))
@@ -183,11 +204,22 @@ func callOK(t *testing.T, r *Router, ctx context.Context, d Desktop, tool string
 }
 
 // Zero Options never yields a nil func; the per-call budget map ships its
-// three entries (New must not mutate it).
+// three entries (New must not mutate it). The production magnitudes of the
+// package-var timers are pinned literally (compared, never waited out — the
+// tests shrink the vars where they need short spans).
 func TestDefaults(t *testing.T) {
 	r := New(Options{})
 	if r.opts.ConnectTimeout != defaultConnectTimeout {
 		t.Fatalf("ConnectTimeout = %v", r.opts.ConnectTimeout)
+	}
+	if defaultConnectTimeout != 10*time.Second {
+		t.Fatalf("defaultConnectTimeout = %v, want the production 10s", defaultConnectTimeout)
+	}
+	if staleAfter != 25*time.Minute {
+		t.Fatalf("staleAfter = %v, want the production 25m", staleAfter)
+	}
+	if closeGrace != 2*time.Second {
+		t.Fatalf("closeGrace = %v, want the production 2s", closeGrace)
 	}
 	for _, tool := range []string{"start_app", "get_window_state", "list_windows"} {
 		if _, ok := perCallBudgets[tool]; !ok {
@@ -225,7 +257,8 @@ func TestCallBudget_Map(t *testing.T) {
 }
 
 // Routing forwards to the right fake once, args pass through
-// verbatim (structured content and isError untouched).
+// verbatim (structured content and isError untouched). The router-only keys
+// ("desktop" included) are stripped before the engine sees anything.
 func TestRoutingAndPassthrough(t *testing.T) {
 	f := newFakeEngine(t)
 	srv := httpFake(t, f)
@@ -234,7 +267,7 @@ func TestRoutingAndPassthrough(t *testing.T) {
 
 	d := Desktop{Name: "a", Host: srv.Listener.Addr().String()}
 	res := callOK(t, r, context.Background(), d, "list_windows",
-		map[string]any{"session": "s", "_session_id": "x", "pid": 7, "on_screen_only": false})
+		map[string]any{"session": "s", "_session_id": "x", "desktop": "a", "pid": 7, "on_screen_only": false})
 	if f.saw("list_windows") != 1 {
 		t.Fatalf("fake saw %d list_windows calls", f.saw("list_windows"))
 	}
@@ -248,11 +281,10 @@ func TestRoutingAndPassthrough(t *testing.T) {
 	f.mu.Lock()
 	fwd := f.args[0]
 	f.mu.Unlock()
-	if _, has := fwd["session"]; has {
-		t.Fatalf("session leaked to the engine: %v", fwd)
-	}
-	if _, has := fwd["_session_id"]; has {
-		t.Fatalf("_session_id leaked to the engine: %v", fwd)
+	for _, k := range []string{"session", "_session_id", "desktop"} {
+		if _, has := fwd[k]; has {
+			t.Fatalf("%s leaked to the engine: %v", k, fwd)
+		}
 	}
 	if fwd["pid"] != float64(7) {
 		t.Fatalf("pid = %v", fwd["pid"])
@@ -443,8 +475,12 @@ func TestLocalDispatch_DropKeepsEngineState(t *testing.T) {
 	}
 }
 
-// After an engine restart (the session id 404s) a read-only tool is replayed
-// once on the fresh session and succeeds.
+// After an engine restart (the session id 404s) EVERY read-only tool is
+// replayed once on the fresh session and succeeds, with its arguments intact
+// — a dropped argument map would silently change what the engine acts on.
+// Each tool gets its own restart: the session-missing error fires only on
+// the first call after a restart, so a shared restart would exercise the
+// replay path for one tool and the plain path for the rest.
 func TestEngineRestart_ReadOnlyReplay(t *testing.T) {
 	f := newFakeEngine(t)
 	srv := httpFake(t, f)
@@ -453,22 +489,33 @@ func TestEngineRestart_ReadOnlyReplay(t *testing.T) {
 	sctx := context.Background()
 	d := Desktop{Name: "a", Host: srv.Listener.Addr().String()}
 
-	// Establish a session.
-	if _, err := r.call(sctx, d, "list_windows", nil); err != nil {
-		t.Fatal(err)
-	}
-	// Restart: the old session id no longer exists; the new session has seen
-	// no tool calls.
-	f.rebuild(t)
-	res, err := r.call(sctx, d, "list_windows", nil)
-	if err != nil {
-		t.Fatalf("read-only replay: %v", err)
-	}
-	if res.IsError {
-		t.Fatalf("read-only replay isError: %s", resultTextOf(res))
-	}
-	if got := f.saw("list_windows"); got != 1 {
-		t.Fatalf("the new session saw %d list_windows calls, want exactly 1", got)
+	for i, tool := range []string{"list_windows", "get_window_state", "get_desktop_state", "zoom", "list_apps"} {
+		// Establish a session with the tool itself, so the restart's
+		// session-missing error names THIS tool and the replay decision
+		// consults its own entry.
+		if _, err := r.call(sctx, d, tool, nil); err != nil {
+			t.Fatal(err)
+		}
+		// Restart: the old session id no longer exists; the new session has
+		// seen no tool calls.
+		f.rebuild(t)
+		args := map[string]any{"probe": fmt.Sprintf("r%d", i)}
+		res, err := r.call(sctx, d, tool, args)
+		if err != nil {
+			t.Fatalf("%s replay: %v", tool, err)
+		}
+		if res.IsError {
+			t.Fatalf("%s replay isError: %s", tool, resultTextOf(res))
+		}
+		if got := f.saw(tool); got != 1 {
+			t.Fatalf("the new session saw %d %s calls, want exactly 1", got, tool)
+		}
+		f.mu.Lock()
+		replayed := f.args[len(f.args)-1]
+		f.mu.Unlock()
+		if replayed["probe"] != fmt.Sprintf("r%d", i) {
+			t.Fatalf("%s replay lost its args: %#v", tool, replayed)
+		}
 	}
 }
 
@@ -544,6 +591,13 @@ func TestClose_Idempotent(t *testing.T) {
 	if got := f.deletes.Load(); got != 1 {
 		t.Fatalf("the fake saw %d DELETEs, want 1", got)
 	}
+	// The dropped connections are unlinked, not left in the cache.
+	r.mu.Lock()
+	n := len(r.conns)
+	r.mu.Unlock()
+	if n != 0 {
+		t.Fatalf("%d connection(s) left in the cache after Close", n)
+	}
 	_, err := r.call(context.Background(), d, "list_windows", nil)
 	if err == nil || err.Error() != "DESKTOP_UNREACHABLE: a: router closed" {
 		t.Fatalf("call on a closed router = %v", err)
@@ -604,7 +658,22 @@ func TestUnreachableAndRecovery(t *testing.T) {
 	srv2 := httptest.NewServer(mux)
 	t.Cleanup(srv2.Close)
 	flaky := Desktop{Name: "flaky", Host: srv2.Listener.Addr().String()}
-	r2 := New(Options{})
+	// The dial keeps its transport behind a counting closer: the mid-call
+	// failure must POISON the connection (drop = closer reached once); a
+	// kept connection would ride the same transport after the failure.
+	var dialClosers []*countingCloser
+	var dialMu sync.Mutex
+	r2 := New(Options{Dial: func(ctx context.Context, d Desktop) (*mcp.ClientSession, transportCloser, string, error) {
+		s, c, v, err := dialHTTP(ctx, d, defaultConnectTimeout)
+		if err != nil {
+			return s, c, v, err
+		}
+		cc := &countingCloser{RoundTripper: c}
+		dialMu.Lock()
+		dialClosers = append(dialClosers, cc)
+		dialMu.Unlock()
+		return s, cc, v, nil
+	}})
 	t.Cleanup(r2.Close)
 	_, err = r2.call(sctx, flaky, "list_windows", nil)
 	if err == nil || !strings.HasPrefix(err.Error(), ErrDesktopUnreachable+": flaky: connection failed mid-call (") ||
@@ -614,6 +683,19 @@ func TestUnreachableAndRecovery(t *testing.T) {
 	res2, err := r2.call(sctx, flaky, "list_windows", nil)
 	if err != nil || res2.IsError {
 		t.Fatalf("call after the drop: err=%v isError=%v", err, res2.IsError)
+	}
+	dialMu.Lock()
+	closerCount := len(dialClosers)
+	var poisonClosed int
+	if closerCount > 0 {
+		poisonClosed = dialClosers[0].count
+	}
+	dialMu.Unlock()
+	if closerCount != 2 {
+		t.Fatalf("dials = %d, want the poisoned one plus the recovery re-dial", closerCount)
+	}
+	if poisonClosed != 1 {
+		t.Fatalf("the poisoned connection's closer was reached %d time(s), want 1: a mid-call failure must drop the connection", poisonClosed)
 	}
 }
 
@@ -1065,12 +1147,29 @@ func TestStaleAfterRefresh(t *testing.T) {
 	if got := f.sawInitialize(); got != first {
 		t.Fatalf("an idle under staleAfter re-dialed: %d -> %d", first, got)
 	}
+	// CONTINUOUS use across a span longer than staleAfter (each gap under it)
+	// never refreshes: every reuse re-arms the staleness clock.
+	for range 5 {
+		time.Sleep(30 * time.Millisecond) // REAL-TIME: each gap well under the threshold
+		if _, err := r.call(sctx, d, "list_windows", nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := f.sawInitialize(); got != first {
+		t.Fatalf("continuously-used connection re-dialed mid-use: %d -> %d (reuse must re-arm the staleness clock)", first, got)
+	}
+	// The final idle past the threshold refreshes, and the refresh CLOSES the
+	// stale session (one DELETE for the superseded session — a leaked stale
+	// session would hold the engine's session open).
 	time.Sleep(120 * time.Millisecond) // REAL-TIME: idle past the staleness threshold
 	if _, err := r.call(sctx, d, "list_windows", nil); err != nil {
 		t.Fatal(err)
 	}
 	if got := f.sawInitialize(); got != first+1 {
 		t.Fatalf("an idle past staleAfter did not re-dial before sending: %d -> %d", first, got)
+	}
+	if got := f.deletes.Load(); got != 1 {
+		t.Fatalf("the stale refresh sent %d DELETE(s), want exactly the superseded session's", got)
 	}
 }
 
@@ -1112,11 +1211,29 @@ func TestTransportSettings(t *testing.T) {
 	if tr.MaxIdleConnsPerHost != 1 {
 		t.Fatalf("MaxIdleConnsPerHost = %d, want 1", tr.MaxIdleConnsPerHost)
 	}
+	if tr.IdleConnTimeout != 90*time.Second {
+		t.Fatalf("IdleConnTimeout = %v, want the production 90s", tr.IdleConnTimeout)
+	}
 	if tr.Proxy != nil {
 		t.Fatal("Proxy must be nil")
 	}
 	if version != "9.9.9" {
 		t.Fatalf("initialize version = %q", version)
+	}
+	// The client identity the initialize carried: the daemon's own cua
+	// client, versioned with the embedded engine.
+	if name, cv := f.clientNameVersion(t); name != "gbot-cua-router" || cv != engine.Version {
+		t.Fatalf("initialize clientInfo = %q/%q, want gbot-cua-router/%s", name, cv, engine.Version)
+	}
+	// The standalone SSE stream stays DISABLED: a GET to the endpoint would
+	// 405-reconnect in a loop (the fake answers 405 on bare /cua). A disabled
+	// stream opens zero GETs.
+	deadline := time.Now().Add(300 * time.Millisecond) // REAL-TIME: bounded wait for a would-be SSE GET
+	for time.Now().Before(deadline) {
+		if f.gets.Load() != 0 {
+			t.Fatalf("the transport opened %d standalone-SSE GET(s): DisableStandaloneSSE is not set", f.gets.Load())
+		}
+		time.Sleep(10 * time.Millisecond) // REAL-TIME: yield between probes
 	}
 
 	// The in-process closer is a no-op, safe twice.

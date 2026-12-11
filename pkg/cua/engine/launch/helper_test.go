@@ -95,9 +95,65 @@ func TestParseHelperOutputNoResult(t *testing.T) {
 }
 
 func TestParseHelperOutputMalformedPID(t *testing.T) {
-	_, _, err := parseHelperOutput("PID twelve\n", 0)
-	if err == nil || err.Error() != `the shell launch helper reported "PID twelve"` {
-		t.Fatalf("err = %v, want exact malformed-line error", err)
+	_, _, firstErr := parseHelperOutput("PID twelve\n", 0)
+	if firstErr == nil || firstErr.Error() != `the shell launch helper reported "PID twelve"` {
+		t.Fatalf("err = %v, want exact malformed-line error", firstErr)
+	}
+	// A malformed line must not leave a pid behind, even a courtesy zero.
+	pid, errMsg, err := parseHelperOutput("PID twelve\n", 0)
+	if err == nil || err.Error() != firstErr.Error() {
+		t.Fatalf("err = %v, want the same malformed-line error on re-parse", err)
+	}
+	if pid != 0 || errMsg != "" {
+		t.Fatalf("malformed line: pid=%d errMsg=%q, want the zero results", pid, errMsg)
+	}
+}
+
+func TestParseHelperOutputFirstLineOnly(t *testing.T) {
+	// The helper's result is its first stdout line; anything a later line
+	// carries must not leak into the parse.
+	pid, errMsg, err := parseHelperOutput("PID 4242\nPID 5000", 0)
+	if err != nil || errMsg != "" || pid != 4242 {
+		t.Fatalf("two-line output: pid=%d errMsg=%q err=%v, want pid 4242 and no error", pid, errMsg, err)
+	}
+}
+
+func TestParseHelperOutputLeadingBlankLineIsNoResult(t *testing.T) {
+	// A leading newline truncates to the empty first line: surrounding
+	// whitespace must not smuggle a later line through as the result.
+	pid, errMsg, err := parseHelperOutput("\nPID 4242\n", 1)
+	if pid != 0 || errMsg != "" {
+		t.Fatalf("leading blank line: pid=%d errMsg=%q, want the zero results", pid, errMsg)
+	}
+	if err == nil || err.Error() != "the shell launch helper exited with code 0x1 without a result" {
+		t.Fatalf("err = %v, want the exact no-result error", err)
+	}
+}
+
+func TestParseHelperOutputLeadingWhitespace(t *testing.T) {
+	pid, errMsg, err := parseHelperOutput("  PID 4242\n", 0)
+	if err != nil || errMsg != "" || pid != 4242 {
+		t.Fatalf("padded line: pid=%d errMsg=%q err=%v, want pid 4242 and no error", pid, errMsg, err)
+	}
+}
+
+func TestParseHelperOutputPIDBounds(t *testing.T) {
+	// The pid field is uint32: the boundary value parses, anything wider is
+	// a malformed line, not a silently truncated pid.
+	pid, errMsg, err := parseHelperOutput("PID 4294967295\n", 0)
+	if err != nil || errMsg != "" || pid != 4294967295 {
+		t.Fatalf("max pid: pid=%d errMsg=%q err=%v, want 4294967295 and no error", pid, errMsg, err)
+	}
+	pid, errMsg, err = parseHelperOutput("PID 4294967296\n", 0)
+	if pid != 0 || errMsg != "" {
+		t.Fatalf("over-wide pid: pid=%d errMsg=%q, want the zero results", pid, errMsg)
+	}
+	if err == nil || err.Error() != `the shell launch helper reported "PID 4294967296"` {
+		t.Fatalf("err = %v, want the exact malformed-line error", err)
+	}
+	pid, errMsg, err = parseHelperOutput("PID 3000000000\n", 0)
+	if err != nil || errMsg != "" || pid != 3000000000 {
+		t.Fatalf("31-bit pid: pid=%d errMsg=%q err=%v, want 3000000000 and no error", pid, errMsg, err)
 	}
 }
 

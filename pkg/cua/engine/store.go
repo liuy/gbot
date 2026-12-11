@@ -232,7 +232,7 @@ func (s *Store) Publish(pid uint32, windowID uint64, tree *Tree, scale float64, 
 	var kept []storeEntry
 	for _, e := range lane {
 		if e.windowID == windowID {
-			replaced = &storeEntry{snapshot: e.snapshot, windowID: e.windowID}
+			replaced = &storeEntry{snapshot: e.snapshot}
 			continue
 		}
 		kept = append(kept, e)
@@ -278,7 +278,7 @@ func (s *Store) Publish(pid uint32, windowID uint64, tree *Tree, scale float64, 
 	// 64 pids: evict the pid with the oldest lane when over the cap.
 	if len(s.lanes) >= PIDCap {
 		if _, ok := s.lanes[pid]; !ok {
-			oldest := uint32(0)
+			var oldest uint32
 			first := true
 			for p, l := range s.lanes {
 				if first || l[0].snapshot.ID < s.lanes[oldest][0].snapshot.ID {

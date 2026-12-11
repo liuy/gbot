@@ -3,6 +3,7 @@ package router
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -249,6 +251,31 @@ func windowRow() map[string]any {
 
 // ── connect ──────────────────────────────────────────────────────────────────
 
+// The default gate must track the platform: closed wherever the engine's
+// real backend wiring does not exist (pinned against retuning the var
+// literal — the tests that need it open override it explicitly).
+func TestPlatformGateDefaultTracksGOOS(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		if !platformSupportsLocal {
+			t.Fatal("the default gate must be open on windows")
+		}
+		return
+	}
+	if platformSupportsLocal {
+		t.Fatalf("the default gate must be closed on %s", runtime.GOOS)
+	}
+}
+
+// NewHost threads its Options into the router it builds: a custom
+// ConnectTimeout must reach the dial path, not be silently defaulted.
+func TestNewHostThreadsOptions(t *testing.T) {
+	h := NewHost(HostOptions{ConnectTimeout: 3 * time.Second})
+	t.Cleanup(h.Close)
+	if h.r.opts.ConnectTimeout != 3*time.Second {
+		t.Fatalf("NewHost ConnectTimeout = %v, want the configured 3s", h.r.opts.ConnectTimeout)
+	}
+}
+
 // connect() with no argument binds the machine's own desktop: the dial is
 // eager (no tool call rides it), the handle carries the local identity, and
 // a second connect hands back the same object.
@@ -310,7 +337,7 @@ func TestCuaPlatformGate(t *testing.T) {
 
 	// The HostOptions.Supported override pins the gate at construction: a
 	// host built with Supported=false refuses even where the platform
-	// default would allow it.
+	// default would allow it...
 	off := false
 	gated := NewHost(HostOptions{Supported: &off})
 	t.Cleanup(gated.Close)
@@ -319,6 +346,28 @@ func TestCuaPlatformGate(t *testing.T) {
 	ct3 := &cuaTest{t: t, vm: vm, host: gated}
 	_, rej = ct3.run(`cua.connect()`)
 	expectRejection(t, "overridden gate", rej, "DESKTOP_UNREACHABLE: local cua unsupported on this platform")
+
+	// ...and the override also OPENS the gate where the platform default is
+	// closed: the field must be read, not just accepted.
+	on := true
+	open := NewHost(HostOptions{
+		Supported: &on,
+		LocalEngine: func() (*mcp.Server, func() error, error) {
+			return ct.engine.srv, func() error { return nil }, nil
+		},
+	})
+	t.Cleanup(open.Close)
+	vm2 := goja.New()
+	open.Install(vm2, func() context.Context { return context.Background() }, nil)
+	ct4 := &cuaTest{t: t, vm: vm2, host: open}
+	out, rej := ct4.run(`cua.connect()`)
+	if rej != "" {
+		t.Fatalf("Supported-override connect rejected: %s", rej)
+	}
+	m := mustMap(t, out, "supported-override handle")
+	if m["status"] != "connected" {
+		t.Fatalf("Supported-override handle = %#v", m)
+	}
 
 	// The gate arms only the local binding: a remote connect(url) on the
 	// same gated platform succeeds — the remote dial is a pure MCP client
@@ -456,7 +505,13 @@ func TestCuaWindows(t *testing.T) {
 			if args["on_screen_only"] != false {
 				return errResult("expected on_screen_only:false")
 			}
-			return okResult("✅ Found 1 window(s).", map[string]any{"windows": []any{windowRow()}})
+			// expect_matched:false without a sent expectation is inert data:
+			// only a caller-armed expect turns it into the EXPECT_TIMEOUT
+			// verdict (TestCuaExpectPassthrough row (c)).
+			return okResult("✅ Found 1 window(s).", map[string]any{
+				"windows": []any{windowRow()}, "expect_matched": false,
+				"expect_reason": "no match", "expect_waited_ms": float64(7),
+			})
 		},
 	}
 	ct := newCuaTest(t, handlers)
@@ -623,6 +678,20 @@ func TestCuaLaunch(t *testing.T) {
 		t.Fatalf("opts.path launch args = %#v", a)
 	}
 
+	// An EMPTY args array sends nothing: additional_arguments appears only
+	// for a non-empty list (the engine's zero-value semantics differ).
+	_, rej = ct.runBody(`const d = cua.connect(); d.start("notepad", {args: []});`)
+	if rej != "" {
+		t.Fatalf("empty-args launch rejected: %s", rej)
+	}
+	a = ct.engine.argsFor(t, "start_app", 7)
+	if _, has := a["additional_arguments"]; has {
+		t.Fatalf("an empty args array forwarded additional_arguments: %#v", a)
+	}
+	if a["name"] != "notepad" {
+		t.Fatalf("empty-args launch lost the name target: %#v", a)
+	}
+
 	// A verdict without structured windows normalizes to [].
 	ct3 := newCuaTest(t, map[string]handlerFunc{
 		"start_app": func(args map[string]any) *mcp.CallToolResult {
@@ -705,6 +774,12 @@ func TestCuaDesktopVisionSink(t *testing.T) {
 	img := ct.sink.sunk[0]
 	if img.mime != "image/png" {
 		t.Fatalf("mime = %q", img.mime)
+	}
+	// The sunk data is the base64 of a real PNG: an empty payload would
+	// enqueue an evidence block that renders as nothing.
+	raw, err := base64.StdEncoding.DecodeString(img.data)
+	if err != nil || len(raw) == 0 || !bytes.HasPrefix(raw, []byte("\x89PNG")) {
+		t.Fatalf("sunk data is not a PNG payload (len %d err %v)", len(raw), err)
 	}
 }
 
@@ -819,6 +894,15 @@ func TestCuaWindowMemoAndTree(t *testing.T) {
 				return okResult("window_id=9 pid=7 elements=1 snapshot_id=s00000002 ui_tree_revision=9\n\n- [3] Save",
 					map[string]any{"snapshot_id": "s00000002", "ui_tree_revision": float64(9)})
 			}
+			if q, ok := args["query"].(string); ok && q == "Knobs" {
+				// The tree read's knobs ride verbatim: a dropped cap silently
+				// walks the whole tree instead.
+				if args["max_elements"] != float64(100) || args["max_depth"] != float64(5) {
+					return errResult(fmt.Sprintf("expected max_elements 100 max_depth 5, got %#v", args))
+				}
+				return okResult("window_id=9 pid=7 elements=1 snapshot_id=s00000002 ui_tree_revision=9\n\n- [3] Save",
+					map[string]any{"snapshot_id": "s00000002", "ui_tree_revision": float64(9)})
+			}
 			return okResult("window_id=9 pid=7 elements=2 snapshot_id=s00000001 ui_tree_revision=3\n\n- [0] Button B",
 				treeStructured())
 		},
@@ -836,7 +920,7 @@ func TestCuaWindowMemoAndTree(t *testing.T) {
 		const diff = other !== w1;
 		if (w1.pid !== 7 || w1.window_id !== 9) throw new Error("window identity fields");
 		const text = w1.tree();
-		w1.tree({query: "Save", maxElements: 100, maxDepth: 5});
+		w1.tree({query: "Knobs", maxElements: 100, maxDepth: 5});
 		return {same, diff, text};
 	`)
 	if rej != "" {
@@ -879,7 +963,9 @@ func TestCuaTreeHeaderFallback(t *testing.T) {
 	t.Cleanup(func() { platformSupportsLocal = prev })
 	ct := newCuaTest(t, map[string]handlerFunc{
 		"get_window_state": func(args map[string]any) *mcp.CallToolResult {
-			return okResult("window_id=9 pid=7 elements=1 snapshot_id=s00000003 ui_tree_revision=5\n\n- [0] X", nil)
+			// A multi-digit revision exercises parseUint's shift-accumulate
+			// (a single digit also matches the broken n/10 or n*9/n*11 forms).
+			return okResult("window_id=9 pid=7 elements=1 snapshot_id=s00000003 ui_tree_revision=12\n\n- [0] X", nil)
 		},
 		"click": func(args map[string]any) *mcp.CallToolResult {
 			return okResult("✅ click", nil)
@@ -896,7 +982,7 @@ func TestCuaTreeHeaderFallback(t *testing.T) {
 		t.Fatalf("header fallback rejected: %s", rej)
 	}
 	a := ct.engine.argsFor(t, "click", 0)
-	if a["element_token"] != "s00000003:0" || a["ui_tree_revision"] != float64(5) {
+	if a["element_token"] != "s00000003:0" || a["ui_tree_revision"] != float64(12) {
 		t.Fatalf("click after header bind = %#v", a)
 	}
 
@@ -920,6 +1006,9 @@ func TestCuaWindowVision(t *testing.T) {
 		"get_window_state": func(args map[string]any) *mcp.CallToolResult {
 			if args["include_accessibility_tree"] != false {
 				return errResult("vision must skip the tree")
+			}
+			if args["pid"] != float64(7) || args["window_id"] != float64(9) {
+				return errResult(fmt.Sprintf("vision lost the window target: %#v", args))
 			}
 			return okResult("Screenshot only", map[string]any{
 				"snapshot_id": "s00000004", "ui_tree_revision": float64(2), "window_title": "Doc.txt",
@@ -1008,15 +1097,25 @@ func TestCuaWindowActions(t *testing.T) {
 		r.tree = w.tree();
 		r.pixel = w.click({x: 5, y: 6});
 		r.click = w.click(3, {button: "right", count: 2, action: "expand"});
+		r.clickEmptyButton = w.click(3, {button: ""});
+		r.clickZeroCount = w.click(3, {count: 0});
+		r.clickOneCount = w.click(3, {count: 1});
+		r.clickEmptyAction = w.click(3, {action: ""});
 		r.type = w.type(3, "hi");
 		r.typeBtn = w.type(3, "hi", {button: "right"});
 		r.typeNoTarget = w.type(null, "plain");
 		r.setValue = w.setValue(4, "v");
 		r.key = w.key("end", {modifiers: ["ctrl"], element: 1});
+		r.keyEmptyMods = w.key("end", {modifiers: []});
 		r.hotkey = w.hotkey(["ctrl", "s"]);
 		r.scroll = w.scroll("down", 3, {by: "page"});
 		r.scrollEl = w.scroll("left", 2, {element: 4});
 		r.scrollXY = w.scroll("up", 2, {x: 1, y: 2});
+		r.scrollDefault = w.scroll("right");
+		r.scrollFive = w.scroll("up", 5);
+		r.scrollOne = w.scroll("down", 1);
+		r.scrollZero = w.scroll("left", 0);
+		r.scrollEmptyBy = w.scroll("down", 1, {by: ""});
 		r.zoom = w.zoom(0, 0, 10, 10);
 		r.toFront = w.toFront();
 		return r;
@@ -1060,21 +1159,43 @@ func TestCuaWindowActions(t *testing.T) {
 		clickA["button"] != "right" || clickA["count"] != float64(2) || clickA["action"] != "expand" {
 		t.Fatalf("element click args = %#v", clickA)
 	}
+	// The option guards send NOTHING for a blank/zero opt — the engine's
+	// zero-value semantics differ (count 0 would click zero times).
+	clickEmptyButton := ct.engine.argsFor(t, "click", 2)
+	if _, has := clickEmptyButton["button"]; has {
+		t.Fatalf("a blank button forwarded: %#v", clickEmptyButton)
+	}
+	if clickEmptyButton["element_token"] != "s00000002:3" {
+		t.Fatalf("blank-button click lost the binding: %#v", clickEmptyButton)
+	}
+	clickZeroCount := ct.engine.argsFor(t, "click", 3)
+	if _, has := clickZeroCount["count"]; has {
+		t.Fatalf("a zero count forwarded: %#v", clickZeroCount)
+	}
+	clickOneCount := ct.engine.argsFor(t, "click", 4)
+	if clickOneCount["count"] != float64(1) {
+		t.Fatalf("count 1 did not forward as 1: %#v", clickOneCount)
+	}
+	clickEmptyAction := ct.engine.argsFor(t, "click", 5)
+	if _, has := clickEmptyAction["action"]; has {
+		t.Fatalf("a blank action forwarded: %#v", clickEmptyAction)
+	}
 	typeArgs := ct.engine.argsFor(t, "type_text", 2)
-	if typeArgs["text"] != "plain" || typeArgs["pid"] != float64(7) {
+	if typeArgs["text"] != "plain" || typeArgs["pid"] != float64(7) || typeArgs["window_id"] != float64(9) {
 		t.Fatalf("plain type args = %#v", typeArgs)
 	}
 	if _, has := typeArgs["element_token"]; has {
 		t.Fatalf("a targetless type must not carry a token: %#v", typeArgs)
 	}
-	// The element-addressed type clicked first (click #2), then typed with
+	// The element-addressed type clicked first (click #6), then typed with
 	// the bound token.
 	typeA := ct.engine.argsFor(t, "type_text", 0)
 	if typeA["element_token"] != "s00000002:3" || typeA["ui_tree_revision"] != float64(8) || typeA["text"] != "hi" {
 		t.Fatalf("element type args = %#v", typeA)
 	}
-	// The typed click carries the requested button.
-	typeClick := ct.engine.argsFor(t, "click", 3)
+	// The typed click carries the requested button (the typeBtn row's own
+	// focusing click, dispatch #7).
+	typeClick := ct.engine.argsFor(t, "click", 7)
 	if typeClick["button"] != "right" || typeClick["element_token"] != "s00000002:3" {
 		t.Fatalf("typed click args = %#v", typeClick)
 	}
@@ -1085,6 +1206,10 @@ func TestCuaWindowActions(t *testing.T) {
 	keyA := ct.engine.argsFor(t, "press_key", 0)
 	if keyA["key"] != "end" || keyA["modifiers"] == nil || keyA["element_token"] != "s00000002:1" || keyA["ui_tree_revision"] != float64(8) {
 		t.Fatalf("press_key args = %#v", keyA)
+	}
+	keyEmptyMods := ct.engine.argsFor(t, "press_key", 1)
+	if _, has := keyEmptyMods["modifiers"]; has {
+		t.Fatalf("an empty modifiers list forwarded: %#v", keyEmptyMods)
 	}
 	hk := ct.engine.argsFor(t, "hotkey", 0)
 	keys, _ := hk["keys"].([]any)
@@ -1115,6 +1240,29 @@ func TestCuaWindowActions(t *testing.T) {
 	}
 	if _, has := scXY["element_token"]; has {
 		t.Fatalf("an x/y scroll must not carry a token: %#v", scXY)
+	}
+	// The amount guards: a missing amount rides the 3-tick default, and
+	// explicit amounts forward verbatim (even 1, and even 0 — which keeps
+	// the default rather than scrolling zero ticks).
+	scDefault := ct.engine.argsFor(t, "scroll", 3)
+	if scDefault["direction"] != "right" || scDefault["amount"] != float64(3) {
+		t.Fatalf("default-amount scroll = %#v, want right/3", scDefault)
+	}
+	scFive := ct.engine.argsFor(t, "scroll", 4)
+	if scFive["amount"] != float64(5) {
+		t.Fatalf("scroll 5 = %#v, want amount 5", scFive)
+	}
+	scOne := ct.engine.argsFor(t, "scroll", 5)
+	if scOne["amount"] != float64(1) {
+		t.Fatalf("scroll 1 = %#v, want amount 1", scOne)
+	}
+	scZero := ct.engine.argsFor(t, "scroll", 6)
+	if scZero["amount"] != float64(3) {
+		t.Fatalf("scroll 0 = %#v, want the 3-tick default", scZero)
+	}
+	scEmptyBy := ct.engine.argsFor(t, "scroll", 7)
+	if _, has := scEmptyBy["by"]; has {
+		t.Fatalf("a blank by forwarded: %#v", scEmptyBy)
 	}
 	z := ct.engine.argsFor(t, "zoom", 0)
 	if z["x1"] != float64(0) || z["x2"] != float64(10) || z["y2"] != float64(10) {
@@ -1214,13 +1362,29 @@ func TestCuaWindowDrag(t *testing.T) {
 		t.Fatalf("bare drag coords = %#v", a)
 	}
 
+	// An empty modifier list forwards nothing (an empty chord is not a chord),
+	// and neither does a blank button label.
+	_, rej = ct.runBody(`const d = cua.connect(); d.window(7, 9).drag(1, 2, 3, 4, {modifier: [], button: ""});`)
+	if rej != "" {
+		t.Fatalf("empty-opt drag rejected: %s", rej)
+	}
+	a = ct.engine.argsFor(t, "drag", 2)
+	for _, k := range []string{"modifier", "button"} {
+		if _, has := a[k]; has {
+			t.Fatalf("an empty %s forwarded: %#v", k, a)
+		}
+	}
+	if a["from_x"] != float64(1) || a["to_y"] != float64(4) {
+		t.Fatalf("empty-opt drag coords = %#v", a)
+	}
+
 	// A non-numeric coordinate is the coded rejection; the engine never sees it.
 	_, rej = ct.runBody(`const d = cua.connect(); d.window(7, 9).drag(1, 2, 3);`)
 	expectRejection(t, "short drag", rej, "invalid_arguments: drag needs fromX, fromY, toX, toY numbers")
 	_, rej = ct.runBody(`const d = cua.connect(); d.window(7, 9).drag("a", 2, 3, 4);`)
 	expectRejection(t, "non-numeric drag", rej, "invalid_arguments: drag needs fromX, fromY, toX, toY numbers")
-	if ct.engine.saw("drag") != 2 {
-		t.Fatalf("drag dispatches = %d, want only the two valid rows", ct.engine.saw("drag"))
+	if ct.engine.saw("drag") != 3 {
+		t.Fatalf("drag dispatches = %d, want only the three valid rows", ct.engine.saw("drag"))
 	}
 }
 
@@ -1262,7 +1426,12 @@ func TestCuaToFrontResolvesZeroWindowID(t *testing.T) {
 		"list_windows": func(args map[string]any) *mcp.CallToolResult {
 			row := windowRow()
 			row["window_id"] = float64(180)
-			return okResult("✅ Found 1 window(s).", map[string]any{"windows": []any{row}})
+			// Junk rows ahead of the real one: a non-map row and a row whose
+			// window_id is not a number must be SKIPPED, not resolved-as-zero
+			// and not end the walk.
+			return okResult("✅ Found 3 window(s).", map[string]any{"windows": []any{
+				"junk", map[string]any{"pid": float64(7), "window_id": "abc"}, row,
+			}})
 		},
 		"bring_to_front": func(args map[string]any) *mcp.CallToolResult {
 			return okResult("✅ bring_to_front: pid 7 hwnd 0xb4 is now foreground (was 0x1).", nil)
@@ -1322,7 +1491,12 @@ func TestCuaToFrontStaleHwndReResolves(t *testing.T) {
 	brings := 0
 	ct := newCuaTest(t, map[string]handlerFunc{
 		"list_windows": func(args map[string]any) *mcp.CallToolResult {
-			return okResult("✅ Found 1 window(s).", map[string]any{"windows": []any{windowRow()}})
+			mine := windowRow() // window_id 9 = the held hwnd
+			other := windowRow()
+			other["window_id"] = float64(180)
+			// The wanted row sits behind another pid-mate: the walk must skip
+			// the non-matching row, not stop at it.
+			return okResult("✅ Found 2 window(s).", map[string]any{"windows": []any{other, mine}})
 		},
 		"bring_to_front": func(args map[string]any) *mcp.CallToolResult {
 			brings++
@@ -1375,6 +1549,71 @@ func TestCuaToFrontStaleHwndGone(t *testing.T) {
 	}
 }
 
+// The stale-hwnd retry arms on the held id being NON-ZERO: window_id 1 is a
+// real hwnd and still arms the re-resolve (a >0 boundary would strand it),
+// and a NON-stale refusal never re-resolves at all — no listing, no second
+// bring, the tool's own verdict stands.
+func TestCuaToFrontStaleRetryBoundaries(t *testing.T) {
+	prev := platformSupportsLocal
+	platformSupportsLocal = true
+	t.Cleanup(func() { platformSupportsLocal = prev })
+
+	// window_id 1: the refusal is stale-shaped, the listing has the row, the
+	// re-resolve re-drives and wins.
+	ct := newCuaTest(t, map[string]handlerFunc{
+		"list_windows": func(args map[string]any) *mcp.CallToolResult {
+			row := windowRow()
+			row["window_id"] = float64(1)
+			return okResult("✅ Found 1 window(s).", map[string]any{"windows": []any{row}})
+		},
+		"bring_to_front": func(args map[string]any) *mcp.CallToolResult {
+			return errResult("bring_to_front: hwnd 0x1 is not a valid window")
+		},
+	})
+	_, rej := ct.runBody(`const d = cua.connect(); d.window(7, 1).toFront();`)
+	expectRejection(t, "window-id-1 stale toFront", rej,
+		"WINDOW_GONE: bring_to_front: hwnd 0x1 is not a valid window")
+	if ct.engine.saw("bring_to_front") != 2 || ct.engine.saw("list_windows") != 1 {
+		t.Fatalf("bring=%d list_windows=%d, want the single re-resolve retry",
+			ct.engine.saw("bring_to_front"), ct.engine.saw("list_windows"))
+	}
+
+	// A non-stale refusal must NOT re-resolve: one bring, no listing.
+	ct2 := newCuaTest(t, map[string]handlerFunc{
+		"list_windows": func(args map[string]any) *mcp.CallToolResult {
+			return okResult("✅ Found 1 window(s).", map[string]any{"windows": []any{windowRow()}})
+		},
+		"bring_to_front": func(args map[string]any) *mcp.CallToolResult {
+			return errResult("refused (window_minimized): element [1]")
+		},
+	})
+	_, rej = ct2.runBody(`const d = cua.connect(); d.window(7, 9).toFront();`)
+	expectRejection(t, "non-stale toFront", rej, "DRIVER_ERROR: refused (window_minimized)")
+	if ct2.engine.saw("bring_to_front") != 1 || ct2.engine.saw("list_windows") != 0 {
+		t.Fatalf("bring=%d list_windows=%d, want one bring and no re-resolve listing",
+			ct2.engine.saw("bring_to_front"), ct2.engine.saw("list_windows"))
+	}
+
+	// The re-resolve arms only on a HELD id: a zero-id handle's stale refusal
+	// stands after its own resolve (the resolve already consulted the
+	// engine's IsWindow-true set — one listing, one bring, no retry).
+	ct3 := newCuaTest(t, map[string]handlerFunc{
+		"list_windows": func(args map[string]any) *mcp.CallToolResult {
+			return okResult("✅ Found 1 window(s).", map[string]any{"windows": []any{windowRow()}})
+		},
+		"bring_to_front": func(args map[string]any) *mcp.CallToolResult {
+			return errResult("bring_to_front: hwnd 0x9 is not a valid window")
+		},
+	})
+	_, rej = ct3.runBody(`const d = cua.connect(); d.window(7).toFront();`)
+	expectRejection(t, "zero-id stale toFront", rej,
+		"WINDOW_GONE: bring_to_front: hwnd 0x9 is not a valid window")
+	if ct3.engine.saw("bring_to_front") != 1 || ct3.engine.saw("list_windows") != 1 {
+		t.Fatalf("bring=%d list_windows=%d, want the resolve listing and one bring",
+			ct3.engine.saw("bring_to_front"), ct3.engine.saw("list_windows"))
+	}
+}
+
 // ── error mapping ────────────────────────────────────────────────────────────
 
 // The refusal table: each engine isError text rejects with its coded
@@ -1409,6 +1648,21 @@ func TestCuaErrorMapping(t *testing.T) {
 		_, rej := ct.runBody(`const d = cua.connect(); return d.apps();`)
 		if !strings.Contains(rej, row.want) {
 			t.Fatalf("row %d (%q) → %q, want containing %q", i, row.raw, rej, row.want)
+		}
+	}
+
+	// An already-coded text passes through BYTE-IDENTICAL — no DRIVER_ERROR
+	// prefix may be layered on (the consumers key off the exact code).
+	for _, raw := range []string{
+		"DESKTOP_UNREACHABLE: local: connection failed mid-call (boom)",
+		"DRIVER_TIMEOUT: local/get_window_state did not finish in 1s",
+	} {
+		ct := newCuaTest(t, map[string]handlerFunc{
+			"list_apps": func(args map[string]any) *mcp.CallToolResult { return errResult(raw) },
+		})
+		_, rej := ct.runBody(`const d = cua.connect(); return d.apps();`)
+		if rej != raw {
+			t.Fatalf("already-coded %q rejection = %q, want the verbatim passthrough", raw, rej)
 		}
 	}
 
@@ -1586,6 +1840,28 @@ func TestNormalizeImageBytes(t *testing.T) {
 	if _, ok = normalizeImageBytes(nil); ok {
 		t.Fatal("an empty block must not normalize")
 	}
+	// Every base64 character CLASS carries payload: each row decodes to
+	// bytes that differ from its own text, so a class dropped from the
+	// alphabet (making the text "not base64") surfaces as the raw passthrough.
+	for _, row := range []struct{ in, want string }{
+		{"AA==", "\x00"},     // upper boundary 'A'
+		{"Zg==", "f"},        // upper boundary 'Z'
+		{"YQ==", "a"},        // lower boundary 'a'
+		{"ezQ=", "{4"},       // lower boundary 'z' in the input text
+		{"MA==", "0"},        // digit boundary '0' in the input text
+		{"80==", "\xf3"},     // '0' in the input text
+		{"9g==", "\xf6"},     // digit boundary '9' in the input text
+		{"OQ==", "9"},        // '9' in the input text
+		{"+v8=", "\xfa\xff"}, // '+'
+		{"/v8=", "\xfe\xff"}, // '/'
+		{"QQ\n==", "A"},      // newline tolerated inside the text
+		{"QQ\r==", "A"},      // carriage return likewise
+	} {
+		got, ok := normalizeImageBytes([]byte(row.in))
+		if !ok || string(got) != row.want {
+			t.Fatalf("normalize(%q) = %q ok=%v, want %q", row.in, got, ok, row.want)
+		}
+	}
 }
 
 // ── error paths per entry point + branch tails ───────────────────────────────
@@ -1607,6 +1883,7 @@ func TestCuaErrorPathsPerEntryPoint(t *testing.T) {
 	ct := newCuaTest(t, map[string]handlerFunc{
 		"list_apps": boom, "list_windows": boom, "get_window_state": boom,
 		"start_app": boom, "stop_app": boom, "get_desktop_state": boom,
+		"get_cursor_position": boom, "get_screen_size": boom,
 	})
 	desktopErrBody := `
 		const d = cua.connect();
@@ -1618,6 +1895,8 @@ func TestCuaErrorPathsPerEntryPoint(t *testing.T) {
 		`d.start("notepad")`,
 		`d.stop(1)`,
 		`d.vision()`,
+		`d.cursor()`,
+		`d.screenSize()`,
 		`d.window(7, 9).tree()`,
 	} {
 		_, rej := ct.runBody(fmt.Sprintf(desktopErrBody, body))
@@ -1639,6 +1918,7 @@ func TestCuaErrorPathsPerEntryPoint(t *testing.T) {
 		},
 		"click": boom, "type_text": boom, "set_value": boom, "press_key": boom,
 		"hotkey": boom, "scroll": boom, "zoom": boom, "bring_to_front": boom,
+		"drag": boom, "list_windows": boom,
 	})
 	windowErrBody := `
 		const d = cua.connect();
@@ -1656,12 +1936,25 @@ func TestCuaErrorPathsPerEntryPoint(t *testing.T) {
 		`w.hotkey(["ctrl", "s"])`,
 		`w.scroll("down")`,
 		`w.zoom(0, 0, 9, 9)`,
+		`w.drag(0, 0, 1, 1)`,
 		`w.toFront()`,
 	} {
 		_, rej := ct2.runBody(fmt.Sprintf(windowErrBody, body))
 		if !strings.Contains(rej, "DRIVER_ERROR: refused (window_minimized)") {
 			t.Fatalf("row %d (%s) rejection = %q", i, body, rej)
 		}
+	}
+
+	// A zero-window-id handle resolves through a fresh listing: a failing
+	// listing surfaces the listing's own coded error, not a manufactured
+	// verdict — and no bring_to_front dispatch rides a manufactured 0.
+	bringsBefore := ct2.engine.saw("bring_to_front")
+	if _, rej := ct2.runBody(`const d = cua.connect(); d.window(7).toFront();`); !strings.Contains(rej, "DRIVER_ERROR: refused (window_minimized)") {
+		t.Fatalf("zero-id toFront over a failing listing = %q", rej)
+	}
+	if got := ct2.engine.saw("bring_to_front"); got != bringsBefore {
+		t.Fatalf("a failed listing still dispatched bring_to_front (%d -> %d): the resolve error was swallowed",
+			bringsBefore, got)
 	}
 
 	// Phase C: the focusing click lands but type_text refuses — the element
@@ -1716,8 +2009,14 @@ func TestCuaBranchTails(t *testing.T) {
 	t.Cleanup(func() { platformSupportsLocal = prev })
 	ct := newCuaTest(t, map[string]handlerFunc{
 		"get_desktop_state": func(args map[string]any) *mcp.CallToolResult {
-			// An empty image block cannot normalize and is dropped, not fatal.
-			return okResult("shot", nil, &mcp.ImageContent{MIMEType: "image/png"})
+			// An unnormalizable block is dropped; a good block after it still
+			// sinks (a skipped block must not end the walk), and a
+			// non-decodable RAW block keeps its declared MIMEType (the
+			// resizer failed, so the input's mime is the only truth left).
+			return okResult("shot", nil,
+				&mcp.ImageContent{MIMEType: "image/png"},
+				imageContent(testPNG(4, 3)),
+				&mcp.ImageContent{Data: []byte{0x00, 0x01, 0x02}, MIMEType: "image/png"})
 		},
 		"stop_app": func(args map[string]any) *mcp.CallToolResult {
 			if args["pid"] != float64(0) {
@@ -1736,8 +2035,13 @@ func TestCuaBranchTails(t *testing.T) {
 	if rej != "" || out != nil {
 		t.Fatalf("vision with an unnormalizable block: out=%#v rej=%q", out, rej)
 	}
-	if n := ct.sink.count(); n != 0 {
-		t.Fatalf("sink received %d images, want 0", n)
+	if n := ct.sink.count(); n != 2 {
+		t.Fatalf("sink received %d images, want the good PNG plus the raw junk block", n)
+	}
+	for i, img := range ct.sink.sunk {
+		if img.mime != "image/png" {
+			t.Fatalf("sunk[%d] mime = %q, want the declared image/png", i, img.mime)
+		}
 	}
 	// A non-numeric pid coerces to 0 and still dispatches.
 	if _, rej = ct.runBody(`const d = cua.connect(); return d.stop(undefined);`); rej != "" {
@@ -1866,16 +2170,21 @@ func TestCuaWindowsFiltersForward(t *testing.T) {
 	prev := platformSupportsLocal
 	platformSupportsLocal = true
 	t.Cleanup(func() { platformSupportsLocal = prev })
+	// The pid filter forwards verbatim for EVERY positive pid — pid 1 is a
+	// real system process id, not a sentinel (a >1 boundary would drop it).
+	pid := 4321
 	ct := newCuaTest(t, map[string]handlerFunc{
 		"list_windows": func(args map[string]any) *mcp.CallToolResult {
-			if pid, ok := args["pid"].(float64); !ok || pid != 4321 {
-				return errResult(fmt.Sprintf("pid = %#v, want 4321", args["pid"]))
+			if p, ok := args["pid"].(float64); !ok || p != float64(pid) {
+				return errResult(fmt.Sprintf("pid = %#v, want %d", args["pid"], pid))
 			}
-			if a, _ := args["app"].(string); a != "Notepad" {
-				return errResult(fmt.Sprintf("app = %#v, want Notepad", args["app"]))
-			}
-			if o, _ := args["on_screen_only"].(bool); !o {
-				return errResult("on_screen_only = false, want true")
+			if pid == 4321 {
+				if a, _ := args["app"].(string); a != "Notepad" {
+					return errResult(fmt.Sprintf("app = %#v, want Notepad", args["app"]))
+				}
+				if o, _ := args["on_screen_only"].(bool); !o {
+					return errResult("on_screen_only = false, want true")
+				}
 			}
 			structured := map[string]any{"windows": []any{windowRow()}}
 			return okResult("✅ Found 1 window(s).", structured)
@@ -1887,6 +2196,10 @@ func TestCuaWindowsFiltersForward(t *testing.T) {
 	}
 	if _, has := ct.engine.argsFor(t, "list_windows", 0)["expect"]; has {
 		t.Fatal("windows forwarded expect without an expect argument")
+	}
+	pid = 1
+	if _, rej = ct.runBody(`const d = cua.connect(); return d.windows({pid: 1});`); rej != "" {
+		t.Fatalf("pid-1 windows rejected: %s", rej)
 	}
 }
 
@@ -1933,12 +2246,13 @@ func TestCuaExpectPassthrough(t *testing.T) {
 		t.Fatalf("tree expect arg = %#v, want Save forwarded", a["expect"])
 	}
 
-	// (b) tree({}) and tree() send no expect.
-	_, rej = ct.runBody(`const d = cua.connect(); const w = d.window(7, 9); w.tree({}); return w.tree();`)
+	// (b) tree({}), tree({expect: ""}) and tree() send no expect — a blank
+	// expectation is not an armed one (the engine's wait budget would burn).
+	_, rej = ct.runBody(`const d = cua.connect(); const w = d.window(7, 9); w.tree({}); w.tree({expect: ""}); return w.tree();`)
 	if rej != "" {
 		t.Fatalf("plain tree rejected: %s", rej)
 	}
-	for i := 1; i <= 2; i++ {
+	for i := 1; i <= 3; i++ {
 		if v, has := ct.engine.argsFor(t, "get_window_state", i)["expect"]; has {
 			t.Fatalf("tree without expect forwarded expect = %#v", v)
 		}
@@ -2123,5 +2437,312 @@ func TestCuaConnectInterruptReport(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("the reporter stayed empty — the connect native's reportInterrupt is gone: an interrupt during a blocked dial produces no marker")
 	}
+	vm.ClearInterrupt()
+}
+
+// Each method's RESPONSE bind (snapshot/revision from the tool's own
+// structured payload) applies to the window state before the value returns:
+// the next element action must ride the latest bind, per method. A dropped
+// bind silently re-sends a stale token.
+func TestCuaResponseBindRides(t *testing.T) {
+	prev := platformSupportsLocal
+	platformSupportsLocal = true
+	t.Cleanup(func() { platformSupportsLocal = prev })
+	clicks := 0
+	click := func(args map[string]any) *mcp.CallToolResult {
+		clicks++
+		if clicks == 1 { // the bind source for the element-addressed type
+			return okResult("✅ click", map[string]any{"snapshot_id": "s00000003", "ui_tree_revision": float64(7)})
+		}
+		return okResult("✅ click", nil)
+	}
+	ct := newCuaTest(t, map[string]handlerFunc{
+		"get_window_state": func(args map[string]any) *mcp.CallToolResult {
+			return okResult("window_id=9 pid=7 elements=1 snapshot_id=s00000001 ui_tree_revision=5\n\n- [0] B",
+				map[string]any{"snapshot_id": "s00000001", "ui_tree_revision": float64(5), "window_title": "T"})
+		},
+		"click": click,
+		"type_text": func(args map[string]any) *mcp.CallToolResult {
+			if _, has := args["element_token"]; has {
+				return okResult("✅ Typed.", map[string]any{"snapshot_id": "s00000004", "ui_tree_revision": float64(8)})
+			}
+			return okResult("✅ Typed.", map[string]any{"snapshot_id": "s00000009", "ui_tree_revision": float64(13)})
+		},
+		"set_value": func(args map[string]any) *mcp.CallToolResult {
+			return okResult("✅ Set.", map[string]any{"snapshot_id": "s00000005", "ui_tree_revision": float64(9)})
+		},
+		"press_key": func(args map[string]any) *mcp.CallToolResult {
+			return okResult("✅ Sent.", map[string]any{"snapshot_id": "s00000006", "ui_tree_revision": float64(10)})
+		},
+		"hotkey": func(args map[string]any) *mcp.CallToolResult {
+			return okResult("✅ Pressed.", map[string]any{"snapshot_id": "s00000007", "ui_tree_revision": float64(11)})
+		},
+		"scroll": func(args map[string]any) *mcp.CallToolResult {
+			return okResult("✅ Scrolled.", map[string]any{"snapshot_id": "s00000008", "ui_tree_revision": float64(12)})
+		},
+	})
+	_, rej := ct.runBody(`
+		const d = cua.connect();
+		const w = d.window(7, 9);
+		w.tree();
+		w.click(0);
+		w.type(0, "x");
+		w.click(0);
+		w.setValue(0, "v");
+		w.click(0);
+		w.key("enter");
+		w.click(0);
+		w.hotkey(["ctrl", "s"]);
+		w.click(0);
+		w.scroll("down", 1);
+		w.click(0);
+		w.type(null, "y");
+		w.click(0);
+		return 0;
+	`)
+	if rej != "" {
+		t.Fatalf("bind-ride flow rejected: %s", rej)
+	}
+	// click #0 = the plain click after tree (s1), #1 = the type's focusing
+	// click (must ride click #0's OWN response bind s3), #2..#7 = the
+	// interleaved clicks riding each method's response bind.
+	wantClicks := []struct {
+		token string
+		rev   float64
+	}{{"s00000001:0", 5}, {"s00000003:0", 7}, {"s00000004:0", 8}, {"s00000005:0", 9},
+		{"s00000006:0", 10}, {"s00000007:0", 11}, {"s00000008:0", 12}, {"s00000009:0", 13}}
+	for i, want := range wantClicks {
+		a := ct.engine.argsFor(t, "click", i)
+		if a["element_token"] != want.token || a["ui_tree_revision"] != want.rev {
+			t.Fatalf("click #%d = token %v rev %v, want %s rev %v", i, a["element_token"], a["ui_tree_revision"], want.token, want.rev)
+		}
+		if a["pid"] != float64(7) || a["window_id"] != float64(9) {
+			t.Fatalf("click #%d lost the window target: %#v", i, a)
+		}
+	}
+	// The element-addressed type focused with the s3 binding its click's
+	// response produced, then typed with the same binding.
+	typeA := ct.engine.argsFor(t, "type_text", 0)
+	if typeA["element_token"] != "s00000003:0" || typeA["ui_tree_revision"] != float64(7) || typeA["text"] != "x" {
+		t.Fatalf("element type args = %#v", typeA)
+	}
+	// The targetless type carries only the window target and the text.
+	typeB := ct.engine.argsFor(t, "type_text", 1)
+	if typeB["text"] != "y" || typeB["pid"] != float64(7) || typeB["window_id"] != float64(9) {
+		t.Fatalf("targetless type args = %#v", typeB)
+	}
+	if _, has := typeB["element_token"]; has {
+		t.Fatalf("a targetless type must not carry a token: %#v", typeB)
+	}
+}
+
+// applyBind renames the JS face only while its name is unset — and "unset"
+// covers nil, undefined and "" (a JS-cleared name must not resurrect on a
+// same-title rebind), while a real rename never overwrites a set name.
+func TestCuaApplyBindNameGuard(t *testing.T) {
+	prev := platformSupportsLocal
+	platformSupportsLocal = true
+	t.Cleanup(func() { platformSupportsLocal = prev })
+	ct := newCuaTest(t, map[string]handlerFunc{
+		"get_window_state": func(args map[string]any) *mcp.CallToolResult {
+			structured := map[string]any{"snapshot_id": "s00000001", "ui_tree_revision": float64(5), "window_title": "T"}
+			if q, _ := args["query"].(string); q == "blank" {
+				structured["window_title"] = ""
+				structured["snapshot_id"] = "s00000002"
+				structured["ui_tree_revision"] = float64(6)
+			}
+			if q, _ := args["query"].(string); q == "Save" {
+				structured["window_title"] = "T2"
+				structured["snapshot_id"] = "s00000003"
+				structured["ui_tree_revision"] = float64(7)
+			}
+			return okResult("window_id=9 pid=7 elements=1 snapshot_id="+structured["snapshot_id"].(string)+
+				" ui_tree_revision=5\n\n- [0] B", structured)
+		},
+	})
+	out, rej := ct.runBody(`
+		const d = cua.connect();
+		const w = d.window(7, 9);
+		w.tree();
+		const first = w.name;
+		w.name = "";
+		w.tree({query: "blank"});
+		const second = w.name;
+		w.tree();
+		const third = w.name;
+		const w2 = d.window(7, 10);
+		w2.tree();
+		w2.name = undefined;
+		w2.tree({query: "Save"});
+		const renamed = w2.name;
+		const w3 = d.window(7, 11);
+		w3.tree();
+		w3.tree({query: "Save"});
+		const kept = w3.name;
+		const w4 = d.window(7, 12);
+		w4.tree();
+		w4.name = "";
+		w4.tree({query: "Save"});
+		const refilled = w4.name;
+		return {first, second, third, renamed, kept, refilled};
+	`)
+	if rej != "" {
+		t.Fatalf("name-guard flow rejected: %s", rej)
+	}
+	m := mustMap(t, out, "name guard")
+	if m["first"] != "T" {
+		t.Fatalf("first name = %#v, want the payload title T", m["first"])
+	}
+	if m["second"] != "" {
+		t.Fatalf("a cleared name resurrected on a title-less rebind: %#v", m["second"])
+	}
+	if m["third"] != "" {
+		t.Fatalf("a cleared name resurrected on a same-title rebind: %#v", m["third"])
+	}
+	if m["renamed"] != "T2" {
+		t.Fatalf("an undefined name was not filled from the payload: %#v, want T2", m["renamed"])
+	}
+	if m["kept"] != "T" {
+		t.Fatalf("a set name was overwritten by a new title: %#v, want T kept", m["kept"])
+	}
+	if m["refilled"] != "T2" {
+		t.Fatalf("an empty name was not refilled from a new title: %#v, want T2", m["refilled"])
+	}
+}
+
+// The element-action gate arms on BOTH halves of the observation state: a
+// snapshot without a revision and a revision without a snapshot each refuse
+// (a token or revision of the wrong shape would dispatch a doomed call), and
+// revision 1 is a real observation (the gate is the zero value, not <=1).
+func TestCuaBoundElementGate(t *testing.T) {
+	prev := platformSupportsLocal
+	platformSupportsLocal = true
+	t.Cleanup(func() { platformSupportsLocal = prev })
+
+	// Revision 1 binds and rides.
+	ct := newCuaTest(t, map[string]handlerFunc{
+		"get_window_state": func(args map[string]any) *mcp.CallToolResult {
+			if _, vision := args["include_accessibility_tree"]; vision {
+				return errResult("use tree() here")
+			}
+			return okResult("window_id=9 pid=7 elements=1 snapshot_id=s00000001 ui_tree_revision=1\n\n- [0] B",
+				map[string]any{"snapshot_id": "s00000001", "ui_tree_revision": float64(1)})
+		},
+		"click": func(args map[string]any) *mcp.CallToolResult { return okResult("✅ click", nil) },
+	})
+	_, rej := ct.runBody(`const d = cua.connect(); d.window(7, 9).tree(); return d.window(7, 9).click(0);`)
+	if rej != "" {
+		t.Fatalf("revision-1 click rejected: %s", rej)
+	}
+	a := ct.engine.argsFor(t, "click", 0)
+	if a["element_token"] != "s00000001:0" || a["ui_tree_revision"] != float64(1) {
+		t.Fatalf("revision-1 click args = %#v", a)
+	}
+
+	// A snapshot with NO revision: the vision bind stores the snapshot, the
+	// revision stays 0, and element actions refuse without dispatching.
+	ct2 := newCuaTest(t, map[string]handlerFunc{
+		"get_window_state": func(args map[string]any) *mcp.CallToolResult {
+			if _, vision := args["include_accessibility_tree"]; !vision {
+				return errResult("use vision() here")
+			}
+			return okResult("Screenshot only", map[string]any{"snapshot_id": "s00000002"})
+		},
+		"click": func(args map[string]any) *mcp.CallToolResult { return okResult("✅ click", nil) },
+	})
+	_, rej = ct2.runBody(`const d = cua.connect(); d.window(7, 9).vision(); return d.window(7, 9).click(1);`)
+	expectRejection(t, "snapshot-only gate", rej, "NO_OBSERVATION")
+	if ct2.engine.saw("click") != 0 {
+		t.Fatal("a revision-less observation must not dispatch")
+	}
+
+	// A revision with NO snapshot: same refusal, no dispatch.
+	ct3 := newCuaTest(t, map[string]handlerFunc{
+		"get_window_state": func(args map[string]any) *mcp.CallToolResult {
+			if _, vision := args["include_accessibility_tree"]; !vision {
+				return errResult("use vision() here")
+			}
+			return okResult("Screenshot only", map[string]any{"ui_tree_revision": float64(8)})
+		},
+		"click": func(args map[string]any) *mcp.CallToolResult { return okResult("✅ click", nil) },
+	})
+	_, rej = ct3.runBody(`const d = cua.connect(); d.window(7, 9).vision(); return d.window(7, 9).click(1);`)
+	expectRejection(t, "revision-only gate", rej, "NO_OBSERVATION")
+	if ct3.engine.saw("click") != 0 {
+		t.Fatal("a snapshot-less observation must not dispatch")
+	}
+}
+
+// The window-method natives carry the same interrupt probe as the desktop
+// ones: a caller-driven interrupt landing during a blocking tree() reports
+// through interruptReport (a timer-callback frame would otherwise eat the
+// InterruptedError and end the run with output and no marker).
+func TestCuaWindowSyncInterruptReport(t *testing.T) {
+	prev := platformSupportsLocal
+	platformSupportsLocal = true
+	t.Cleanup(func() { platformSupportsLocal = prev })
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	srv := mcp.NewServer(&mcp.Implementation{Name: "wedged-cua", Version: "1"}, nil)
+	srv.AddTool(&mcp.Tool{Name: "get_window_state", InputSchema: json.RawMessage(`{"type":"object"}`)},
+		func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			close(entered)
+			<-release
+			return okResult("✅", map[string]any{"snapshot_id": "s00000001", "ui_tree_revision": float64(1)}), nil
+		})
+	host := NewHost(HostOptions{LocalEngine: func() (*mcp.Server, func() error, error) {
+		return srv, func() error { return nil }, nil
+	}})
+	t.Cleanup(host.Close)
+	vm := goja.New()
+	reported := make(chan string, 4)
+	host.Install(vm, func() context.Context { return context.Background() },
+		func(reason string) { reported <- reason })
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := vm.RunString(`(function(){ const d = cua.connect(); return d.window(7, 9).tree(); })()`)
+		done <- err
+	}()
+	<-entered
+	vm.Interrupt("closing")
+	close(release)
+	select {
+	case err := <-done:
+		if _, ok := err.(*goja.InterruptedError); !ok {
+			t.Fatalf("RunString err = %T (%v), want *goja.InterruptedError", err, err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("RunString never returned after the wedge released")
+	}
+	select {
+	case reason := <-reported:
+		if !strings.Contains(reason, "closing") {
+			t.Fatalf("reporter reason = %q, want one naming the interrupt", reason)
+		}
+	default:
+		t.Fatal("the reporter stayed empty — the window-method natives' reportInterrupt is gone")
+	}
+	vm.ClearInterrupt()
+}
+
+// interruptReport is optional (Install tolerates nil): a pending interrupt
+// on a nil-reporter scope probes silently instead of calling the nil func.
+func TestCuaReportInterruptNilReporterTolerated(t *testing.T) {
+	vm := goja.New()
+	vm.Interrupt("closing")
+	s := &scope{
+		vm:              vm,
+		ctxFn:           func() context.Context { return context.Background() },
+		interruptReport: nil,
+	}
+	func() {
+		defer func() {
+			if p := recover(); p != nil {
+				t.Fatalf("reportInterrupt with a nil reporter panicked: %v", p)
+			}
+		}()
+		s.reportInterrupt()
+	}()
 	vm.ClearInterrupt()
 }

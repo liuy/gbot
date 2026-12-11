@@ -19,6 +19,12 @@ func TestRunShellLaunchHelperOffWindows(t *testing.T) {
 	if code, ok := RunShellLaunchHelper(); ok || code != 0 {
 		t.Fatalf("without the flag: (code=%d ok=%v), want (0 false)", code, ok)
 	}
+	// A bare argv has no flag position to inspect: the helper must decide
+	// on the argument count alone.
+	os.Args = []string{"gbot"}
+	if code, ok := RunShellLaunchHelper(); ok || code != 0 {
+		t.Fatalf("with no arguments: (code=%d ok=%v), want (0 false)", code, ok)
+	}
 	// With the flag: the ERR line answers the protocol.
 	os.Args = []string{"gbot", shellLaunchHelperFlag}
 	r, w, err := os.Pipe()

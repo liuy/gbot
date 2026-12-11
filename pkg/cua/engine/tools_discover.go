@@ -205,7 +205,7 @@ func packagedInstalledMatch(p *PackageIdentity, installed []InstalledApp) int {
 	if p.FamilyName == "" {
 		return -1
 	}
-	match := -1
+	var match int
 	count := 0
 	for _, i := range uwp {
 		if strings.EqualFold(installed[i].BundleID, p.FamilyName) {

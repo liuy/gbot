@@ -1,7 +1,10 @@
 package launch
 
 import (
+	"context"
 	"errors"
+	"log/slog"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -17,6 +20,48 @@ func resetAppsFolderCache(t *testing.T) {
 	appsFolderCache.Lock()
 	appsFolderCache.entries, appsFolderCache.loaded = nil, false
 	appsFolderCache.Unlock()
+}
+
+// slogCapture records what the default logger emits so the refusal
+// diagnostics (the only trace a timed-out AppsFolder worker leaves behind)
+// can be pinned without scraping terminal output.
+type slogCapture struct {
+	mu      sync.Mutex
+	records []slog.Record
+}
+
+func newSlogCapture(t *testing.T) *slogCapture {
+	t.Helper()
+	c := &slogCapture{}
+	prev := slog.Default()
+	slog.SetDefault(slog.New(c))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	return c
+}
+
+func (c *slogCapture) Enabled(context.Context, slog.Level) bool { return true }
+
+func (c *slogCapture) Handle(_ context.Context, r slog.Record) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.records = append(c.records, r)
+	return nil
+}
+
+func (c *slogCapture) WithAttrs([]slog.Attr) slog.Handler { return c }
+
+func (c *slogCapture) WithGroup(string) slog.Handler { return c }
+
+// has reports whether exactly this level+message pair was captured.
+func (c *slogCapture) has(level slog.Level, msg string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, r := range c.records {
+		if r.Level == level && r.Message == msg {
+			return true
+		}
+	}
+	return false
 }
 
 func TestClassifyAppsFolderAppID(t *testing.T) {
@@ -36,6 +81,7 @@ func TestResolveAppsFolderTargetByName(t *testing.T) {
 		paint      = "Microsoft.Paint_8wekyb3d8bbwe!App"
 		calcPlus   = `shell:AppsFolder\Contoso.CalcPlus_arandom`
 		edge       = `shell:AppsFolder\MSEdge`
+		notepadAcc = "Contoso.Notepad_8wekyb3d8bbwe!App"
 	)
 	entries := []appsFolderEntry{
 		{Aumid: calculator, DisplayName: "Calculator", LowerName: "calculator"},
@@ -43,6 +89,12 @@ func TestResolveAppsFolderTargetByName(t *testing.T) {
 		{Aumid: notepad, DisplayName: "Notepad", LowerName: "notepad"},
 		{Aumid: "MSEdge", DisplayName: "Microsoft Edge", LowerName: "microsoft edge"},
 		{Aumid: paint, DisplayName: "Éditeur Paint", LowerName: "éditeur paint"},
+		// "NotÉpad" and "Notépad" lower to the same bytes, but the exact
+		// pass folds ASCII only, so only the é twin is an exact hit; the É
+		// row leads the equal-length prefix field and is what a dead exact
+		// pass resolves through the prefix pass.
+		{Aumid: "Contoso.Note_arandom", DisplayName: "NotÉpad", LowerName: "notépad"},
+		{Aumid: notepadAcc, DisplayName: "Notépad", LowerName: "notépad"},
 	}
 	rows := []struct {
 		name   string
@@ -57,6 +109,10 @@ func TestResolveAppsFolderTargetByName(t *testing.T) {
 		{"calculator p", calcPlus, AppsFolderShell, true},  // a desktop registration takes the shell path
 		{"Microsoft Edge", edge, AppsFolderShell, true},
 		{"microsoft e", edge, AppsFolderShell, true},
+		// The exact hit beats the first-enumerated equal-length prefix hit:
+		// only the é twin folds equal, so a dead exact pass falls back to
+		// the prefix pass and resolves the É row above.
+		{"NOTÉPAD", notepadAcc, AppsFolderPackaged, true},
 		// The exact pass folds ASCII only; the prefix pass matches on the
 		// lowercased display name, so a non-ASCII name resolves there.
 		{"ÉDITEUR PAINT", paint, AppsFolderPackaged, true},
@@ -76,6 +132,67 @@ func TestResolveAppsFolderTargetByName(t *testing.T) {
 			t.Fatalf("resolve(%q) = (%q, %v, %v), want (%q, %v, %v)",
 				r.name, hit.target, hit.kind, ok, r.target, r.kind, r.ok)
 		}
+	}
+}
+
+// TestEqualFoldASCII pins the exact pass's fold: ASCII-only, byte-wise, with
+// the A-Z boundaries exact. Folding is the only difference between a hit and
+// a miss here — any byte that folds when it must not (or vice versa) turns a
+// display name the resolver should find into a miss.
+func TestEqualFoldASCII(t *testing.T) {
+	for _, r := range []struct {
+		a, b string
+		want bool
+	}{
+		{"", "", true},
+		{"a", "a", true},
+		{"A", "a", true},
+		{"a", "A", true},
+		{"B", "b", true},
+		{"b", "B", true},
+		{"Z", "z", true},
+		{"z", "Z", true},
+		{"NOTEPAD", "notepad", true},
+		{"notepad", "NOTEPAD", true},
+		// Length is compared before any folding: a shorter tail is a miss
+		// even when the rest folds equal.
+		{"", "a", false},
+		{"ab", "abc", false},
+		// The fold must not skip the first byte, and only the ASCII range
+		// folds: punctuation, control bytes and non-ASCII letters compare
+		// exactly (this is eq_ignore_ascii_case, not Unicode folding).
+		{"Xotepad", "notepad", false},
+		{"[", "{", false},
+		{"{", "[", false},
+		{"!", "A", false},
+		{"A", "!", false},
+		// A byte below 'A' must not fold even onto its +32 partner: the
+		// 'A'<=x lower bound is load-bearing on both the a and the b side.
+		{"\x01", "!", false},
+		{"[", ";", false},
+		{"~", "\x9e", false},
+		{"\x9e", "~", false},
+		{"é", "É", false},
+		{"É", "é", false},
+	} {
+		if got := equalFoldASCII(r.a, r.b); got != r.want {
+			t.Fatalf("equalFoldASCII(%q, %q) = %v, want %v", r.a, r.b, got, r.want)
+		}
+	}
+}
+
+func TestResolveAppsFolderTargetByNameShortestPrefixTie(t *testing.T) {
+	// Equally short display names carrying the query as a prefix: the
+	// resolver must stay with the first enumerated row, so a stable
+	// enumeration order yields a stable answer.
+	const apple = "Contoso.Apple_8wekyb3d8bbwe!App"
+	entries := []appsFolderEntry{
+		{Aumid: apple, DisplayName: "Apple", LowerName: "apple"},
+		{Aumid: "Contoso.Apply_8wekyb3d8bbwe!App", DisplayName: "Apply", LowerName: "apply"},
+	}
+	hit, ok := resolveAppsFolderTargetByName(entries, "app")
+	if !ok || hit.target != apple || hit.kind != AppsFolderPackaged {
+		t.Fatalf("resolve(app) = (%q, %v, %v), want the first enumerated row", hit.target, hit.kind, ok)
 	}
 }
 
@@ -246,10 +363,45 @@ func TestSingleFlight_ZeroCooldownReopensOnReturn(t *testing.T) {
 	})
 }
 
+func TestSingleFlight_AfterTimeoutZeroCooldownSentinel(t *testing.T) {
+	// A zero cooldown must produce the gate's "not cooling" sentinel (the
+	// zero time), never a now-ish deadline a racing acquire could land on;
+	// a real cooldown must produce a future deadline to compare against.
+	synctest.Test(t, func(t *testing.T) {
+		if !newSingleFlight(0).afterTimeout().IsZero() {
+			t.Fatal("zero cooldown = gate open: afterTimeout must return the zero time")
+		}
+		if got := newSingleFlight(time.Hour).afterTimeout(); got.IsZero() || !got.After(time.Now()) {
+			t.Fatal("a real cooldown must produce a future deadline")
+		}
+	})
+}
+
+func TestSingleFlight_CooldownRunsFromTheLateReturn(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		gate := newSingleFlight(time.Second)
+		permit := gate.tryAcquire()
+		permit.deadline().expire()
+		time.Sleep(400 * time.Millisecond) // the worker keeps running past its deadline
+		permit.release()
+		time.Sleep(650 * time.Millisecond)
+		if gate.tryAcquire() != nil {
+			t.Fatal("the cooldown must start when the late worker returns, not when its deadline fired")
+		}
+		time.Sleep(500 * time.Millisecond)
+		if next := gate.tryAcquire(); next == nil {
+			t.Fatal("the gate must recover once the cooldown has run out")
+		} else {
+			next.release()
+		}
+	})
+}
+
 // ── the bounded lookup ────────────────────────────────────────────────────────
 
 func TestRunAppsFolderLookup_WedgedWorkerIsSingleFlightAndRecovers(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
+		capture := newSlogCapture(t)
 		gate := newSingleFlight(500 * time.Millisecond)
 		var starts atomic.Int32
 		entered := make(chan struct{}, 1)
@@ -277,9 +429,17 @@ func TestRunAppsFolderLookup_WedgedWorkerIsSingleFlightAndRecovers(t *testing.T)
 		if got := starts.Load(); got != 1 {
 			t.Fatalf("workers started = %d, want 1: retries never spawn a worker", got)
 		}
+		// The caller gave up, but its worker is uncancellable: the gate
+		// stays shut until the worker's call actually returns.
+		if !gate.isInFlight() {
+			t.Fatal("the wedged worker must still hold the gate after its caller timed out")
+		}
 		close(release)
 		for gate.isInFlight() {
 			synctest.Wait()
+		}
+		if !capture.has(slog.LevelWarn, "shell:AppsFolder lookup worker returned after its caller timed out; cooling down before retry") {
+			t.Fatal("the late return must warn: the cooldown it started is otherwise unexplained")
 		}
 		if _, err := runAppsFolderLookup(gate, 100*time.Millisecond, work); !errors.Is(err, appsFolderBusy) {
 			t.Fatalf("retry after the late return = %v, want busy (the recovery cooldown)", err)
@@ -297,6 +457,7 @@ func TestRunAppsFolderLookup_WedgedWorkerIsSingleFlightAndRecovers(t *testing.T)
 
 func TestRunAppsFolderLookup_AnswersInTimeAndOnPanic(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
+		capture := newSlogCapture(t)
 		gate := newSingleFlight(time.Hour)
 		got, err := runAppsFolderLookup(gate, time.Second, func() string { return "ok" })
 		if got != "ok" || err != nil {
@@ -310,6 +471,64 @@ func TestRunAppsFolderLookup_AnswersInTimeAndOnPanic(t *testing.T) {
 		}
 		if gate.isInFlight() {
 			t.Fatal("the panicking worker kept the gate")
+		}
+		if !capture.has(slog.LevelWarn, "shell:AppsFolder lookup worker failed") {
+			t.Fatal("a worker dying without a result must warn with its failure")
+		}
+	})
+}
+
+// TestResolveAppsFolderTargetBoundedRefusesWithDiagnostics runs the bounded
+// lookup against a wedged walk: the refusal kinds must survive the wrapper
+// (timeout and busy, never a silent miss) and each refusal must leave its
+// diagnostic in the log — the timeout warn is the only trace of why the
+// worker is being kept single-flight.
+func TestResolveAppsFolderTargetBoundedRefusesWithDiagnostics(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		resetAppsFolderCache(t)
+		capture := newSlogCapture(t)
+		prevEnumerate, prevGate := appsFolderEnumerate, appsFolderLookupGate
+		t.Cleanup(func() { appsFolderEnumerate, appsFolderLookupGate = prevEnumerate, prevGate })
+		entered := make(chan struct{})
+		release := make(chan struct{})
+		appsFolderEnumerate = func() ([]appsFolderEntry, error) {
+			entered <- struct{}{}
+			<-release
+			return nil, nil
+		}
+		appsFolderLookupGate = newSingleFlight(appsFolderLookupRecoveryCooldown)
+		type outcome struct {
+			hit appsFolderTarget
+			err error
+		}
+		done := make(chan outcome, 1)
+		go func() {
+			hit, err := resolveAppsFolderTargetBounded("Microsoft Edge")
+			done <- outcome{hit: hit, err: err}
+		}()
+		<-entered
+		if _, err := resolveAppsFolderTargetBounded("Microsoft Edge"); !errors.Is(err, appsFolderBusy) {
+			t.Fatalf("retry while the walk runs = %v, want busy", err)
+		}
+		if !capture.has(slog.LevelDebug, "shell:AppsFolder name lookup skipped while a prior lookup is running or cooling down") {
+			t.Fatal("a busy refusal must be logged at debug")
+		}
+		// The caller's 4s bound fires in virtual time while its walk is
+		// still wedged.
+		synctest.Wait()
+		r := <-done
+		if !errors.Is(r.err, appsFolderTimeout) {
+			t.Fatalf("wedge = (%q, %v), want the timeout refusal", r.hit.target, r.err)
+		}
+		if !capture.has(slog.LevelWarn, "shell:AppsFolder name lookup exceeded its bound; keeping its worker single-flight until COM returns") {
+			t.Fatal("a timeout refusal must warn that the worker is being left alone")
+		}
+		close(release)
+		for appsFolderLookupGate.isInFlight() {
+			synctest.Wait()
+		}
+		if appsFolderLookupGate.tryAcquire() != nil {
+			t.Fatal("the recovery cooldown must keep retries out after the late return")
 		}
 	})
 }

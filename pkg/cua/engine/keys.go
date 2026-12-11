@@ -41,9 +41,6 @@ func AppFilterMatches(filter string, names []string, bundleID string) bool {
 // `--profile-directory="Profile 2"` survives.
 func SplitLaunchableTarget(s string) (file, args string) {
 	trimmed := strings.TrimSpace(s)
-	if trimmed == "" {
-		return "", ""
-	}
 	// AUMID / shell launch tokens go through unchanged.
 	if strings.HasPrefix(trimmed, "shell:") || strings.Contains(trimmed, "!") {
 		return trimmed, ""

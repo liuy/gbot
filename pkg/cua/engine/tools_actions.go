@@ -309,11 +309,6 @@ func expandElement(hwnd uint64, el Element) error {
 // shield is a background-only mechanism and is not applied here (the
 // foreground route has already activated the exact HWND).
 func focusCachedElementForForeground(b Backend, el Element, hwnd uint64, idx int, clickX, clickY int32, hasClick bool) error {
-	if el == nil {
-		return &Refusal{Code: "foreground_unavailable", Message: fmt.Sprintf(
-			"Windows did not confirm keyboard focus on exact UIA element [%d] in HWND 0x%x; "+
-				"no keyboard input was sent", idx, hwnd)}
-	}
 	setFocusErr := el.SetFocus()
 	if setFocusErr == nil && waitForCachedElementKeyboardFocus(el, 350*time.Millisecond) {
 		return nil

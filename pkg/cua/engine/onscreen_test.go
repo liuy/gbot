@@ -103,7 +103,10 @@ func TestResolveOnscreen_StillOffScreenAfterScrollRefused(t *testing.T) {
 	b := onscreenBackend()
 	// ScrollIntoView returns a point outside the window rect.
 	el := &fakeElement{offscreen: true, scrollOK: true, scrollCenter: [2]int32{5000, 5000}}
-	_, _, err := ResolveOnscreenPointWithScroll(b, el, 9, 0, 900, 900, "clicking", false)
+	x, y, err := ResolveOnscreenPointWithScroll(b, el, 9, 0, 900, 900, "clicking", false)
+	if x != 0 || y != 0 {
+		t.Fatalf("resolve = %d %d, want the zero coordinates on a refusal", x, y)
+	}
 	ref, ok := err.(*Refusal)
 	if !ok || ref.Code != "element_not_visible" {
 		t.Fatalf("err = %v", err)
@@ -113,8 +116,12 @@ func TestResolveOnscreen_StillOffScreenAfterScrollRefused(t *testing.T) {
 	}
 	// ScrollIntoView unavailable too.
 	el2 := &fakeElement{offscreen: true, scrollOK: false}
-	if _, _, err := ResolveOnscreenPointWithScroll(b, el2, 9, 0, 900, 900, "clicking", false); err == nil {
+	x2, y2, err := ResolveOnscreenPointWithScroll(b, el2, 9, 0, 900, 900, "clicking", false)
+	if err == nil {
 		t.Fatal("scroll-less element must refuse")
+	}
+	if x2 != 0 || y2 != 0 {
+		t.Fatalf("resolve = %d %d, want the zero coordinates on a refusal", x2, y2)
 	}
 }
 
@@ -137,7 +144,10 @@ func TestResolveOnscreen_IconicWindowRefusedBeforeAnyCOMCall(t *testing.T) {
 	b := onscreenBackend()
 	b.iconic = true
 	el := &fakeElement{}
-	_, _, err := ResolveOnscreenPointWithScroll(b, el, 9, 0, 100, 100, "clicking", false)
+	x, y, err := ResolveOnscreenPointWithScroll(b, el, 9, 0, 100, 100, "clicking", false)
+	if x != 0 || y != 0 {
+		t.Fatalf("resolve = %d %d, want the zero coordinates on a refusal", x, y)
+	}
 	ref, ok := err.(*Refusal)
 	if !ok || ref.Code != "window_minimized" {
 		t.Fatalf("err = %v", err)
@@ -159,7 +169,10 @@ func TestResolveOnscreen_OutsideVirtualDesktopRefused(t *testing.T) {
 	// (200,50) is inside the window but off the virtual desktop.
 	b.metrics = Metrics{VirtX: 0, VirtY: 0, VirtW: 100, VirtH: 100}
 	el := &fakeElement{}
-	_, _, err := ResolveOnscreenPointWithScroll(b, el, 9, 0, 200, 50, "clicking", false)
+	x, y, err := ResolveOnscreenPointWithScroll(b, el, 9, 0, 200, 50, "clicking", false)
+	if x != 0 || y != 0 {
+		t.Fatalf("resolve = %d %d, want the zero coordinates on a refusal", x, y)
+	}
 	ref, ok := err.(*Refusal)
 	if !ok || ref.Code != "element_not_visible" {
 		t.Fatalf("err = %v", err)
@@ -177,7 +190,10 @@ func TestResolveOnscreen_NoElement(t *testing.T) {
 		t.Fatalf("resolve = %d %d %v", x, y, err)
 	}
 	// (h) no element + center outside → refusal
-	_, _, err = ResolveOnscreenPointWithScroll(b, nil, 9, 0, 900, 900, "clicking", false)
+	x, y, err = ResolveOnscreenPointWithScroll(b, nil, 9, 0, 900, 900, "clicking", false)
+	if x != 0 || y != 0 {
+		t.Fatalf("resolve = %d %d, want the zero coordinates on a refusal", x, y)
+	}
 	if ref, ok := err.(*Refusal); !ok || ref.Code != "element_not_visible" {
 		t.Fatalf("err = %v", err)
 	}
@@ -191,13 +207,16 @@ func TestResolveOnscreen_ResolverRefusesCachedCenterReadWhileMinimized(t *testin
 	b := onscreenBackend()
 	b.metrics = Metrics{VirtX: 0, VirtY: 0, VirtW: 1920, VirtH: 1080}
 	stale := &fakeElement{offscreen: true, scrollOK: false}
-	if _, _, err := ResolveOnscreenPointWithScroll(b, stale, 9, 0, 500, 300, "clicking", true); err == nil {
+	x, y, err := ResolveOnscreenPointWithScroll(b, stale, 9, 0, 500, 300, "clicking", true)
+	if err == nil {
 		t.Fatal("flagged element must be refused")
-	} else {
-		ref := err.(*Refusal)
-		if ref.Code != "element_not_visible" {
-			t.Fatalf("code = %q", ref.Code)
-		}
+	}
+	if x != 0 || y != 0 {
+		t.Fatalf("resolve = %d %d, want the zero coordinates on a refusal", x, y)
+	}
+	ref := err.(*Refusal)
+	if ref.Code != "element_not_visible" {
+		t.Fatalf("code = %q", ref.Code)
 	}
 	fresh := &fakeElement{offscreen: false}
 	if _, _, err := ResolveOnscreenPointWithScroll(b, fresh, 9, 0, 500, 300, "clicking", false); err != nil {

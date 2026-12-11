@@ -59,3 +59,119 @@ exclude_dirs:
 #    unobservable there. os.Args[0:] is equivalent outright — the superset
 #    still contains the token. printVersion itself is covered in
 #    version_test.go; the hook is verified by running gbot --version.
+# 6. pkg/cua/router behaviorally-equivalent mutants (run of 2026-12-10, the
+#    kills of that run landed as test(router): pin escaped mutants...):
+#    - hostfunc.go isAllBase64/normalizeImageBytes: any byte a loosened
+#      alphabet check admits lies outside the base64 alphabet and fails
+#      StdEncoding.DecodeString identically, so the raw passthrough (and the
+#      decoded path) is unchanged; break-at-first-bad-byte and
+#      break-at-loop-start collapse to the same decode-or-passthrough fork.
+#    - hostfunc.go value-discarding paths: error-path returns whose value the
+#      caller drops whenever err != nil (resolveWindowID/coord), the
+#      launchRun nil-defaults whose every read is a nil-map read, sinkImages'
+#      sink fetch feeding only its own nil-check (callers nil-check before
+#      AddImage), drive's res!=nil conjunct backed by the SDK's non-nil
+#      result invariant, toFloat's default case (the zero-return replacement
+#      is the identical body).
+# 7. pkg/cua/router bookkeeping with no observable (same run): the
+#    idempotent-Close early return (re-does an empty swap), delete-before-
+#    redial (dialLocked overwrites the key under the same lock), < vs <= on
+#    a wall-clock staleness comparison (differs only on an exact-nanosecond
+#    boundary).
+# 8. pkg/cua/router SDK/net-http invariants (same run): http.Client arms
+#    deadlines only for Timeout > 0 (so -1 ≡ 0), MaxRetries is consulted
+#    only by the standalone-SSE read loop that DisableStandaloneSSE never
+#    opens, the in-process Connect failure's cancel is redundant (the pipe
+#    close ends the server Run), InitializeResult/ServerInfo nil-gates are
+#    unreachable after a successful Connect, and the in-process client's
+#    Implementation identity is consumed only inside the SDK server (the
+#    HTTP-dial identity IS asserted via the captured initialize).
+# 9. pkg/cua/engine/tools_actions.go equivalents (run of 2026-12-10, the
+#    kills of that run landed as test(engine): pin tools_actions escaped
+#    mutants):
+#    - focus-protocol timing magnitudes (318/325/349): the 350ms/500ms
+#      read-back deadlines and the 10ms poll cadence — a ±1ms/÷-swap boundary
+#      is unobservable without real-time control (the fake's focus answer is
+#      time-invariant, so only the timeout FIRES observably, which
+#      TestTypeText_FocusProtocol pins). 313's four mutants sit in the
+#      defensive nil-element guard both callers (type_text and send_key)
+#      build their focus closure behind `t.element != nil`, so that body
+#      never runs.
+#    - clamp boundary twins (611/614/690/756/759/766/769): < → <= and > → >=
+#      at a clamp whose both sides are the same constant clamp the boundary
+#      value to itself (1→1, 50→50, -0→0, 0→0, 5000→5000, 1→1, 200→200);
+#      the same holds for the INWARD ±1 twin (4999/51/1/4999) because a
+#      boundary value already equals the target. The OUTWARD twins (611-dec,
+#      614-inc, 690-dec, 769-inc: 0→-1, 50→51, -1→-2, 200→201) are NOT
+#      equivalent — TestScroll_AmountClampBoundaries and TestDrag_ClampBoundaries
+#      pin them red.
+#    - scroll bookkeeping (606/667/674): by:"" normalizing to "line" is the
+#      wheel's own default (only "page" diverges); ListWindows errors carry
+#      nil wins, so a skipped error return loops over nothing and lands in
+#      the identical bounds-error return; the post-match loop iterations are
+#      no-ops (hwnds are unique, so cx/cy stay the matched window's center).
+#    - deliverClick's pixel sentinel (388): idx -1 → -2 stays under the same
+#      idx<0 branch that renders the pixel wording.
+#    - zero-value literal (404): "verified": false dropped to its zero value
+#      is the same map on the wire.
+#    - zoom-guard redundancies (791): !ok ⇒ snap nil (SnapshotFor's
+#      contract), so the removed snap==nil disjunct and the &&-twin of the
+#      first pair are both covered by !ok; snap==nil ⇒ Frame nil is
+#      unreachable, and && vs || over the last two disjuncts refuses the
+#      same cases (a nil Frame short-circuits before the Zoom read).
+# 10. pkg/cua/engine/tools_launch.go equivalents (run of 2026-12-11, the
+#    kills of that run landed as test(engine): pin tools_launch escaped
+#    mutants; 161 escapes → 111 pinned in that run, 4 more by the fixture
+#    additions in the same commit, 46 here):
+#    - start_app's retry-count and cadence magnitudes (291×8, 307 dec/inc +
+#      the dropped `i < 5` conjunct, 343×8, plus 396's ±1 cadence twins and
+#      308's `len(wins) > 0` → `>= 0`/`> -1` comparison twins): the UWP
+#      10-poll, tier-1 5-poll and tier-2b 3-poll bounds at a 200 ms pause
+#      cadence — < vs <=, an i-literal ±1, && → || and the dropped i-bound
+#      conjunct diverge only on the (N)th+1 poll, i.e. N×200 ms of real
+#      budget; the fakes answer time-invariantly so only budget exhaustion
+#      fires observably. 396 and 308 sit behind guards that are already
+#      false at every reachable state (the poll gate / the empty pre-list),
+#      so their bodies never run to observe the literal. The loops'
+#      one-attempt shape IS pinned by the expect_window call-count
+#      assertions in tools_launch_mutants_test.go.
+#    - sub-nanosecond sleep boundaries (280 comparison/dec/inc: the pause
+#      gate's >0 twin; 273 dec/inc: expect_window's zero budget ±1 ns): the
+#      skipped or added sleep is min(200ms, remaining) at a remaining within
+#      1 ns of 0 — no observable in a time-invariant fake. (The no-sleep
+#      variants of the same lines are NOT here: the budget-bound late-reveal
+#      fixture kills them red — busy-polling reaches the deferred spawn.)
+#    - pause's budget-left return (283): with the return pinned false only
+#      the inner loops' cadence changes — the outer re-pass loop re-checks
+#      the same deadline, so the verdict is identical; the poll SEQUENCE
+#      differs (tier-1 drops to one pass per round instead of five), which
+#      is unobserved because no call-count test runs at a nonzero budget
+#      (both late-reveal fixtures stay green under it).
+#    - the outer loop's removed `len(windows) == 0` conjunct (370): once
+#      windows resolve, resolvePass returns at its first len>0 check, so the
+#      mutant only spins no-op passes to the deadline and returns the
+#      identical verdict. (Its || twin and ==1 twin are not here: the repeat
+#      fixture kills them on the miss path.)
+#    - nil-wins twins (405/414: the error guard returns the same nil the
+#      backend already delivered; 424×2: the error return removed or
+#      zeroed loops over nil procs into the same empty map — the degradation
+#      itself is pinned red via procErr).
+#    - guards made redundant by their own gates (151 remove: IsAUMID("") is
+#      false by construction; 177 remove: an AUMID-only launch always
+#      resolves a target through the identifier loop; 236 remove: every
+#      accepted input names an identifier, so ShouldRestoreForegroundAfter-
+#      Launch is true wherever the gate lets the call through; 237×2: an
+#      AUMID identifier forces aumidForUWP != "" at the same gate, and the
+#      Path+Aumid combo is no exception — HasAumid is true there, but the
+#      gate's OR already returned before the shape is read, so
+#      LaunchTargetShape.HasAumid is always false where the shape is read).
+#    - %w → %v in stop_app's kill wrap (49): errorResult renders both
+#      identically; the wrap verb is unobservable through the tool result.
+#    - launchVerdict's len>0 gate twins (457): launchVerdict is only reached
+#      with non-empty windows (the miss path builds its own verdict), so
+#      >=/> -1 cannot diverge.
+#    - post-success loop exits (298/310/346 break → continue; 352-inc and
+#      353×2: the stop-scan gate and its break): after a hit, the next
+#      inner loop's `len(windows) == 0` guard rejects every remaining
+#      candidate, so falling through — or continuing past the break —
+#      re-enters only no-op iterations and leaves windows/pid untouched.

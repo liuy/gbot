@@ -138,6 +138,10 @@ func (b *actionBackend) ClickScreen(hwnd uint64, x, y int32, button string, coun
 	b.clicks = append(b.clicks, call)
 	return b.clickErr
 }
+
+// clickCount is the focus-oracle's counter: the focus callbacks answer
+// "did the fallback click land" without exposing the slice shape.
+func (b *actionBackend) clickCount() int { return len(b.clicks) }
 func (b *actionBackend) Wheel(x, y int32, ticks int32, horizontal bool) error {
 	b.wheels = append(b.wheels, fmt.Sprintf("Wheel(%d,%d,%d,%v)", x, y, ticks, horizontal))
 	return b.wheelErr

@@ -178,8 +178,8 @@ func ptrStr(p *uint32) string {
 }
 
 func newCoreForTest(b Backend) *core {
-	ctx, cancel := context.WithCancel(context.Background())
-	return &core{backend: b, store: NewStore(), rev: NewRevisionLedger(), ctx: ctx, cancel: cancel}
+	_, cancel := context.WithCancel(context.Background())
+	return &core{backend: b, store: NewStore(), rev: NewRevisionLedger(), cancel: cancel}
 }
 
 // resultText returns the first text content block.

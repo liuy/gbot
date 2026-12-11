@@ -33,7 +33,6 @@ type core struct {
 	backend Backend
 	store   *Store
 	rev     *RevisionLedger
-	ctx     context.Context
 	cancel  context.CancelFunc
 }
 
@@ -49,8 +48,8 @@ func New(opts Options) (*mcp.Server, func() error, error) {
 			b = NewStubBackend()
 		}
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	c := &core{backend: b, store: NewStore(), rev: NewRevisionLedger(), ctx: ctx, cancel: cancel}
+	_, cancel := context.WithCancel(context.Background())
+	c := &core{backend: b, store: NewStore(), rev: NewRevisionLedger(), cancel: cancel}
 	srv := mcp.NewServer(&mcp.Implementation{Name: ServerName, Version: Version}, nil)
 	registerTools(srv, c)
 	return srv, func() error {
