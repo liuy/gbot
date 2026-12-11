@@ -87,6 +87,8 @@ export const dict = {
   rdChipViewMode: 'View mode',
   rdStateConnecting: 'Connecting…',
   rdStateDisconnected: 'Disconnected',
+  rdDotConnected: 'Connected',
+  rdDotConnecting: 'Connecting',
   rdStatePassword: 'Password required — configure it in Settings',
   rdStateFailed: 'Connection failed',
   savedRestart: 'Saved · restart daemon to apply',

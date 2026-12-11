@@ -3,6 +3,7 @@ import { createElement, createNode } from './dom'
 import { t, type StaticKey } from './i18n'
 import { renderIcon, type IconName } from './icons'
 import { loadRFB } from './rfb_loader'
+import { createStatusDot } from './status_dot'
 import { testRemoteDevice, type RemoteDevice } from './vnc'
 import { isImeKeyEvent } from './utils'
 
@@ -57,11 +58,18 @@ export function createVNCSheet(opts: { onSelfClose?: () => void } = {}): VNCShee
     className: 'min-w-0 truncate text-[13px] font-semibold text-t1',
     attrs: { 'data-vnc-title': '' },
   })
-  // Static separator dot between the name and the chips — no state meaning.
-  const dotEl = createNode('span', {
-    className: 'h-[4px] w-[4px] shrink-0 rounded-full bg-t3',
-    attrs: { 'data-vnc-dot': '' },
-  })
+  // The RFB link-state dot (gray Connecting / green Connected / red
+  // Disconnected), the same 4px slot the plugin bar's dot occupies. Painted
+  // only from the RFB events — no dial-and-drop probing, which TigerVNC
+  // counts as security failures and blacklists (sidebar.ts).
+  const dotEl = createStatusDot('data-vnc-dot')
+  const setDot = (key: StaticKey, color?: string) => {
+    // The key rides the element so a mid-session language switch refreshes
+    // the tooltip through the same data-i18n-title pass the chips use.
+    dotEl.setAttribute('data-i18n-title', key)
+    dotEl.title = t(key)
+    dotEl.style.background = color ?? ''
+  }
   const iconBtn = (id: string, icon: IconName, labelKey: StaticKey): HTMLElement => {
     const el = createNode('span', {
       className: ICON_BTN,
@@ -165,6 +173,7 @@ export function createVNCSheet(opts: { onSelfClose?: () => void } = {}): VNCShee
     // capture (replaceChildren wipes siblings; kbdInput lives in screen).
     screen.replaceChildren(stateEl, kbdInput)
     setState('rdStateConnecting')
+    setDot('rdDotConnecting')
     latencyEl.textContent = '…'
     void (async () => {
       let RFBClass: typeof import('@novnc/novnc').default
@@ -190,11 +199,20 @@ export function createVNCSheet(opts: { onSelfClose?: () => void } = {}): VNCShee
       rfb = inst
       sessionDead = false
       inst.addEventListener('connect', () => {
+        // A session superseded before its dial finished can still emit —
+        // only the live seq may paint.
+        if (seq !== connectSeq) return
         stateEl.classList.add('hidden')
+        setDot('rdDotConnected', 'var(--color-green)')
       })
       inst.addEventListener('disconnect', (e: CustomEvent) => {
+        // connect() drops the previous session with disconnect() and the
+        // event lands later — a stale break must not repaint the dot (or
+        // clobber the newer session's overlay) with the old one's state.
+        if (seq !== connectSeq) return
         sessionDead = true
         setState(e.detail.clean === true ? 'rdStateDisconnected' : 'rdStateFailed')
+        setDot('rdStateDisconnected', 'var(--color-red)')
       })
       inst.addEventListener('securityfailure', (e: CustomEvent) => {
         // reason is server-sent raw text, deliberately not localized

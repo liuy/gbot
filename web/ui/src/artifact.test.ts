@@ -383,6 +383,35 @@ describe('createArtifactSheet', () => {
     expect(__record.loads).toEqual([])
   })
 
+  const dotOf = (root: HTMLElement): HTMLElement =>
+    root.querySelector('[data-artifact-dot]') as HTMLElement
+
+  it('the header dot starts gray Loading and turns green Loaded when the frame loads', () => {
+    stubViewportHeight(768)
+    const { sheet, frame } = makeSheet()
+    sheet.open('game.html')
+    const dot = dotOf(sheet.root)
+    // No inline paint yet — the gray is the bg-t3 class; the tooltip names
+    // the in-flight load.
+    expect(dot.style.background).toBe('')
+    expect(dot.title).toBe('Loading')
+    frame.dispatchEvent(new Event('load'))
+    expect(dot.style.background).toBe('var(--color-green)')
+    expect(dot.title).toBe('Loaded')
+  })
+
+  it('reopening another artifact resets the dot to gray Loading', () => {
+    stubViewportHeight(768)
+    const { sheet, frame } = makeSheet()
+    sheet.open('game.html')
+    frame.dispatchEvent(new Event('load'))
+    const dot = dotOf(sheet.root)
+    expect(dot.title).toBe('Loaded')
+    sheet.open('other.html')
+    expect(dot.style.background).toBe('')
+    expect(dot.title).toBe('Loading')
+  })
+
   it('the download chip is permanent bar chrome, ghost-styled, and labeled', () => {
     stubViewportHeight(768)
     const { sheet } = makeSheet()
@@ -545,7 +574,7 @@ describe('createArtifactSheet', () => {
     const bar = sheet.root.querySelector('[data-artifact-bar]') as HTMLElement
     expect(sheet.root.firstElementChild).toBe(bar)
     expect(bar.className).toBe('flex items-center gap-[7px] px-3.5 h-11 text-[11px] text-t2')
-    const [back, icon, name, meta, actions] = Array.from(bar.children) as HTMLElement[]
+    const [back, icon, name, dot, meta, actions] = Array.from(bar.children) as HTMLElement[]
     expect(back.tagName).toBe('SPAN')
     expect(back.getAttribute('data-artifact-back')).toBe('')
     expect(back.className).toBe('text-t2 cursor-pointer select-none -ml-1.5 flex items-center')
@@ -556,6 +585,10 @@ describe('createArtifactSheet', () => {
     expect(icon.querySelector('svg')?.outerHTML).toBe(renderIcon('file', { size: 15 }).outerHTML)
     expect(name.textContent).toBe('sub/game.html')
     expect(name.getAttribute('data-artifact-name')).toBe('')
+    // The pane-header status dot sits right after the name, the same
+    // title-then-dot slot the plugin and VNC bars use.
+    expect(dot.getAttribute('data-artifact-dot')).toBe('')
+    expect(dot.className).toBe('h-[4px] w-[4px] shrink-0 rounded-full bg-t3')
     expect(Array.from(meta.children).map((c) => c.classList[0])).toEqual([
       'walk-loading',
       'walk-hint',
@@ -686,7 +719,7 @@ describe('createArtifactSheet hosted in the desktop pane', () => {
   const barOf = (sheet: ReturnType<typeof createArtifactSheet>) =>
     sheet.root.querySelector('[data-artifact-bar]') as HTMLElement
 
-  it('hosted open marks the root pane-hosted and prepends a 44px bar: ‹ back · file icon · name · meta · actions', () => {
+  it('hosted open marks the root pane-hosted and prepends a 44px bar: ‹ back · file icon · name · dot · meta · actions', () => {
     stubViewportHeight(768)
     const sheet = makeHosted()
     sheet.open('sub/game.html', { hosted: true })
@@ -695,7 +728,7 @@ describe('createArtifactSheet hosted in the desktop pane', () => {
     expect(sheet.root.firstElementChild).toBe(bar)
     expect(bar.className).toBe('flex items-center gap-[7px] px-3.5 h-11 text-[11px] text-t2')
     expect(bar.getAttribute('data-artifact-bar')).toBe('')
-    const [back, icon, name, meta, actions] = Array.from(bar.children) as HTMLElement[]
+    const [back, icon, name, dot, meta, actions] = Array.from(bar.children) as HTMLElement[]
     expect(back.tagName).toBe('SPAN')
     expect(back.getAttribute('data-artifact-back')).toBe('')
     expect(back.className).toBe('text-t2 cursor-pointer select-none -ml-1.5 flex items-center')
@@ -707,6 +740,8 @@ describe('createArtifactSheet hosted in the desktop pane', () => {
     expect(name.textContent).toBe('sub/game.html')
     expect(name.className).toBe('min-w-0 truncate text-[13px] font-semibold text-t1')
     expect(name.getAttribute('data-artifact-name')).toBe('')
+    expect(dot.getAttribute('data-artifact-dot')).toBe('')
+    expect(dot.className).toBe('h-[4px] w-[4px] shrink-0 rounded-full bg-t3')
     expect(meta.getAttribute('data-artifact-meta')).toBe('')
     expect(meta.className).toBe('flex min-w-0 flex-1 items-center gap-2 overflow-hidden')
     expect(actions.getAttribute('data-artifact-actions')).toBe('')

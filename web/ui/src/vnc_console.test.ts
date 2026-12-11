@@ -86,6 +86,87 @@ describe('createVNCSheet', () => {
     expect(stateOf(sheet).classList.contains('hidden')).toBe(true)
   })
 
+  const dotOf = (sheet: { root: HTMLElement }): HTMLElement =>
+    sheet.root.querySelector('[data-vnc-dot]') as HTMLElement
+
+  it('the header dot starts gray Connecting and turns green Connected on the connect event', async () => {
+    const sheet = await openWin11()
+    const dot = dotOf(sheet)
+    // No inline paint yet — the gray is the bg-t3 class; the tooltip names
+    // the in-flight dial, mirroring the state overlay.
+    expect(dot.style.background).toBe('')
+    expect(dot.title).toBe('Connecting')
+    instances()[0].fire('connect')
+    expect(dot.style.background).toBe('var(--color-green)')
+    expect(dot.title).toBe('Connected')
+  })
+
+  it('the disconnect event paints the dot red Disconnected, clean or not', async () => {
+    const sheet = await openWin11()
+    const dot = dotOf(sheet)
+    instances()[0].fire('connect')
+    instances()[0].fire('disconnect', { clean: true })
+    expect(dot.style.background).toBe('var(--color-red)')
+    expect(dot.title).toBe('Disconnected')
+    // The overlay copy distinguishes clean/unclean; the dot is one binary —
+    // the RFB link is down either way.
+    instances()[0].fire('disconnect', { clean: false })
+    expect(dot.style.background).toBe('var(--color-red)')
+    expect(dot.title).toBe('Disconnected')
+  })
+
+  it('a reconnect resets the dot to gray Connecting before the next connect event', async () => {
+    const sheet = await openWin11()
+    const dot = dotOf(sheet)
+    instances()[0].fire('connect')
+    expect(dot.style.background).toBe('var(--color-green)')
+    instances()[0].fire('disconnect', { clean: true })
+    ;(sheet.root.querySelector('[data-vnc-chip="view"]') as HTMLElement).click()
+    await vi.waitFor(() => expect(instances()).toHaveLength(2))
+    expect(dot.style.background).toBe('')
+    expect(dot.title).toBe('Connecting')
+    instances()[1].fire('connect')
+    expect(dot.style.background).toBe('var(--color-green)')
+    expect(dot.title).toBe('Connected')
+  })
+
+  it("a superseded session's disconnect leaves the dot on the live session's state", async () => {
+    const sheet = await openWin11()
+    const dot = dotOf(sheet)
+    sheet.open(NAS)
+    await vi.waitFor(() => expect(instances()).toHaveLength(2))
+    // open(NAS) dialled A down and repainted the dot for B's session.
+    expect(dot.title).toBe('Connecting')
+    instances()[0].fire('disconnect', { clean: true })
+    expect(dot.style.background).toBe('')
+    expect(dot.title).toBe('Connecting')
+    instances()[1].fire('connect')
+    expect(dot.style.background).toBe('var(--color-green)')
+    expect(dot.title).toBe('Connected')
+  })
+
+  it('a disconnect from a closed session paints nothing', async () => {
+    const sheet = await openWin11()
+    const dot = dotOf(sheet)
+    instances()[0].fire('connect')
+    sheet.close()
+    // close bumped the seq: the dying session's break must not repaint the
+    // dot (a reopen repaints from Connecting anyway).
+    instances()[0].fire('disconnect', { clean: true })
+    expect(dot.style.background).toBe('var(--color-green)')
+    expect(dot.title).toBe('Connected')
+  })
+
+  it('the dot tooltip retranslates on a mid-session language switch', async () => {
+    const sheet = await openWin11()
+    const dot = dotOf(sheet)
+    instances()[0].fire('connect')
+    localStorage.setItem('gbot-language', 'zh')
+    initLocale()
+    retranslate(document.body)
+    expect(dot.title).toBe('已连接')
+  })
+
   it('control chip flips the live session in place; chips restyle mutually exclusively', async () => {
     const sheet = await openWin11()
     const chip = sheet.root.querySelector('[data-vnc-chip="control"]') as HTMLElement

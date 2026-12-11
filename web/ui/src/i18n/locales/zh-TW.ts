@@ -63,6 +63,8 @@ export const dict: Dict = {
   rdChipViewMode: '檢視模式',
   rdStateConnecting: '連線中…',
   rdStateDisconnected: '已斷線',
+  rdDotConnected: '已連線',
+  rdDotConnecting: '連線中',
   rdStatePassword: '需要密碼 — 請在設定中填寫',
   rdStateFailed: '連線失敗',
   savedRestart: '已儲存 · 重新啟動常駐程式後生效',
