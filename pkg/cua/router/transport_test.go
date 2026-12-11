@@ -3,6 +3,7 @@ package router
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -50,5 +51,14 @@ func TestDialInProcessNilLocalAndVersion(t *testing.T) {
 	t.Cleanup(func() { _ = session.Close(); closer.CloseIdleConnections() })
 	if version != "7.7.7" {
 		t.Fatalf("in-process initialize version = %q, want the server's 7.7.7", version)
+	}
+}
+
+// A malformed endpoint (no host) refuses the probe before any dial — the
+// guard is unreachable through real wiring today (connect validates u.Host
+// at the boundary), pinned so a future refactor keeps the refusal.
+func TestProbeTCPBadEndpoint(t *testing.T) {
+	if err := probeTCP(context.Background(), "http:///cua", time.Second); err == nil {
+		t.Fatal("a hostless endpoint must refuse the probe")
 	}
 }
