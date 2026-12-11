@@ -104,12 +104,14 @@ describe('header i18n', () => {
     expect(panel.querySelector('button[aria-label="新建引擎"]')).not.toBeNull()
   })
 
-  it('the GBot wordmark stays literal in both locales (brand name)', () => {
-    const enHeader = mountHeader()
-    expect(enHeader.root.querySelector('header span.text-\\[15px\\]')?.textContent).toBe('GBot')
+  it('the GBot brand icon keeps the literal "GBot" label in both locales (brand name)', () => {
+    const enHeader = mountHeader().root.querySelector('[data-testid="brand-icon"]') as HTMLElement
+    expect(enHeader.getAttribute('aria-label')).toBe('GBot')
+    expect(enHeader.title).toBe('GBot')
     localStorage.setItem('gbot-language', 'zh')
     initLocale()
-    const zhHeader = mountHeader()
-    expect(zhHeader.root.querySelector('header span.text-\\[15px\\]')?.textContent).toBe('GBot')
+    const zhHeader = mountHeader().root.querySelector('[data-testid="brand-icon"]') as HTMLElement
+    expect(zhHeader.getAttribute('aria-label')).toBe('GBot')
+    expect(zhHeader.title).toBe('GBot')
   })
 })

@@ -2100,7 +2100,7 @@ describe('remote targets: settings → header round trip (web store)', () => {
 
     const header = createHeader({ onModelSelect: () => {}, onEngineSwitch: () => {}, onEngineNew: () => {} })
     document.body.appendChild(header.root)
-    ;(header.root.querySelector('[data-testid="gbot-wordmark"]') as HTMLElement).dispatchEvent(
+    ;(header.root.querySelector('[data-testid="brand-icon"]') as HTMLElement).dispatchEvent(
       new MouseEvent('click', { bubbles: true }),
     )
     const entry = document.body.querySelector('[data-testid="target-entry"][data-target-name="studio"]') as HTMLElement
@@ -2119,7 +2119,7 @@ describe('remote targets: settings → header round trip (web store)', () => {
     )
     const header = createHeader({ onModelSelect: () => {}, onEngineSwitch: () => {}, onEngineNew: () => {} })
     document.body.appendChild(header.root)
-    ;(header.root.querySelector('[data-testid="gbot-wordmark"]') as HTMLElement).dispatchEvent(
+    ;(header.root.querySelector('[data-testid="brand-icon"]') as HTMLElement).dispatchEvent(
       new MouseEvent('click', { bubbles: true }),
     )
     const entry = document.body.querySelector('[data-testid="target-entry"][data-target-name="nas"]') as HTMLElement

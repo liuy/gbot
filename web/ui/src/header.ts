@@ -993,41 +993,38 @@ export function createHeader(opts: {
     onClick: () => hamburgerHandler.fn(),
   })
 
-  // GBot wordmark — brand only. The hidden debug log panel that used to
-  // open on double-tap moved into the settings page's logs card (wui tab),
-  // which reads the same ring buffer via log.ts.
+  // GBot brand icon — the target-switcher trigger. The wordmark text that
+  // used to sit here (brand at home, current target elsewhere) became the
+  // button's aria-label/title: same info, zero header width. The name has to
+  // sit on the button — a generic span has no name-from-author support in
+  // ARIA 1.2, so a span label survives only on Chrome's leniency. The title
+  // is that info's only visible form (nothing else renders it). setStatus
+  // rides the icon span — pulse + color = connection state (ring uses
+  // currentColor so the status classes tint it).
+  const store = createTargetStore()
   const gbotWrap = createTextButton({
     text: '',
     variant: 'link',
     className: 'group flex items-center p-2 -m-2',
   })
 
-  const wordmark = createElement(
-    'span',
-    'text-[15px] font-semibold tracking-tight text-t3 transition-colors group-hover:text-blue',
-  )
-  wordmark.textContent = 'GBot'
-  gbotWrap.appendChild(wordmark)
-  gbotWrap.dataset.testid = 'gbot-wordmark'
-
-  // Local/remote target switch. The store hides where endpoints live: the
-  // Android shell (GBotNative → Kotlin prefs, state injected through
-  // window.__gbotApplyTarget after every page load) or a browser (this
-  // origin's localStorage, navigation by location.assign and a
-  // #from= return path). The wordmark is the brand at home and the current
-  // target elsewhere; a click rebuilds the popup from the store so freshly
-  // saved endpoints appear without a reload.
-  const store = createTargetStore()
-  const renderTargetWordmark = () => {
-    wordmark.textContent = store.wordmark()
+  const brandIcon = document.createElement('span')
+  brandIcon.className = 'flex items-center'
+  brandIcon.setAttribute('aria-hidden', 'true')
+  brandIcon.innerHTML = '<svg width="18" height="18" viewBox="0 0 96 96" fill="none"><path d="M 66.4 29.6 A 26 26 0 1 0 74 48" stroke="currentColor" stroke-width="10" stroke-linecap="round"/><circle cx="66" cy="44" r="7" fill="#6c8cff"/><circle cx="57" cy="42" r="5" fill="#6c8cff" opacity=".45"/><circle cx="48" cy="40" r="3.5" fill="#6c8cff" opacity=".22"/></svg>'
+  gbotWrap.appendChild(brandIcon)
+  gbotWrap.dataset.testid = 'brand-icon'
+  const renderTargetHint = () => {
+    gbotWrap.setAttribute('aria-label', store.wordmark())
+    gbotWrap.title = store.wordmark()
   }
-  renderTargetWordmark()
+  renderTargetHint()
   if (store.backend === 'bridge') {
     // Only the Kotlin shell injects state; a web page derives it from location.
     Object.assign(window, {
       __gbotApplyTarget: (payloadJson: string) => {
         store.applyTarget(payloadJson)
-        renderTargetWordmark()
+        renderTargetHint()
       },
     })
   }
@@ -1139,8 +1136,8 @@ export function createHeader(opts: {
   root.appendChild(inner)
 
   const setStatus = (connected: boolean) => {
-    wordmark.className =
-      'text-[15px] font-semibold tracking-tight transition-colors group-hover:text-blue ' +
+    brandIcon.className =
+      'flex items-center transition-colors group-hover:text-blue ' +
       (connected ? 'text-blue pulse' : 'text-t3')
   }
 
