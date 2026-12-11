@@ -106,6 +106,18 @@ func newUpgrader() Upgrader {
 // change underneath us.
 const tableflipEnvPrefix = "TABLEFLIP_"
 
+// tableflipEnvNames lists this process's tableflip environment entries by
+// name — the marker list the scrub below removes.
+func tableflipEnvNames() []string {
+	var names []string
+	for _, kv := range os.Environ() {
+		if name, _, ok := strings.Cut(kv, "="); ok && strings.HasPrefix(name, tableflipEnvPrefix) {
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
 // unsetTableflipEnv drops tableflip's handover marker from this process's
 // environment.
 //
@@ -119,10 +131,8 @@ const tableflipEnvPrefix = "TABLEFLIP_"
 // What is NOT safe is relying on this call alone: it runs after New, so it cannot
 // undo the descriptors New already wrapped. See the guard in newUpgrader.
 func unsetTableflipEnv() {
-	for _, kv := range os.Environ() {
-		if name, _, ok := strings.Cut(kv, "="); ok && strings.HasPrefix(name, tableflipEnvPrefix) {
-			_ = os.Unsetenv(name)
-		}
+	for _, name := range tableflipEnvNames() {
+		_ = os.Unsetenv(name)
 	}
 }
 

@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -141,10 +142,15 @@ func Start(opts Options) (*Instance, error) {
 	if opts.Verbose {
 		logLevel = slog.LevelDebug
 	}
-	if f := setupLogFile(filepath.Join(projectDir, "gbot.log")); f != nil {
+	logPath := filepath.Join(projectDir, "gbot.log")
+	if f := setupLogFile(logPath); f != nil {
 		installLogHandler(f, logLevel)
 	}
-	logPath := filepath.Join(projectDir, "gbot.log")
+	// The windowsgui daemon has no console: runtime fatal output (a panic in
+	// any goroutine) would be lost. Re-exec self with stderr appended to
+	// gbot.log before any startup side effect runs; the child carries the
+	// GBOT_STDERR_LOGGED marker and skips this.
+	maybeReexecForStderrLog(runtime.GOOS, opts.DaemonMode, logPath)
 	upg := newUpgrader()
 	pidCleanup, err := acquirePID(projectDir, upg != nil && upg.HasParent())
 	if err != nil {
