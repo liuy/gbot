@@ -135,7 +135,6 @@ export const dict: Dict = {
   sidebarRefreshArtifacts: '重新整理 Artifacts',
   sidebarSettings: '設定',
   sidebarNoArtifacts: '尚無 Artifacts',
-  railPanelClose: '收起面板',
   histSearch: '搜尋…',
   headerSearch: '搜尋…',
   headerNoModels: '找不到模型',

@@ -162,7 +162,6 @@ export const dict = {
   sidebarRefreshArtifacts: 'Refresh artifacts',
   sidebarSettings: 'Settings',
   sidebarNoArtifacts: 'No artifacts yet',
-  railPanelClose: 'Close panel',
   histSearch: 'Search...',
   headerSearch: 'Search...',
   headerNoModels: 'No models found',

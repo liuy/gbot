@@ -861,15 +861,35 @@ model-viewer { --progress-bar-color: var(--color-blue); }
 .desktop-shell.nav-collapsed > [data-sidebar] > [data-sessions-header],
 .desktop-shell.nav-collapsed > [data-sidebar] > [data-settings-btn] { display: none; }
 [data-sidebar] .docked { color: var(--color-t1); box-shadow: inset 2px 0 0 var(--color-blue); }
-/* Rail push panel: hosts one nav section beside the rail. The panel lives
-   inside .sidebar-mini, so the gate above hides it everywhere the rail is
-   hidden. Opening widens the collapsed root to rail+panel (52+320) and the
-   root's overflow:hidden turns its width transition (the root carries
-   transition-[transform,width]) into a push — the panel occupies the
-   widened column instead of floating over the chat. */
-[data-sidebar] [data-rail-panel] { display: none; }
-.desktop-shell.nav-collapsed [data-sidebar] [data-rail-panel].open { display: flex; }
-.desktop-shell.nav-collapsed > [data-sidebar].rail-panel-open { width: 372px; }
+
+/* Rail hover flyout: multi-item sections list their entries beside the
+   shortcut icon (≤1-entry sections click straight through instead). The
+   element is body-level — sidebar.ts appends it to document.body because
+   the collapsed root is a 52px overflow-hidden column that would clip it —
+   so position is fixed and left/top arrive from JS per open. z-44 sits
+   above the body-level popups (40) and the chat/pane columns (5), below
+   the VNC sheet (45/46) and the settings page (60): normal content first,
+   modals on top. Surface tokens mirror share-menu (glass-solid + hairline
+   + soft shadow); colors are theme vars only, so both themes work. */
+.rail-flyout { position: fixed; width: 248px; padding: 6px; z-index: 44;
+  background: var(--color-glass-solid); border: 1px solid var(--color-hairline); border-radius: 12px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
+  opacity: 0; visibility: hidden; transform: translateX(-6px) scale(.98); transform-origin: 0 20px;
+  transition: opacity .16s cubic-bezier(.2,.8,.2,1), transform .16s cubic-bezier(.2,.8,.2,1), visibility 0s .16s; }
+.rail-flyout.open { opacity: 1; visibility: visible; transform: translateX(0) scale(1);
+  transition: opacity .18s cubic-bezier(.2,.8,.2,1), transform .18s cubic-bezier(.2,.8,.2,1); }
+.rail-flyout-title { font-size: 10px; color: var(--color-t3); padding: 6px 10px 6px;
+  font-weight: 600; letter-spacing: .08em; text-transform: uppercase; opacity: .85; }
+.rail-flyout-list { max-height: 300px; overflow-y: auto; }
+.rail-flyout-item { width: 100%; display: block; text-align: left; padding: 6px 10px; border-radius: 8px;
+  font: inherit; font-size: 13px; color: var(--color-t2); white-space: nowrap; overflow: hidden;
+  text-overflow: ellipsis; background: none; border: none; cursor: pointer;
+  transition: color .12s cubic-bezier(.2,.8,.2,1); }
+/* Hover rides the sidebar's existing .docked paradigm: the ink brightens and
+   a 2px blue bar insets at the left edge — no new background language. */
+.rail-flyout-item:hover, .rail-flyout-item:focus-visible { color: var(--color-t1); box-shadow: inset 2px 0 0 var(--color-blue); }
+/* Trigger tint while its flyout is open (the demo's .rail-btn.open). */
+.sidebar-mini [data-rail-sec].open { color: var(--color-t1); background: var(--color-card); }
 
 .pane { display: none; width: var(--pane-w, 480px); flex: none; position: relative;
         background: var(--color-glass-solid); border-left: 1px solid var(--color-hairline); }

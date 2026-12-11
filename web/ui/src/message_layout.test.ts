@@ -368,8 +368,9 @@ describe('message CSS design tokens', () => {
 
 describe('app layout (overflow)', () => {
   it('root is flex-col h-dvh, scroll child has overflow-y-auto', () => {
-    mount()
-    const root = document.body.firstElementChild as HTMLElement
+    // The handles' root, not body.firstElementChild: the sidebar's hover
+    // flyout is a body-level element and may precede the app root there.
+    const root = mount().root
     expect(root.className).toContain('flex')
     expect(root.className).toContain('h-dvh')
     const scroll = root.querySelector('.flex-1.min-h-0') as HTMLElement

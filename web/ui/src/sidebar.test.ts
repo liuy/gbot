@@ -760,12 +760,13 @@ describe('desktop form', () => {
     const rail = sidebar.root.querySelector('[data-sidebar-mini]') as HTMLElement
     expect(rail).not.toBeNull()
     // Class string pin: the CSS folds the rail by .sidebar-mini; relative +
-    // h-full make the rail (and the push panel it hosts) the positioning
-    // context filling the 52px column (the root is a static block on desktop,
-    // so flex-1 would not). flex-col+items-center stack the shortcuts.
-    expect(rail.className).toBe('sidebar-mini relative h-full flex-col items-center gap-0.5')
-    // 4 shortcuts + spacer + separator + push panel + gear.
-    expect(rail.children.length).toBe(8)
+    // h-full make the rail the positioning context filling the 52px column
+    // (the root is a static block on desktop, so flex-1 would not).
+    // flex-col+items-center stack the shortcuts.
+    expect(rail.className).toBe('sidebar-mini relative h-full flex-col w-[52px] flex-none items-center gap-0.5')
+    // 4 shortcuts + spacer + separator + gear. The push panel is gone — the
+    // shortcuts act directly or through the body-level hover flyout.
+    expect(rail.children.length).toBe(7)
     expect(rail.querySelector('[data-rail-expand]')).toBeNull()
     const gear = rail.querySelector('button[aria-label="Settings"]') as HTMLElement
     expect(gear.className).toContain('p-2')
@@ -1164,28 +1165,40 @@ describe('sidebar section structure pins', () => {
     const gamesSection = sidebar.root.querySelector('.sidebar-games') as HTMLElement
     expect(gamesSection).not.toBeNull()
     expect(gamesSection.className).toBe('sidebar-games')
+    // The anchor is the inner leaf span; the flex header wraps a leading
+    // glyph svg whose text color rides the header's text-t3.
     const gamesHeader = sidebar.root.querySelector('[data-games-header]') as HTMLElement
-    expect(gamesHeader.className).toBe('text-[11px] text-t3 px-3 pt-4 pb-1 font-medium')
+    expect(gamesHeader.className).toBe('')
     expect(gamesHeader.getAttribute('data-games-header')).toBe('')
-    expect((gamesHeader.nextElementSibling as HTMLElement).className).toBe('')
+    expect(gamesHeader.parentElement!.className).toBe(
+      'flex items-center gap-1.5 text-[11px] text-t3 pl-1 pr-3 pt-4 pb-1 font-medium',
+    )
+    expect(gamesHeader.parentElement!.querySelector('svg')).not.toBeNull()
     const devicesHeader = sidebar.root.querySelector('[data-devices-header]') as HTMLElement
-    expect(devicesHeader.className).toBe('text-[11px] text-t3 px-3 pt-4 pb-1 font-medium')
+    expect(devicesHeader.className).toBe('')
     expect(devicesHeader.getAttribute('data-devices-header')).toBe('')
-    expect((devicesHeader.nextElementSibling as HTMLElement).className).toBe('')
+    expect(devicesHeader.parentElement!.className).toBe(
+      'flex items-center gap-1.5 text-[11px] text-t3 pl-1 pr-3 pt-4 pb-1 font-medium',
+    )
+    expect(devicesHeader.parentElement!.querySelector('svg')).not.toBeNull()
   })
 
   it('plugins and artifacts headers carry their exact classes, anchors, and lists', () => {
     const { sidebar } = setup()
     const pluginsHeader = sidebar.root.querySelector('[data-plugins-header]') as HTMLElement
-    expect(pluginsHeader.className).toBe('text-[11px] text-t3 px-3 pt-4 pb-1 font-medium')
+    expect(pluginsHeader.className).toBe('')
     expect(pluginsHeader.getAttribute('data-plugins-header')).toBe('')
     expect(pluginsHeader.getAttribute('data-i18n')).toBe('sidebarPlugins')
-    expect((pluginsHeader.nextElementSibling as HTMLElement).className).toBe('')
+    expect(pluginsHeader.parentElement!.className).toBe(
+      'flex items-center gap-1.5 text-[11px] text-t3 pl-1 pr-3 pt-4 pb-1 font-medium',
+    )
+    expect(pluginsHeader.parentElement!.querySelector('svg')).not.toBeNull()
     const artifactsTitle = sidebar.root.querySelector('.sidebar-artifacts > div > span') as HTMLElement
-    expect(artifactsTitle.className).toBe('text-[11px] text-t3 font-medium')
+    expect(artifactsTitle.className).toBe('flex items-center gap-1.5 text-[11px] text-t3 font-medium')
+    expect(artifactsTitle.querySelector('svg')).not.toBeNull()
     expect(artifactsTitle.textContent).toBe('Artifacts')
     const artifactsHeader = artifactsTitle.parentElement as HTMLElement
-    expect(artifactsHeader.className).toBe('flex items-center justify-between pl-3 pr-2 pt-4 pb-1')
+    expect(artifactsHeader.className).toBe('flex items-center justify-between pl-1 pr-2 pt-4 pb-1')
     const clearBtn = artifactsHeader.querySelector('[data-clear-artifacts]') as HTMLElement
     expect(clearBtn.className).toContain('p-1.5 -m-1.5')
     expect(clearBtn.getAttribute('data-clear-artifacts')).toBe('')

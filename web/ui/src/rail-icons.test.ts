@@ -1,12 +1,16 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import fs from 'fs'
 import path from 'path'
 import { createSidebar, type SidebarHandles } from './sidebar'
 import { initLocale } from './i18n'
 import type { RemoteDevice } from './vnc'
+import type { PluginCard } from './plugin_host'
+import type { ArtifactListItem } from './types'
 
 // Same mount discipline as sidebar_i18n.test.ts: sidebar chrome is app-wide,
-// so the rail panel's state machine runs against a body-mounted root.
+// so the rail's shortcut/flyout state machine runs against a body-mounted
+// root — which also matches production, where the flyout is a body-level
+// element escaped from the collapsed root's overflow clipping.
 function mountSidebar(): SidebarHandles {
   const mainContent = document.createElement('div')
   document.body.appendChild(mainContent)
@@ -17,24 +21,20 @@ function mountSidebar(): SidebarHandles {
 
 const railBtnOf = (sidebar: SidebarHandles, sec: string): HTMLButtonElement =>
   sidebar.root.querySelector(`[data-rail-sec="${sec}"]`) as HTMLButtonElement
-const panelOf = (sidebar: SidebarHandles): HTMLElement =>
-  sidebar.root.querySelector('[data-rail-panel]') as HTMLElement
-const panelBodyOf = (sidebar: SidebarHandles): HTMLElement =>
-  sidebar.root.querySelector('[data-rail-panel-body]') as HTMLElement
-const listContainerOf = (sidebar: SidebarHandles): HTMLElement =>
-  sidebar.root.querySelector('.sidebar-list-height') as HTMLElement
-const sectionOf = (sidebar: SidebarHandles, cls: string): HTMLElement =>
-  sidebar.root.querySelector(`.${cls}`) as HTMLElement
+// The flyout is appended to document.body, never inside the sidebar root.
+const flyoutOf = (): HTMLElement => document.querySelector('[data-rail-flyout]') as HTMLElement
+const flyoutRows = (): HTMLElement[] => Array.from(document.querySelectorAll('.rail-flyout-item'))
+const flyoutOpen = (): boolean => flyoutOf().classList.contains('open')
 
-// First sidebar-* class per list child: sessions-list divs carry none (''),
-// so the snapshot pins both presence and order of the four sections.
-const listOrder = (sidebar: SidebarHandles): string[] =>
-  Array.from(listContainerOf(sidebar).children).map(
-    (el) => el.getAttribute('class')?.split(' ').find((c) => c.startsWith('sidebar-')) ?? '',
-  )
-const HOME_ORDER = ['', 'sidebar-games', 'sidebar-devices', 'sidebar-plugins', 'sidebar-artifacts']
+const device = (name: string): RemoteDevice => ({ name, addr: 'h:1', pass: '' })
+const card = (name: string, running: boolean): PluginCard => ({
+  name,
+  ui: '/plugins/' + name + '/ui',
+  running,
+})
+const artifact = (name: string): ArtifactListItem => ({ name, size: 1, mtime: 1 })
 
-describe('rail icon shortcuts + push panel', () => {
+describe('rail icon shortcuts → direct action / hover flyout', () => {
   beforeEach(() => {
     localStorage.removeItem('gbot-language')
     document.body.innerHTML = ''
@@ -45,7 +45,7 @@ describe('rail icon shortcuts + push panel', () => {
     document.body.innerHTML = ''
   })
 
-  it('the rail gains four shortcut buttons above the gear in demo order', () => {
+  it('the rail gains four shortcut buttons above the gear in demo order, never docked', () => {
     const sidebar = mountSidebar()
     const rail = sidebar.root.querySelector('[data-sidebar-mini]') as HTMLElement
     const btns = rail.querySelectorAll('[data-rail-sec]')
@@ -65,158 +65,319 @@ describe('rail icon shortcuts + push panel', () => {
     expect(btns[1].querySelector('svg rect')?.getAttribute('x')).toBe('3')
     expect(btns[2].querySelector('svg path')?.getAttribute('d')).toContain('M10 3v3M14 3v3')
     expect(btns[3].querySelector('svg path')?.getAttribute('d')).toContain('m12 3 8.5 4.5L12 12')
-    // Hairline separator between the shortcuts and the gear; the first
-    // shortcut clears the top band (mt-11) so the header hamburger keeps it.
     const kids = Array.from(rail.children)
     const separator = rail.querySelector('[data-rail-separator]') as HTMLElement
     const gear = rail.querySelector('button[aria-label="Settings"]') as HTMLElement
     expect(kids.indexOf(btns[3])).toBeLessThan(kids.indexOf(separator))
     expect(kids.indexOf(separator)).toBeLessThan(kids.indexOf(gear))
-    expect(btns[0].classList.contains('mt-11')).toBe(true)
-    expect(btns[1].classList.contains('mt-11')).toBe(false)
+    // mt-px centers the first shortcut on the header band's 22px centerline.
+    expect(btns[0].classList.contains('mt-px')).toBe(true)
+    expect(btns[1].classList.contains('mt-px')).toBe(false)
+    expect(rail.className).toContain('w-[52px] flex-none')
+    // The push panel is gone: the root no longer widens, so its transition
+    // is back to transform-only and no rail button ever carries .docked.
+    expect(sidebar.root.className).toContain('transition-transform')
+    expect(sidebar.root.className).not.toContain('transition-[transform,width]')
+    expect(sidebar.root.querySelectorAll('[data-rail-sec].docked').length).toBe(0)
+    expect(document.querySelectorAll('[data-rail-panel], [data-rail-panel-close]').length).toBe(0)
   })
 
-  it('the push panel exists hidden by default; CSS gate and width hooks live in index.css', () => {
-    const sidebar = mountSidebar()
-    expect(panelOf(sidebar).classList.contains('open')).toBe(false)
-    expect(sidebar.root.classList.contains('rail-panel-open')).toBe(false)
-    expect(sidebar.root.querySelectorAll('[data-rail-sec].docked').length).toBe(0)
+  it('the flyout exists hidden by default; CSS keeps it fixed, body-level above content below modals', () => {
+    mountSidebar()
+    expect(flyoutOpen()).toBe(false)
+    expect(document.body.contains(flyoutOf())).toBe(true)
+    expect(sidebarlessRootsContainFlyout()).toBe(false)
     const css = fs.readFileSync(path.resolve(__dirname, 'index.css'), 'utf-8')
-    expect(css).toContain('[data-sidebar] [data-rail-panel] { display: none; }')
-    expect(css).toContain(
-      '.desktop-shell.nav-collapsed [data-sidebar] [data-rail-panel].open { display: flex; }',
-    )
-    expect(css).toContain('.desktop-shell.nav-collapsed > [data-sidebar].rail-panel-open { width: 372px; }')
-    // The push rides the root's width transition (rail 52 + panel 320).
-    expect(sidebar.root.className).toContain('transition-[transform,width]')
+    expect(css).toContain('.rail-flyout { position: fixed;')
+    expect(css).toContain('z-index: 44;')
+    expect(css).toContain('.rail-flyout.open { opacity: 1; visibility: visible;')
+    expect(css).toContain('.rail-flyout-item { width: 100%; display: block;')
   })
 
-  it('clicking a shortcut opens the push panel hosting that section, button docked', () => {
+  it('games click opens the flyout with the single builtin; the row click launches chess', () => {
     const sidebar = mountSidebar()
+    const onArtifactClick = vi.fn()
+    sidebar.onArtifactClick(onArtifactClick)
     railBtnOf(sidebar, 'games').click()
-    expect(panelOf(sidebar).classList.contains('open')).toBe(true)
-    expect(sidebar.root.classList.contains('rail-panel-open')).toBe(true)
-    expect(railBtnOf(sidebar, 'games').classList.contains('docked')).toBe(true)
-    expect(railBtnOf(sidebar, 'desktop').classList.contains('docked')).toBe(false)
-    const games = sectionOf(sidebar, 'sidebar-games')
-    expect(panelBodyOf(sidebar).contains(games)).toBe(true)
-    expect(listContainerOf(sidebar).contains(games)).toBe(false)
-    expect(games.querySelector('[data-games-header]')).not.toBeNull()
-    expect(panelOf(sidebar).querySelector('[data-rail-panel-close]')).not.toBeNull()
+    expect(onArtifactClick).not.toHaveBeenCalled()
+    expect(flyoutOpen()).toBe(true)
+    const rows = flyoutRows()
+    expect(rows.length).toBe(1)
+    expect(rows[0].textContent).toBe('Chinese Chess')
+    rows[0].click()
+    expect(onArtifactClick).toHaveBeenCalledTimes(1)
+    expect(onArtifactClick).toHaveBeenCalledWith('chess')
+    expect(flyoutOpen()).toBe(false)
   })
 
-  it('clicking another shortcut swaps the hosted section in place', () => {
+  it('a single configured device: the desktop click opens the flyout; the row click is the device click', () => {
     const sidebar = mountSidebar()
-    railBtnOf(sidebar, 'games').click()
+    const onDeviceClick = vi.fn()
+    sidebar.onDeviceClick(onDeviceClick)
+    const box = device('box')
+    sidebar.setRemoteDevices([box])
+    railBtnOf(sidebar, 'desktop').click()
+    expect(onDeviceClick).not.toHaveBeenCalled()
+    expect(flyoutOpen()).toBe(true)
+    const rows = flyoutRows()
+    expect(rows.length).toBe(1)
+    rows[0].click()
+    expect(onDeviceClick).toHaveBeenCalledTimes(1)
+    expect(onDeviceClick).toHaveBeenCalledWith(box)
+    expect(flyoutOpen()).toBe(false)
+  })
+
+  it('two devices: the desktop click opens the body-level flyout; the row click opens that device', () => {
+    const sidebar = mountSidebar()
+    const onDeviceClick = vi.fn()
+    sidebar.onDeviceClick(onDeviceClick)
+    const box = device('box')
+    const e5 = device('e5')
+    sidebar.setRemoteDevices([box, e5])
+    railBtnOf(sidebar, 'desktop').click()
+    expect(flyoutOpen()).toBe(true)
+    expect(railBtnOf(sidebar, 'desktop').classList.contains('open')).toBe(true)
+    expect(flyoutOf().querySelector('.rail-flyout-title')?.textContent).toBe('Desktops')
+    const rows = flyoutRows()
+    expect(rows.length).toBe(2)
+    expect(rows.map((r) => r.textContent)).toEqual(['box', 'e5'])
+    rows[1].click()
+    expect(onDeviceClick).toHaveBeenCalledTimes(1)
+    expect(onDeviceClick).toHaveBeenCalledWith(e5)
+    expect(flyoutOpen()).toBe(false)
+    expect(railBtnOf(sidebar, 'desktop').classList.contains('open')).toBe(false)
+  })
+
+  it('a second shortcut click toggles the flyout closed', () => {
+    const sidebar = mountSidebar()
+    sidebar.setRemoteDevices([device('box'), device('e5')])
+    railBtnOf(sidebar, 'desktop').click()
+    expect(flyoutOpen()).toBe(true)
+    railBtnOf(sidebar, 'desktop').click()
+    expect(flyoutOpen()).toBe(false)
+  })
+
+  it('two running plugins: the plugins click opens the flyout in nav order; standby never lists', () => {
+    const sidebar = mountSidebar()
+    const onPluginClick = vi.fn()
+    sidebar.onPluginClick(onPluginClick)
+    const terminal = card('terminal', true)
+    const browser = card('browser', true)
+    const idle = card('apps', false)
+    sidebar.setPlugins([terminal, browser, idle])
     railBtnOf(sidebar, 'plugins').click()
-    expect(panelOf(sidebar).classList.contains('open')).toBe(true)
-    expect(panelBodyOf(sidebar).contains(sectionOf(sidebar, 'sidebar-plugins'))).toBe(true)
-    expect(panelBodyOf(sidebar).contains(sectionOf(sidebar, 'sidebar-games'))).toBe(false)
-    expect(listContainerOf(sidebar).contains(sectionOf(sidebar, 'sidebar-games'))).toBe(true)
-    expect(railBtnOf(sidebar, 'plugins').classList.contains('docked')).toBe(true)
-    expect(railBtnOf(sidebar, 'games').classList.contains('docked')).toBe(false)
+    expect(flyoutOpen()).toBe(true)
+    const rows = flyoutRows()
+    expect(rows.length).toBe(2)
+    expect(rows.map((r) => r.textContent)).toEqual(['terminal', 'browser'])
+    expect(flyoutOf().querySelector('.rail-flyout-title')?.textContent).toBe('Plugins')
+    expect(flyoutOf().textContent).not.toContain('apps')
+    rows[0].click()
+    expect(onPluginClick).toHaveBeenCalledTimes(1)
+    expect(onPluginClick).toHaveBeenCalledWith(terminal)
+    expect(flyoutOpen()).toBe(false)
   })
 
-  it('re-clicking the open shortcut closes and restores the original list order', () => {
+  it('a single running plugin: the plugins click opens the flyout; the row click is the plugin click', () => {
     const sidebar = mountSidebar()
-    railBtnOf(sidebar, 'games').click()
-    railBtnOf(sidebar, 'games').click()
-    expect(panelOf(sidebar).classList.contains('open')).toBe(false)
-    expect(sidebar.root.classList.contains('rail-panel-open')).toBe(false)
-    expect(sidebar.root.querySelectorAll('[data-rail-sec].docked').length).toBe(0)
-    expect(listOrder(sidebar)).toEqual(HOME_ORDER)
+    const onPluginClick = vi.fn()
+    sidebar.onPluginClick(onPluginClick)
+    const terminal = card('terminal', true)
+    sidebar.setPlugins([terminal, card('apps', false)])
+    railBtnOf(sidebar, 'plugins').click()
+    expect(flyoutOpen()).toBe(true)
+    const rows = flyoutRows()
+    expect(rows.length).toBe(1)
+    expect(rows[0].textContent).toBe('terminal')
+    rows[0].click()
+    expect(onPluginClick).toHaveBeenCalledTimes(1)
+    expect(onPluginClick).toHaveBeenCalledWith(terminal)
+    expect(flyoutOpen()).toBe(false)
   })
 
-  it('the panel ✕ closes and returns the hosted section', () => {
+  it('three artifacts: the artifacts click opens the flyout; the row passes the exact name', () => {
     const sidebar = mountSidebar()
+    const onArtifactClick = vi.fn()
+    sidebar.onArtifactClick(onArtifactClick)
+    const items = [artifact('a.html'), artifact('sub/b.md'), artifact('c.png')]
+    sidebar.setArtifacts(items)
     railBtnOf(sidebar, 'artifacts').click()
-    ;(panelOf(sidebar).querySelector('[data-rail-panel-close]') as HTMLElement).click()
-    expect(panelOf(sidebar).classList.contains('open')).toBe(false)
-    expect(listContainerOf(sidebar).contains(sectionOf(sidebar, 'sidebar-artifacts'))).toBe(true)
-    expect(listOrder(sidebar)).toEqual(HOME_ORDER)
+    expect(flyoutOpen()).toBe(true)
+    expect(flyoutOf().querySelector('.rail-flyout-title')?.textContent).toBe('Artifacts')
+    const rows = flyoutRows()
+    expect(rows.length).toBe(3)
+    expect(rows.map((r) => r.textContent)).toEqual(['a.html', 'sub/b.md', 'c.png'])
+    rows[1].click()
+    expect(onArtifactClick).toHaveBeenCalledTimes(1)
+    expect(onArtifactClick).toHaveBeenCalledWith('sub/b.md')
+    expect(flyoutOpen()).toBe(false)
   })
 
-  it('Escape closes the open panel', () => {
+  it('a single artifact: the artifacts click opens the flyout; the row click is the artifact click', () => {
     const sidebar = mountSidebar()
+    const onArtifactClick = vi.fn()
+    sidebar.onArtifactClick(onArtifactClick)
+    sidebar.setArtifacts([artifact('only.html')])
     railBtnOf(sidebar, 'artifacts').click()
-    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
-    expect(panelOf(sidebar).classList.contains('open')).toBe(false)
-    expect(listOrder(sidebar)).toEqual(HOME_ORDER)
+    expect(flyoutOpen()).toBe(true)
+    const rows = flyoutRows()
+    expect(rows.length).toBe(1)
+    expect(rows[0].textContent).toBe('only.html')
+    rows[0].click()
+    expect(onArtifactClick).toHaveBeenCalledTimes(1)
+    expect(onArtifactClick).toHaveBeenCalledWith('only.html')
+    expect(flyoutOpen()).toBe(false)
   })
 
-  it('a click outside the sidebar leaves the panel open — B closes only via icon/✕/Escape', () => {
+  it('zero-entry sections resolve to nothing on click', () => {
     const sidebar = mountSidebar()
-    railBtnOf(sidebar, 'games').click()
-    document.body.dispatchEvent(new MouseEvent('click', { bubbles: true }))
-    expect(panelOf(sidebar).classList.contains('open')).toBe(true)
-    expect(listOrder(sidebar)).not.toEqual(HOME_ORDER)
-  })
-
-  it('a hidden-empty section still hosts with its header, and hides again on return', () => {
-    const sidebar = mountSidebar()
+    const onDeviceClick = vi.fn()
+    const onPluginClick = vi.fn()
+    const onArtifactClick = vi.fn()
+    sidebar.onDeviceClick(onDeviceClick)
+    sidebar.onPluginClick(onPluginClick)
+    sidebar.onArtifactClick(onArtifactClick)
     sidebar.setRemoteDevices([])
-    const devices = sectionOf(sidebar, 'sidebar-devices')
-    expect(devices.classList.contains('hidden')).toBe(true)
-    railBtnOf(sidebar, 'desktop').click()
-    expect(devices.classList.contains('hidden')).toBe(false)
-    expect(panelBodyOf(sidebar).contains(devices)).toBe(true)
-    expect(devices.querySelector('[data-devices-header]')).not.toBeNull()
-    railBtnOf(sidebar, 'desktop').click()
-    expect(devices.classList.contains('hidden')).toBe(true)
-    expect(listContainerOf(sidebar).contains(devices)).toBe(true)
-  })
-
-  it('plugins mirrors the devices empty-host behaviour', () => {
-    const sidebar = mountSidebar()
     sidebar.setPlugins([])
-    const plugins = sectionOf(sidebar, 'sidebar-plugins')
-    expect(plugins.classList.contains('hidden')).toBe(true)
+    sidebar.setArtifacts([])
+    railBtnOf(sidebar, 'desktop').click()
     railBtnOf(sidebar, 'plugins').click()
-    expect(plugins.classList.contains('hidden')).toBe(false)
-    expect(plugins.querySelector('[data-plugins-header]')).not.toBeNull()
-    railBtnOf(sidebar, 'plugins').click()
-    expect(plugins.classList.contains('hidden')).toBe(true)
+    railBtnOf(sidebar, 'artifacts').click()
+    expect(onDeviceClick).not.toHaveBeenCalled()
+    expect(onPluginClick).not.toHaveBeenCalled()
+    expect(onArtifactClick).not.toHaveBeenCalled()
+    expect(flyoutOpen()).toBe(false)
   })
 
-  it('a refresh landing mid-host cannot hide the hosted section', () => {
+  describe('hover intent', () => {
+    beforeEach(() => {
+      vi.useFakeTimers()
+    })
+    afterEach(() => {
+      vi.useRealTimers()
+    })
+
+    it('mouseenter opens after 350ms, mouseleave closes after the 200ms grace', () => {
+      const sidebar = mountSidebar()
+      sidebar.setRemoteDevices([device('box'), device('e5')])
+      const btn = railBtnOf(sidebar, 'desktop')
+      btn.dispatchEvent(new MouseEvent('mouseenter'))
+      expect(flyoutOpen()).toBe(false)
+      vi.advanceTimersByTime(349)
+      expect(flyoutOpen()).toBe(false)
+      vi.advanceTimersByTime(1)
+      expect(flyoutOpen()).toBe(true)
+      btn.dispatchEvent(new MouseEvent('mouseleave'))
+      expect(flyoutOpen()).toBe(true)
+      vi.advanceTimersByTime(199)
+      expect(flyoutOpen()).toBe(true)
+      vi.advanceTimersByTime(1)
+      expect(flyoutOpen()).toBe(false)
+    })
+
+    it('crossing a single-entry icon while a flyout is open does not strand it', () => {
+      const sidebar = mountSidebar()
+      sidebar.setRemoteDevices([device('box'), device('e5')])
+      railBtnOf(sidebar, 'desktop').dispatchEvent(new MouseEvent('mouseenter'))
+      vi.advanceTimersByTime(350)
+      expect(flyoutOpen()).toBe(true)
+      // Single-entry icon: hover clears nothing, leave restarts the grace.
+      railBtnOf(sidebar, 'games').dispatchEvent(new MouseEvent('mouseenter'))
+      railBtnOf(sidebar, 'games').dispatchEvent(new MouseEvent('mouseleave'))
+      expect(flyoutOpen()).toBe(true)
+      vi.advanceTimersByTime(199)
+      expect(flyoutOpen()).toBe(true)
+      vi.advanceTimersByTime(1)
+      expect(flyoutOpen()).toBe(false)
+    })
+    it('re-entering the icon inside the grace window cancels the close', () => {
+      const sidebar = mountSidebar()
+      sidebar.setRemoteDevices([device('box'), device('e5')])
+      const btn = railBtnOf(sidebar, 'desktop')
+      btn.dispatchEvent(new MouseEvent('mouseenter'))
+      vi.advanceTimersByTime(350)
+      expect(flyoutOpen()).toBe(true)
+      btn.dispatchEvent(new MouseEvent('mouseleave'))
+      vi.advanceTimersByTime(100)
+      // Back onto the icon: the grace timer dies, the flyout stays.
+      btn.dispatchEvent(new MouseEvent('mouseenter'))
+      vi.advanceTimersByTime(300)
+      expect(flyoutOpen()).toBe(true)
+    })
+
+    it('stepping onto the open flyout keeps it alive; leaving it starts the grace again', () => {
+      const sidebar = mountSidebar()
+      sidebar.setRemoteDevices([device('box'), device('e5')])
+      const btn = railBtnOf(sidebar, 'desktop')
+      btn.dispatchEvent(new MouseEvent('mouseenter'))
+      vi.advanceTimersByTime(350)
+      expect(flyoutOpen()).toBe(true)
+      btn.dispatchEvent(new MouseEvent('mouseleave'))
+      vi.advanceTimersByTime(150)
+      flyoutOf().dispatchEvent(new MouseEvent('mouseenter'))
+      vi.advanceTimersByTime(300)
+      expect(flyoutOpen()).toBe(true)
+      flyoutOf().dispatchEvent(new MouseEvent('mouseleave'))
+      vi.advanceTimersByTime(200)
+      expect(flyoutOpen()).toBe(false)
+    })
+
+    it('leaving before the intent delay fires never opens', () => {
+      const sidebar = mountSidebar()
+      sidebar.setRemoteDevices([device('box'), device('e5')])
+      const btn = railBtnOf(sidebar, 'desktop')
+      btn.dispatchEvent(new MouseEvent('mouseenter'))
+      vi.advanceTimersByTime(200)
+      btn.dispatchEvent(new MouseEvent('mouseleave'))
+      vi.advanceTimersByTime(1000)
+      expect(flyoutOpen()).toBe(false)
+    })
+
+    it('single-entry sections hover into the same flyout — uniform across sections', () => {
+      const sidebar = mountSidebar()
+      const onArtifactClick = vi.fn()
+      sidebar.onArtifactClick(onArtifactClick)
+      railBtnOf(sidebar, 'games').dispatchEvent(new MouseEvent('mouseenter'))
+      vi.advanceTimersByTime(1000)
+      expect(flyoutOpen()).toBe(true)
+      expect(flyoutRows().length).toBe(1)
+      expect(onArtifactClick).not.toHaveBeenCalled()
+    })
+  })
+
+  it('Escape closes the open flyout', () => {
     const sidebar = mountSidebar()
-    const box: RemoteDevice = { name: 'box', addr: 'h:1', pass: '' }
-    const sec = sectionOf(sidebar, 'sidebar-devices')
-    sidebar.setRemoteDevices([box])
+    sidebar.setRemoteDevices([device('box'), device('e5')])
     railBtnOf(sidebar, 'desktop').click()
-    sidebar.setRemoteDevices([])
-    expect(sec.classList.contains('hidden')).toBe(false)
-    railBtnOf(sidebar, 'desktop').click()
-    expect(sec.classList.contains('hidden')).toBe(true)
-    // Reverse: emptied into the panel, refilled before return — unhosting
-    // re-applies the fresh non-empty flag.
-    sidebar.setRemoteDevices([])
-    railBtnOf(sidebar, 'desktop').click()
-    sidebar.setRemoteDevices([box])
-    expect(sec.classList.contains('hidden')).toBe(false)
-    railBtnOf(sidebar, 'desktop').click()
-    expect(sec.classList.contains('hidden')).toBe(false)
+    expect(flyoutOpen()).toBe(true)
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    expect(flyoutOpen()).toBe(false)
   })
 
-  it('leaving the desktop gate closes the panel and restores the sections', () => {
+  it('a click outside both the flyout and the shortcuts closes it; shortcut clicks keep it', () => {
     const sidebar = mountSidebar()
-    railBtnOf(sidebar, 'games').click()
-    sidebar.setDesktop(false)
-    expect(panelOf(sidebar).classList.contains('open')).toBe(false)
-    expect(listOrder(sidebar)).toEqual(HOME_ORDER)
+    sidebar.setRemoteDevices([device('box'), device('e5')])
+    railBtnOf(sidebar, 'desktop').click()
+    expect(flyoutOpen()).toBe(true)
+    // Another shortcut's click is that button's toggle, not an outside
+    // dismissal — the flyout stays up.
+    railBtnOf(sidebar, 'plugins').dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    expect(flyoutOpen()).toBe(true)
+    document.body.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    expect(flyoutOpen()).toBe(false)
   })
 
-  it('closeRailPanel is the nav-expansion hook: closes once, idempotent after', () => {
+  it('the flyout lands beside the trigger: +6px right, top clamped into the viewport', () => {
     const sidebar = mountSidebar()
-    railBtnOf(sidebar, 'games').click()
-    sidebar.closeRailPanel()
-    expect(panelOf(sidebar).classList.contains('open')).toBe(false)
-    expect(listOrder(sidebar)).toEqual(HOME_ORDER)
-    sidebar.closeRailPanel()
-    expect(listOrder(sidebar)).toEqual(HOME_ORDER)
+    sidebar.setRemoteDevices([device('box'), device('e5')])
+    railBtnOf(sidebar, 'desktop').click()
+    // jsdom rects are all zero, so these pin the arithmetic: left = 0+6, and
+    // top clamps from -6 up to the 10px floor.
+    expect(flyoutOf().style.left).toBe('6px')
+    expect(flyoutOf().style.top).toBe('10px')
   })
 
-  it('rail labels resolve per pinned locale; the close button carries its own key', () => {
+  it('rail labels resolve per pinned locale', () => {
     localStorage.setItem('gbot-language', 'zh')
     initLocale()
     const sidebar = mountSidebar()
@@ -224,8 +385,24 @@ describe('rail icon shortcuts + push panel', () => {
     expect(railBtnOf(sidebar, 'desktop').getAttribute('aria-label')).toBe('桌面')
     expect(railBtnOf(sidebar, 'plugins').getAttribute('aria-label')).toBe('插件')
     expect(railBtnOf(sidebar, 'artifacts').getAttribute('aria-label')).toBe('Artifacts')
-    expect(
-      sidebar.root.querySelector('[data-rail-panel-close]')?.getAttribute('aria-label'),
-    ).toBe('收起面板')
+    sidebar.setRemoteDevices([device('box'), device('e5')])
+    railBtnOf(sidebar, 'desktop').click()
+    expect(flyoutOf().querySelector('.rail-flyout-title')?.textContent).toBe('桌面')
+  })
+
+  it('no locale carries the railPanelClose key anymore', () => {
+    for (const file of ['en.ts', 'zh.ts', 'zh-TW.ts']) {
+      const src = fs.readFileSync(path.resolve(__dirname, 'i18n/locales', file), 'utf-8')
+      expect(src).not.toContain('railPanelClose')
+    }
   })
 })
+
+// The flyout must never mount inside a sidebar root: the collapsed root's
+// overflow:hidden would clip it (that clipping is why it is body-level).
+function sidebarlessRootsContainFlyout(): boolean {
+  for (const root of document.querySelectorAll('[data-sidebar]')) {
+    if (root.contains(document.querySelector('[data-rail-flyout]'))) return true
+  }
+  return false
+}

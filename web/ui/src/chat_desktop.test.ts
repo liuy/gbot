@@ -494,7 +494,7 @@ describe('chat desktop shell (integration)', () => {
     ;(h.chat.root.querySelector('[data-plugin-row="terminal"]') as HTMLElement).click()
     expect(navFolded(h.chat)).toBe(true)
     const rail = h.chat.root.querySelector('[data-sidebar-mini]') as HTMLElement
-    expect(rail.querySelectorAll('button').length).toBe(6)
+    expect(rail.querySelectorAll('button').length).toBe(5)
     expect(rail.querySelector('[data-rail-expand]')).toBeNull()
     expect(h.chat.root.querySelectorAll('button[aria-label="Menu"]').length).toBe(1)
     ;(h.chat.root.querySelector('button[aria-label="Menu"]') as HTMLElement).click()
@@ -505,33 +505,58 @@ describe('chat desktop shell (integration)', () => {
     expect(paneW(h.chat)).toBe(256)
     expect(288 + paneW(h.chat) + 480).toBe(1024)
   })
-  it('a rail shortcut opens the push panel; the hamburger fold takes it down with the nav', async () => {
+  it('the games rail icon opens its flyout; the chess row launches the game pane', async () => {
     const h = await mountDesktop(1200)
     ;(h.chat.root.querySelector('[data-rail-sec="games"]') as HTMLElement).click()
-    const panel = h.chat.root.querySelector('[data-rail-panel]') as HTMLElement
-    expect(panel.classList.contains('open')).toBe(true)
-    // The widened root is the sidebar ([data-sidebar]), not the chat root.
-    const sidebarRoot = h.chat.root.querySelector('[data-sidebar]') as HTMLElement
-    expect(sidebarRoot.classList.contains('rail-panel-open')).toBe(true)
-    expect(panel.querySelector('[data-rail-panel-body] .sidebar-games')).not.toBeNull()
-    expect(
-      (h.chat.root.querySelector('[data-rail-sec="games"]') as HTMLElement).classList.contains('docked'),
-    ).toBe(true)
-    // The fold is the panel's other exit: the hosted section lands back in the
-    // list and the shortcut loses its docked bar.
+    const flyout = document.querySelector('[data-rail-flyout]') as HTMLElement
+    expect(flyout.classList.contains('open')).toBe(true)
+    const row = flyout.querySelector('.rail-flyout-item') as HTMLElement
+    expect(row.textContent).toBe('Chinese Chess')
+    row.click()
+    await flushMicrotasks()
+    // Same launch path as the nav's game row: the shell hosts the artifact
+    // sheet for the builtin game id, no intermediate panel involved.
+    const sheet = h.chat.root.querySelector('.artifact-sheet') as HTMLElement
+    expect(sheet.parentElement).toBe(paneBodyOf(h.chat))
+    expect(paneOf(h.chat).classList.contains('open')).toBe(true)
+    expect((sheet.querySelector('iframe') as HTMLIFrameElement).getAttribute('src')).toBe(
+      '/artifacts/chess',
+    )
+  })
+
+  it('one device opens straight from the desktop icon; two artifacts go through the flyout', async () => {
+    const h = await mountDesktop(1200)
+    // Uniform flyout: one device still lists through the flyout, the row
+    // click opens the VNC pane.
+    ;(h.chat.root.querySelector('[data-rail-sec="desktop"]') as HTMLElement).click()
+    const deviceFlyout = document.querySelector('[data-rail-flyout]') as HTMLElement
+    expect(deviceFlyout.classList.contains('open')).toBe(true)
+    ;(deviceFlyout.querySelector('.rail-flyout-item') as HTMLElement).click()
+    await flushMicrotasks()
+    const veil = h.chat.root.querySelector('.vnc-veil') as HTMLElement
+    expect(veil.parentElement).toBe(paneBodyOf(h.chat))
+    expect((veil.querySelector('[data-vnc-title]') as HTMLElement).textContent).toBe('e5')
+    const flyout = document.querySelector('[data-rail-flyout]') as HTMLElement
+    expect(flyout.classList.contains('open')).toBe(false)
+    // Two artifacts on disk → the artifacts icon opens the body-level flyout,
+    // and its row opens the pane surface before closing the flyout.
+    ;(h.chat.root.querySelector('[data-rail-sec="artifacts"]') as HTMLElement).click()
+    expect(flyout.classList.contains('open')).toBe(true)
+    const rows = Array.from(flyout.querySelectorAll('.rail-flyout-item')) as HTMLElement[]
+    expect(rows.map((r) => r.textContent)).toEqual(['game.html', 'model.glb'])
+    rows[0].click()
+    await flushMicrotasks()
+    expect(flyout.classList.contains('open')).toBe(false)
+    const sheet = h.chat.root.querySelector('.artifact-sheet') as HTMLElement
+    expect(paneOf(h.chat).classList.contains('open')).toBe(true)
+    expect((sheet.querySelector('iframe') as HTMLIFrameElement).getAttribute('src')).toBe(
+      '/artifacts/game.html',
+    )
+    // The header hamburger is still the nav's single toggle.
     ;(h.chat.root.querySelector('button[aria-label="Menu"]') as HTMLElement).click()
     expect(navFolded(h.chat)).toBe(true)
-    expect(panel.classList.contains('open')).toBe(false)
-    expect(panel.querySelector('[data-rail-panel-body] .sidebar-games')).toBeNull()
-    const list = h.chat.root.querySelector('.sidebar-list-height') as HTMLElement
-    expect(list.contains(h.chat.root.querySelector('.sidebar-games'))).toBe(true)
-    expect(
-      (h.chat.root.querySelector('[data-rail-sec="games"]') as HTMLElement).classList.contains('docked'),
-    ).toBe(false)
-    // Re-expanding keeps the panel down — it only opens from a shortcut.
     ;(h.chat.root.querySelector('button[aria-label="Menu"]') as HTMLElement).click()
     expect(navFolded(h.chat)).toBe(false)
-    expect(panel.classList.contains('open')).toBe(false)
   })
 
   it('an artifact write during a desktop session refreshes the nav list', async () => {
