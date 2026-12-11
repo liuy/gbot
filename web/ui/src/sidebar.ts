@@ -33,6 +33,9 @@ export interface SidebarHandles {
   onOpenSettings: (handler: () => void) => void
   onOpen: (handler: () => void) => void
   setDesktop: (on: boolean) => void
+  // The nav's expansion paths (header hamburger, gate exit) must take the
+  // push panel down with them — the panel only exists in the collapsed rail.
+  closeRailPanel: () => void
 }
 
 function formatRelativeTime(unixMs: number): string {
@@ -61,6 +64,28 @@ const XHQ_PIECE = `<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="
 
 export const BUILTIN_GAMES = [{ id: 'chess', label: 'Chinese Chess', icon: XHQ_PIECE }] as const
 
+type RailSec = 'games' | 'desktop' | 'plugins' | 'artifacts'
+
+// Rail shortcut glyphs, verbatim from the approved demo
+// (wui-rail-expansion-demo.html, mode B). Custom paths stay out of the
+// icons.ts union — four single-use glyphs would grow the shared set for one
+// caller (XHQ_PIECE precedent). innerHTML on the buttons is safe ONLY
+// because these are compile-time constants, same rule as BUILTIN_GAMES: any
+// future icon sourced from config/network/plugin input must be sanitized
+// first.
+const railGlyph = (paths: string): string =>
+  `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths}</svg>`
+const RAIL_GAMES_ICON = railGlyph(
+  '<path d="M6 12h4M8 10v4"/><path d="M15 11h.01M17.5 13h.01"/><path d="M17.3 5H6.7a4.7 4.7 0 0 0-4.65 5.4l.9 5.6A2.9 2.9 0 0 0 7.7 17l1.3-2h6l1.3 2a2.9 2.9 0 0 0 4.75-1l.9-5.6A4.7 4.7 0 0 0 17.3 5Z"/>',
+)
+const RAIL_DESKTOP_ICON = railGlyph('<rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8M12 17v4"/>')
+const RAIL_PLUGINS_ICON = railGlyph(
+  '<path d="M10 3v3M14 3v3"/><path d="M8 6h8a1 1 0 0 1 1 1v3h1a2 2 0 1 1 0 4h-1v4a1 1 0 0 1-1 1h-2v-2a1.5 1.5 0 0 0-3 0v2H9a1 1 0 0 1-1-1v-4H7a2 2 0 1 1 0-4h1V7a1 1 0 0 1 1-1Z"/>',
+)
+const RAIL_ARTIFACTS_ICON = railGlyph(
+  '<path d="m12 3 8.5 4.5L12 12 3.5 7.5 12 3Z"/><path d="m3.5 12.5 8.5 4.5 8.5-4.5"/><path d="m3.5 17 8.5 4.5L20.5 17"/>',
+)
+
 // Extension-based file icon for artifact rows and document chips.
 export const artifactIconFor = (name: string): IconName => {
   if (/\.(mp4|mov|webm)$/.test(name)) return 'film'
@@ -82,7 +107,7 @@ export function createSidebar(opts: { mainContent: HTMLElement }): SidebarHandle
 
   const root = createNode('div', {
     className:
-      'sidebar-safe-top fixed top-0 left-0 h-full w-72 z-50 glass-solid border-r border-hairline transition-transform duration-300 ease-out',
+      'sidebar-safe-top fixed top-0 left-0 h-full w-72 z-50 glass-solid border-r border-hairline transition-[transform,width] duration-300 ease-out',
     style: { transform: 'translateX(-100%)' },
     attrs: { 'data-sidebar': '' },
   })
@@ -269,15 +294,43 @@ export function createSidebar(opts: { mainContent: HTMLElement }): SidebarHandle
     handlers.openSettings()
   })
 
-  // Desktop rail (nav folded): the whole nav shrinks to one icon — the gear.
-  // Re-expanding is the header hamburger's job (it is the nav's single toggle
-  // on desktop); a second hamburger here put two on screen at once. The gear
-  // mirrors the expanded gear's bottom-left slot — relative + h-full make the
-  // rail the positioning context filling the 52px column (the root is a
-  // static block on desktop, so flex-1 would not) — and the top stays empty
-  // so the header hamburger is the only control in the top band.
-  const rail = createElement('div', 'sidebar-mini relative h-full')
+  // Desktop rail (nav folded): four section shortcuts + the gear. Re-expanding
+  // is the header hamburger's job (it is the nav's single toggle on desktop);
+  // a second hamburger here put two on screen at once. The shortcuts stay
+  // below the top band (mt-11, the sessions-header height) so the header
+  // hamburger remains the only control in that band. The rail keeps its
+  // positioning-context role — relative + h-full fill the 52px column (the
+  // root is a static block on desktop, so flex-1 would not) — and the push
+  // panel anchors to that same context.
+  const rail = createElement('div', 'sidebar-mini relative h-full flex-col items-center gap-0.5')
   rail.setAttribute('data-sidebar-mini', '')
+  // Classes mirror iconButtonRecipe's ghost variant: the glyphs are compile-
+  // time constants outside the IconName union, so the factory cannot render
+  // them (XHQ_PIECE precedent).
+  const railShortcut = (glyph: string, label: string, sec: RailSec): HTMLButtonElement => {
+    const btn = createNode('button', {
+      className:
+        'flex items-center justify-center transition-colors text-t2 hover:text-t1 p-2.5 rounded-lg',
+      props: { type: 'button' },
+      attrs: { 'aria-label': label, 'data-rail-sec': sec },
+    })
+    btn.innerHTML = glyph
+    return btn
+  }
+  const railGamesBtn = railShortcut(RAIL_GAMES_ICON, t('sidebarGames'), 'games')
+  const railDesktopBtn = railShortcut(RAIL_DESKTOP_ICON, t('sidebarRemoteDesktop'), 'desktop')
+  const railPluginsBtn = railShortcut(RAIL_PLUGINS_ICON, t('sidebarPlugins'), 'plugins')
+  // Product name — literal in every locale (exemption list in
+  // i18n/locales/en.ts), like the expanded nav's artifacts header.
+  const railArtifactsBtn = railShortcut(RAIL_ARTIFACTS_ICON, 'Artifacts', 'artifacts')
+  railGamesBtn.classList.add('mt-11')
+  const railSpacer = createElement('div', 'flex-1')
+  // Hairline between the shortcuts and the gear; mb-11 clears the gear's
+  // absolute bottom slot (the same 44px footer band as bottom-[11px]).
+  const railSeparator = createNode('div', {
+    className: 'w-6 h-px bg-hairline mt-2 mb-11 shrink-0',
+    attrs: { 'data-rail-separator': '' },
+  })
   const railSettings = createIconButton({
     icon: 'settings',
     label: t('sidebarSettings'),
@@ -289,8 +342,119 @@ export function createSidebar(opts: { mainContent: HTMLElement }): SidebarHandle
   railSettings.addEventListener('click', () => {
     handlers.openSettings()
   })
-  rail.append(railSettings)
+  rail.append(
+    railGamesBtn,
+    railDesktopBtn,
+    railPluginsBtn,
+    railArtifactsBtn,
+    railSpacer,
+    railSeparator,
+    railSettings,
+  )
   root.appendChild(rail)
+
+  // B-push panel: hosts ONE nav section beside the rail. The panel is a rail
+  // child, so the sidebar-mini CSS gate hides it everywhere the rail is
+  // hidden; opening only widens the collapsed root (rail-panel-open, 52+320)
+  // and the root's overflow:hidden turns the width transition into a push —
+  // the panel occupies the widened column, never floats over the chat. No
+  // head title: the hosted section carries its own header row (and for
+  // artifacts its refresh/clear actions) — a second title would duplicate it.
+  const railPanel = createNode('div', {
+    className: 'absolute left-[52px] top-0 bottom-0 w-[320px] glass-solid flex-col',
+    attrs: { 'data-rail-panel': '' },
+  })
+  const railPanelHead = createElement('div', 'flex items-center justify-end px-2 pt-2 shrink-0')
+  const railPanelCloseBtn = createIconButton({
+    icon: 'x',
+    label: t('railPanelClose'),
+    variant: 'ghost',
+    size: 'auto',
+    iconSize: 16,
+    className: 'p-1.5',
+  })
+  railPanelCloseBtn.setAttribute('data-rail-panel-close', '')
+  const railPanelBody = createNode('div', {
+    className: 'flex-1 min-h-0 overflow-y-auto px-2 pb-2',
+    attrs: { 'data-rail-panel-body': '' },
+  })
+  railPanelHead.appendChild(railPanelCloseBtn)
+  railPanel.append(railPanelHead, railPanelBody)
+  rail.appendChild(railPanel)
+
+  // The section nodes themselves are the panel's content: hosting re-parents
+  // them out of listContainer and back, so the set* renderers and their row
+  // listeners keep working wherever they live. The nextSibling snapshots pin
+  // the original list order — only one section is ever out at a time, so
+  // each snapshot's neighbours stay in place for insertBefore.
+  const railSectionOf: Record<RailSec, HTMLElement> = {
+    games: gamesSection,
+    desktop: devicesSection,
+    plugins: pluginsSection,
+    artifacts: artifactsSection,
+  }
+  const railBtnOf: Record<RailSec, HTMLButtonElement> = {
+    games: railGamesBtn,
+    desktop: railDesktopBtn,
+    plugins: railPluginsBtn,
+    artifacts: railArtifactsBtn,
+  }
+  const railSectionNext = new Map<HTMLElement, Node | null>(
+    Object.values(railSectionOf).map((el) => [el, el.nextSibling]) as Array<[HTMLElement, Node | null]>,
+  )
+  let railOpen: RailSec | null = null
+  // Last-known emptiness drives a section's hidden class on the way home.
+  // While hosted, the panel keeps the section visible even when empty (its
+  // header is the honest empty state), so the set* toggles stand down — and
+  // unhosting re-applies the fresh flag, covering refreshes that landed
+  // mid-host.
+  let devicesEmpty = false
+  let pluginsEmpty = false
+
+  const unhostRailSection = (sec: RailSec) => {
+    const el = railSectionOf[sec]
+    if (sec === 'desktop') el.classList.toggle('hidden', devicesEmpty)
+    else if (sec === 'plugins') el.classList.toggle('hidden', pluginsEmpty)
+    listContainer.insertBefore(el, railSectionNext.get(el) ?? null)
+  }
+
+  const closeRailPanel = () => {
+    if (railOpen === null) return
+    unhostRailSection(railOpen)
+    railOpen = null
+    railPanel.classList.remove('open')
+    root.classList.remove('rail-panel-open')
+    for (const btn of Object.values(railBtnOf)) btn.classList.remove('docked')
+  }
+
+  const openRailPanel = (sec: RailSec) => {
+    if (railOpen === sec) {
+      closeRailPanel()
+      return
+    }
+    if (railOpen !== null) unhostRailSection(railOpen)
+    railOpen = sec
+    railSectionOf[sec].classList.remove('hidden')
+    railPanelBody.appendChild(railSectionOf[sec])
+    railPanel.classList.add('open')
+    root.classList.add('rail-panel-open')
+    for (const [id, btn] of Object.entries(railBtnOf)) {
+      btn.classList.toggle('docked', id === sec)
+    }
+  }
+
+  for (const [sec, btn] of Object.entries(railBtnOf)) {
+    btn.addEventListener('click', () => openRailPanel(sec as RailSec))
+  }
+  railPanelCloseBtn.addEventListener('click', closeRailPanel)
+
+  // Escape closes the panel; outside clicks don't — B 模式面板是驻留面（见
+  // 已批准 demo：外点关闭只属 A/C），浏览中被聊天区点走会打断驻留。The rail
+  // only renders under .desktop-shell.nav-collapsed, so this listener is
+  // unreachable on mobile — the mobile open/close paths stay untouched.
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && railOpen !== null) closeRailPanel()
+  })
 
   const overlay = createNode('div', {
     className: 'fixed inset-0 z-40 bg-black/30 transition-opacity duration-300',
@@ -353,6 +517,9 @@ export function createSidebar(opts: { mainContent: HTMLElement }): SidebarHandle
       mainContent.style.transform = ''
       overlay.style.display = 'none'
     } else {
+      // Hosted sections must be home before the mobile nav can show the list
+      // again — the panel has no mobile form.
+      closeRailPanel()
       closeImmediate() // desktop=false already set → real close, restores the mobile closed state
     }
   }
@@ -508,8 +675,11 @@ export function createSidebar(opts: { mainContent: HTMLElement }): SidebarHandle
 
   const setRemoteDevices = (devices: RemoteDevice[]) => {
     // No configured desktops = no section at all: the entry is opt-in and
-    // an empty header above Artifacts would be pure noise.
-    devicesSection.classList.toggle('hidden', devices.length === 0)
+    // an empty header above Artifacts would be pure noise. Hosted in the
+    // rail panel the section stays visible instead — the panel owns
+    // visibility there (see devicesEmpty).
+    devicesEmpty = devices.length === 0
+    if (railOpen !== 'desktop') devicesSection.classList.toggle('hidden', devicesEmpty)
     devicesList.innerHTML = ''
     for (const d of devices) {
       const row = createElement(
@@ -529,7 +699,8 @@ export function createSidebar(opts: { mainContent: HTMLElement }): SidebarHandle
   }
 
   const setPlugins = (cards: PluginCard[]) => {
-    pluginsSection.classList.toggle('hidden', cards.length === 0)
+    pluginsEmpty = cards.length === 0
+    if (railOpen !== 'plugins') pluginsSection.classList.toggle('hidden', pluginsEmpty)
     pluginsList.innerHTML = ''
     for (const card of cards) {
       // Two states: online (service process wired, card opens) vs standby
@@ -652,5 +823,6 @@ export function createSidebar(opts: { mainContent: HTMLElement }): SidebarHandle
       handlers.open = handler
     },
     setDesktop,
+    closeRailPanel,
   }
 }

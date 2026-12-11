@@ -494,7 +494,7 @@ describe('chat desktop shell (integration)', () => {
     ;(h.chat.root.querySelector('[data-plugin-row="terminal"]') as HTMLElement).click()
     expect(navFolded(h.chat)).toBe(true)
     const rail = h.chat.root.querySelector('[data-sidebar-mini]') as HTMLElement
-    expect(rail.querySelectorAll('button').length).toBe(1)
+    expect(rail.querySelectorAll('button').length).toBe(6)
     expect(rail.querySelector('[data-rail-expand]')).toBeNull()
     expect(h.chat.root.querySelectorAll('button[aria-label="Menu"]').length).toBe(1)
     ;(h.chat.root.querySelector('button[aria-label="Menu"]') as HTMLElement).click()
@@ -504,6 +504,34 @@ describe('chat desktop shell (integration)', () => {
     // 1024 - 288 - 480 = 256: nav + pane + chat fit the viewport exactly.
     expect(paneW(h.chat)).toBe(256)
     expect(288 + paneW(h.chat) + 480).toBe(1024)
+  })
+  it('a rail shortcut opens the push panel; the hamburger fold takes it down with the nav', async () => {
+    const h = await mountDesktop(1200)
+    ;(h.chat.root.querySelector('[data-rail-sec="games"]') as HTMLElement).click()
+    const panel = h.chat.root.querySelector('[data-rail-panel]') as HTMLElement
+    expect(panel.classList.contains('open')).toBe(true)
+    // The widened root is the sidebar ([data-sidebar]), not the chat root.
+    const sidebarRoot = h.chat.root.querySelector('[data-sidebar]') as HTMLElement
+    expect(sidebarRoot.classList.contains('rail-panel-open')).toBe(true)
+    expect(panel.querySelector('[data-rail-panel-body] .sidebar-games')).not.toBeNull()
+    expect(
+      (h.chat.root.querySelector('[data-rail-sec="games"]') as HTMLElement).classList.contains('docked'),
+    ).toBe(true)
+    // The fold is the panel's other exit: the hosted section lands back in the
+    // list and the shortcut loses its docked bar.
+    ;(h.chat.root.querySelector('button[aria-label="Menu"]') as HTMLElement).click()
+    expect(navFolded(h.chat)).toBe(true)
+    expect(panel.classList.contains('open')).toBe(false)
+    expect(panel.querySelector('[data-rail-panel-body] .sidebar-games')).toBeNull()
+    const list = h.chat.root.querySelector('.sidebar-list-height') as HTMLElement
+    expect(list.contains(h.chat.root.querySelector('.sidebar-games'))).toBe(true)
+    expect(
+      (h.chat.root.querySelector('[data-rail-sec="games"]') as HTMLElement).classList.contains('docked'),
+    ).toBe(false)
+    // Re-expanding keeps the panel down — it only opens from a shortcut.
+    ;(h.chat.root.querySelector('button[aria-label="Menu"]') as HTMLElement).click()
+    expect(navFolded(h.chat)).toBe(false)
+    expect(panel.classList.contains('open')).toBe(false)
   })
 
   it('an artifact write during a desktop session refreshes the nav list', async () => {

@@ -755,15 +755,17 @@ describe('desktop form', () => {
     expect(sidebar.root.style.transform).toBe('translateX(-100%)')
   })
 
-  it('rail holds only the settings button — the header hamburger is the single nav toggle', () => {
+  it('rail keeps the settings gear and gains the section shortcuts — no nav-toggle duplicate', () => {
     const { sidebar } = setup()
     const rail = sidebar.root.querySelector('[data-sidebar-mini]') as HTMLElement
     expect(rail).not.toBeNull()
     // Class string pin: the CSS folds the rail by .sidebar-mini; relative +
-    // h-full make the rail the gear's positioning context filling the 52px
-    // column (the root is a static block on desktop, so flex-1 would not).
-    expect(rail.className).toBe('sidebar-mini relative h-full')
-    expect(rail.children.length).toBe(1)
+    // h-full make the rail (and the push panel it hosts) the positioning
+    // context filling the 52px column (the root is a static block on desktop,
+    // so flex-1 would not). flex-col+items-center stack the shortcuts.
+    expect(rail.className).toBe('sidebar-mini relative h-full flex-col items-center gap-0.5')
+    // 4 shortcuts + spacer + separator + push panel + gear.
+    expect(rail.children.length).toBe(8)
     expect(rail.querySelector('[data-rail-expand]')).toBeNull()
     const gear = rail.querySelector('button[aria-label="Settings"]') as HTMLElement
     expect(gear.className).toContain('p-2')

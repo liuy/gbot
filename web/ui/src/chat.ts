@@ -732,7 +732,10 @@ export function createChat(initial: { connected: boolean }): ChatHandles {
   // One button, two navs: the desktop column folds from the header, the
   // mobile one is the overlay sidebar. Only the click handler is desktop-gated
   // (shell exists by the time a click can land); the mobile path is untouched.
+  // Expansion takes the rail push panel down with it — the hosted section
+  // must be back in the list before the expanded nav renders it.
   header.onHamburgerClick(() => {
+    sidebar.closeRailPanel()
     if (shell.active()) shell.toggleNav()
     else sidebar.toggle()
   })

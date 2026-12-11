@@ -861,6 +861,15 @@ model-viewer { --progress-bar-color: var(--color-blue); }
 .desktop-shell.nav-collapsed > [data-sidebar] > [data-sessions-header],
 .desktop-shell.nav-collapsed > [data-sidebar] > [data-settings-btn] { display: none; }
 [data-sidebar] .docked { color: var(--color-t1); box-shadow: inset 2px 0 0 var(--color-blue); }
+/* Rail push panel: hosts one nav section beside the rail. The panel lives
+   inside .sidebar-mini, so the gate above hides it everywhere the rail is
+   hidden. Opening widens the collapsed root to rail+panel (52+320) and the
+   root's overflow:hidden turns its width transition (the root carries
+   transition-[transform,width]) into a push — the panel occupies the
+   widened column instead of floating over the chat. */
+[data-sidebar] [data-rail-panel] { display: none; }
+.desktop-shell.nav-collapsed [data-sidebar] [data-rail-panel].open { display: flex; }
+.desktop-shell.nav-collapsed > [data-sidebar].rail-panel-open { width: 372px; }
 
 .pane { display: none; width: var(--pane-w, 480px); flex: none; position: relative;
         background: var(--color-glass-solid); border-left: 1px solid var(--color-hairline); }
