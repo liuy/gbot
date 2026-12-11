@@ -61,6 +61,27 @@ func endpointOf(host string) string {
 // its deadline.
 const tcpKeepAlive = 15 * time.Second
 
+// tcpProbeTimeout bounds the pre-handshake reachability dial: a dead
+// listener answers RST immediately; a dropped SYN times out here, before
+// the MCP handshake can multiply per-step waits past the connect budget.
+const tcpProbeTimeout = 3 * time.Second
+
+// probeTCP dials the endpoint's host:port and closes immediately — the
+// verdict is reachability, not protocol.
+func probeTCP(ctx context.Context, endpoint string, timeout time.Duration) error {
+	u, err := url.Parse(endpoint)
+	if err != nil || u.Host == "" {
+		return fmt.Errorf("bad endpoint %q", endpoint)
+	}
+	d := dialerFor(timeout)
+	conn, err := d.DialContext(ctx, "tcp", u.Host)
+	if err != nil {
+		return err
+	}
+	_ = conn.Close()
+	return nil
+}
+
 // dialerFor builds the transport's dialer: ConnectTimeout bounds the
 // connect, TCP keepalive catches a silently dead peer.
 func dialerFor(connectTimeout time.Duration) *net.Dialer {
@@ -75,6 +96,18 @@ func dialerFor(connectTimeout time.Duration) *net.Dialer {
 // first event, i.e. after the handler returns — a header timeout tied to
 // ConnectTimeout would abort every call slower than 10s).
 func dialHTTP(ctx context.Context, d Desktop, connectTimeout time.Duration) (*mcp.ClientSession, transportCloser, string, error) {
+	// TCP reachability probe before the MCP handshake: the SDK's Connect
+	// runs initialize/tools-list/GET-stream as separate steps that each
+	// wait on their own deadlines, so a silently-dropped port multiplies
+	// one timeout into ~25s of handshake stalls. A raw dial gives the
+	// deterministic verdict first — RST (nothing listening) fails in
+	// sub-second, a drop in probeTimeout — and the handshake then runs
+	// against a peer that is actually answering.
+	if err := probeTCP(ctx, endpointOf(d.Host), tcpProbeTimeout); err != nil {
+		// Bare error: the dialDesktop caller already wraps it in
+		// DESKTOP_UNREACHABLE.
+		return nil, nil, "", err
+	}
 	t := &http.Transport{
 		Proxy:                 nil,
 		DialContext:           dialerFor(connectTimeout).DialContext,

@@ -212,8 +212,8 @@ func TestDefaults(t *testing.T) {
 	if r.opts.ConnectTimeout != defaultConnectTimeout {
 		t.Fatalf("ConnectTimeout = %v", r.opts.ConnectTimeout)
 	}
-	if defaultConnectTimeout != 10*time.Second {
-		t.Fatalf("defaultConnectTimeout = %v, want the production 10s", defaultConnectTimeout)
+	if defaultConnectTimeout != 5*time.Second {
+		t.Fatalf("defaultConnectTimeout = %v, want the production 5s", defaultConnectTimeout)
 	}
 	if staleAfter != 25*time.Minute {
 		t.Fatalf("staleAfter = %v, want the production 25m", staleAfter)
@@ -612,8 +612,7 @@ func TestClose_Idempotent(t *testing.T) {
 // connection.
 func TestUnreachableAndRecovery(t *testing.T) {
 	sctx := context.Background()
-	const refusedMsg = "DESKTOP_UNREACHABLE: dead: calling \"initialize\": sending \"initialize\": rejected by transport: " +
-		"Post \"http://127.0.0.1:1/cua\": dial tcp 127.0.0.1:1: connect: connection refused — " +
+	const refusedMsg = "DESKTOP_UNREACHABLE: dead: dial tcp 127.0.0.1:1: connect: connection refused — " +
 		"the desktop's gbot must answer initialize + tools/list on /cua"
 
 	// An unreachable host.

@@ -39,8 +39,11 @@ var staleAfter = 25 * time.Minute
 var closeGrace = 2 * time.Second
 
 // defaultConnectTimeout is New's zero-Options dial bound; Probe dials under
-// it too (it takes no Options).
-const defaultConnectTimeout = 10 * time.Second
+// it too (it takes no Options). Fail-fast: a dead desktop answers nothing —
+// five seconds covers the TCP dial plus the MCP handshake on a healthy
+// LAN peer, and anything slower is a refusal the caller retries from
+// fresh state anyway.
+const defaultConnectTimeout = 5 * time.Second
 
 // Options configures New. The app passes Options{} — every zero field gets
 // a working default, so zero Options never nil-panics.
