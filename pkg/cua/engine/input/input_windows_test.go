@@ -3,6 +3,7 @@
 package input
 
 import (
+	"context"
 	"fmt"
 	"runtime"
 	"strings"
@@ -395,7 +396,7 @@ func TestInput_TypeTextBatches(t *testing.T) {
 	t.Cleanup(func() { sendInputFn = prev })
 
 	// 40 text units at BATCH_UNITS=16 → 3 SendInput calls.
-	err := SendTextSynthesizedPacedAfterFocus(0 /* hwnd checked below */, strings.Repeat("a", 40), func() error { return nil })
+	err := SendTextSynthesizedPacedAfterFocus(context.Background(), 0 /* hwnd checked below */, strings.Repeat("a", 40), func() error { return nil })
 	// hwnd 0 is refused before any SendInput; drive with a real hwnd instead.
 	if err == nil {
 		t.Fatal("hwnd 0 must refuse")
@@ -410,7 +411,7 @@ func TestInput_TypeTextBatches(t *testing.T) {
 	if target == 0 {
 		t.Skip("no foreground window to type into")
 	}
-	if err := SendTextSynthesizedPacedAfterFocus(uint64(target), strings.Repeat("a", 40), func() error { return nil }); err != nil {
+	if err := SendTextSynthesizedPacedAfterFocus(context.Background(), uint64(target), strings.Repeat("a", 40), func() error { return nil }); err != nil {
 		t.Fatalf("batched type: %v", err)
 	}
 	if got := calls.Load(); got < 3 {
@@ -452,7 +453,7 @@ func TestInput_TransactionRunsInDo(t *testing.T) {
 	}
 	grantInputToken = here
 	fgTailMatch = func(*win32.ForegroundTarget, uint64) bool { here(); return true }
-	if err := SendTextSynthesizedPacedAfterFocus(uint64(target), "ab", func() error { return nil }); err != nil {
+	if err := SendTextSynthesizedPacedAfterFocus(context.Background(), uint64(target), "ab", func() error { return nil }); err != nil {
 		t.Fatalf("text transaction: %v", err)
 	}
 	if len(tids) != 4 {
@@ -473,7 +474,9 @@ func TestInput_TransactionRunsInDo(t *testing.T) {
 		name string
 		call func() error
 	}{
-		{"text", func() error { return SendTextSynthesizedPacedAfterFocus(uint64(target), "ab", noopFocus) }},
+		{"text", func() error {
+			return SendTextSynthesizedPacedAfterFocus(context.Background(), uint64(target), "ab", noopFocus)
+		}},
 		{"key", func() error { return SendKeySynthesizedAfterFocus(uint64(target), "enter", nil, noopFocus) }},
 	} {
 		err := send.call()
@@ -663,7 +666,7 @@ func TestInput_TypeTextPartialInsertResend(t *testing.T) {
 	}
 	// "hello-gbot-e2e": 14 units = 28 key events in one batch — the log's
 	// 27-of-28 shape.
-	if err := SendTextSynthesizedPacedAfterFocus(uint64(target), "hello-gbot-e2e", func() error { return nil }); err != nil {
+	if err := SendTextSynthesizedPacedAfterFocus(context.Background(), uint64(target), "hello-gbot-e2e", func() error { return nil }); err != nil {
 		t.Fatalf("tail resend = %v, want nil", err)
 	}
 	if got := calls.Load(); got != 2 {
@@ -687,7 +690,7 @@ func TestInput_TypeTextPartialInsertResend(t *testing.T) {
 			return count, nil
 		}
 	}
-	if err := SendTextSynthesizedPacedAfterFocus(uint64(target), "hello-gbot-e2e", func() error { return nil }); err != nil {
+	if err := SendTextSynthesizedPacedAfterFocus(context.Background(), uint64(target), "hello-gbot-e2e", func() error { return nil }); err != nil {
 		t.Fatalf("bounded resend = %v, want nil after the second grant+resend", err)
 	}
 	if got := calls.Load(); got != 3 {
@@ -706,7 +709,7 @@ func TestInput_TypeTextPartialInsertResend(t *testing.T) {
 		}
 		return count - 1, nil
 	}
-	err := SendTextSynthesizedPacedAfterFocus(uint64(target), "hello-gbot-e2e", func() error { return nil })
+	err := SendTextSynthesizedPacedAfterFocus(context.Background(), uint64(target), "hello-gbot-e2e", func() error { return nil })
 	if err == nil || !strings.Contains(err.Error(), "SendInput inserted only 27 of 28") {
 		t.Fatalf("persistent rejection = %v, want the 27-of-28 typed refusal", err)
 	}
@@ -719,7 +722,7 @@ func TestInput_TypeTextPartialInsertResend(t *testing.T) {
 	calls.Store(0)
 	grants.Store(0)
 	fgTailMatch = func(*win32.ForegroundTarget, uint64) bool { return false }
-	err = SendTextSynthesizedPacedAfterFocus(uint64(target), "hello-gbot-e2e", func() error { return nil })
+	err = SendTextSynthesizedPacedAfterFocus(context.Background(), uint64(target), "hello-gbot-e2e", func() error { return nil })
 	if err == nil || !strings.Contains(err.Error(), "SendInput inserted only 27 of 28") {
 		t.Fatalf("lost-foreground partial = %v, want the 27-of-28 refusal", err)
 	}
@@ -760,7 +763,7 @@ func TestInput_DragRefusedBeforeDispatch(t *testing.T) {
 		return count, nil
 	}
 
-	err := SendDragSynthesizedActiveMods(uint64(probeChildHwnd), 200, 150, 260, 150, 0, 4, "left", nil)
+	err := SendDragSynthesizedActiveMods(context.Background(), uint64(probeChildHwnd), 200, 150, 260, 150, 0, 4, "left", nil)
 	if err == nil || !strings.Contains(err.Error(), "foreground_unavailable") ||
 		!strings.Contains(err.Error(), "no mouse input was sent") {
 		t.Fatalf("drag on a no-activate target = %v, want the pre-dispatch foreground_unavailable refusal", err)
@@ -800,7 +803,7 @@ func TestInput_DragReachGate(t *testing.T) {
 
 	clickReachRead = func(x, y int32) uint64 { return 0x5150 }
 	clickReachOwner = func(hwnd uint64) (uint32, bool) { return 999, true }
-	err := SendDragSynthesizedActiveMods(uint64(target), 200, 150, 260, 150, 0, 4, "left", nil)
+	err := SendDragSynthesizedActiveMods(context.Background(), uint64(target), 200, 150, 260, 150, 0, 4, "left", nil)
 	if err == nil || !strings.Contains(err.Error(), "drag start not reachable at (200,150)") {
 		t.Fatalf("foreign-owner start = %v, want the typed not-reachable refusal at (200,150)", err)
 	}
@@ -812,7 +815,7 @@ func TestInput_DragReachGate(t *testing.T) {
 	}
 
 	clickReachOwner = func(hwnd uint64) (uint32, bool) { return 0, false }
-	err = SendDragSynthesizedActiveMods(uint64(target), 200, 150, 260, 150, 0, 4, "left", nil)
+	err = SendDragSynthesizedActiveMods(context.Background(), uint64(target), 200, 150, 260, 150, 0, 4, "left", nil)
 	if err == nil || !strings.Contains(err.Error(), "no window is hit-testable") {
 		t.Fatalf("uncovered start = %v, want the no-window not-reachable refusal", err)
 	}
@@ -825,7 +828,7 @@ func TestInput_DragReachGate(t *testing.T) {
 	clickReachRead = func(x, y int32) uint64 { return uint64(target) }
 	clickReachOwner = win32.WindowOwnerPID
 	batches.Store(0)
-	if err := SendDragSynthesizedActiveMods(uint64(target), 200, 150, 260, 150, 0, 1, "left", nil); err != nil {
+	if err := SendDragSynthesizedActiveMods(context.Background(), uint64(target), 200, 150, 260, 150, 0, 1, "left", nil); err != nil {
 		t.Fatalf("target-owned start = %v, want the drag to proceed", err)
 	}
 	if got := batches.Load(); got < 3 {
@@ -891,7 +894,7 @@ func TestInput_DragBatchSequence(t *testing.T) {
 	}
 	const fromX, fromY, toX, toY = int32(200), int32(150), int32(260), int32(210)
 	const steps = 4
-	if err := SendDragSynthesizedActiveMods(uint64(target), fromX, fromY, toX, toY, 0, steps, "left", []string{"ctrl"}); err != nil {
+	if err := SendDragSynthesizedActiveMods(context.Background(), uint64(target), fromX, fromY, toX, toY, 0, steps, "left", []string{"ctrl"}); err != nil {
 		t.Fatalf("modified drag = %v, want nil", err)
 	}
 
@@ -1004,7 +1007,7 @@ func TestInput_DragShortInsertsRefuse(t *testing.T) {
 
 	// A rejected modifier batch: the release attempt runs (2 keyboard
 	// batches), no mouse input at all.
-	err := SendDragSynthesizedActiveMods(uint64(target), 200, 150, 260, 150, 0, 2, "left", []string{"ctrl"})
+	err := SendDragSynthesizedActiveMods(context.Background(), uint64(target), 200, 150, 260, 150, 0, 2, "left", []string{"ctrl"})
 	if err == nil || !strings.Contains(err.Error(), "0/1 modifier key presses") ||
 		!strings.Contains(err.Error(), "no mouse input was sent") {
 		t.Fatalf("rejected modifiers = %v, want the typed refusal", err)
@@ -1017,7 +1020,7 @@ func TestInput_DragShortInsertsRefuse(t *testing.T) {
 	// pressed; the modifiers are released and the error says so.
 	keyBatches, mouseBatches = 0, 0
 	failFirstMouse = true
-	err = SendDragSynthesizedActiveMods(uint64(target), 200, 150, 260, 150, 0, 2, "left", []string{"ctrl"})
+	err = SendDragSynthesizedActiveMods(context.Background(), uint64(target), 200, 150, 260, 150, 0, 2, "left", []string{"ctrl"})
 	if err == nil || !strings.Contains(err.Error(), "drag-prelude inserted 0/2 events") {
 		t.Fatalf("rejected prelude = %v, want the typed refusal", err)
 	}
@@ -1030,7 +1033,7 @@ func TestInput_DragShortInsertsRefuse(t *testing.T) {
 	// last cursor position, and exactly two release attempts ran.
 	keyBatches, mouseBatches = 0, 0
 	failMouseFrom = 3 // prelude(1), move(2): insert; release(3+): reject
-	err = SendDragSynthesizedActiveMods(uint64(target), 200, 150, 260, 150, 0, 2, "left", nil)
+	err = SendDragSynthesizedActiveMods(context.Background(), uint64(target), 200, 150, 260, 150, 0, 2, "left", nil)
 	if err == nil || !strings.Contains(err.Error(), "button may still be held") {
 		t.Fatalf("failed release = %v, want the held-button refusal", err)
 	}
@@ -1043,7 +1046,7 @@ func TestInput_DragShortInsertsRefuse(t *testing.T) {
 	keyBatches, mouseBatches = 0, 0
 	failMouseFrom = 0
 	failMouseBatch = 2 // the first interpolated move rejects
-	err = SendDragSynthesizedActiveMods(uint64(target), 200, 150, 260, 150, 0, 2, "left", nil)
+	err = SendDragSynthesizedActiveMods(context.Background(), uint64(target), 200, 150, 260, 150, 0, 2, "left", nil)
 	if err == nil || !strings.Contains(err.Error(), "fewer drag moves than expected") ||
 		!strings.Contains(err.Error(), "button was released") {
 		t.Fatalf("rejected move = %v, want the typed refusal", err)

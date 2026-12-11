@@ -484,7 +484,7 @@ func (c *core) typeText(ctx context.Context, req *mcp.CallToolRequest, in typeTe
 			return focusCachedElementForForeground(b, t.element, t.hwnd, t.idx, sx, sy, true)
 		}
 	}
-	if err := b.TypeText(t.hwnd, in.Text, focus); err != nil {
+	if err := b.TypeText(ctx, t.hwnd, in.Text, focus); err != nil {
 		return fail(err), nil, nil
 	}
 	n := len([]rune(in.Text))
@@ -793,7 +793,7 @@ func (c *core) drag(ctx context.Context, req *mcp.CallToolRequest, in dragIn) (*
 		toYf = z.OriginY + *in.ToY*z.ScaleInv
 		sxFrom, syFrom := BitmapToScreen(b, t.hwnd, int32(fromXf), int32(fromYf), 1)
 		sxTo, syTo := BitmapToScreen(b, t.hwnd, int32(toXf), int32(toYf), 1)
-		return c.deliverDrag(in.PID, t.hwnd, sxFrom, syFrom, sxTo, syTo, durationMS, steps, button, in.Modifier)
+		return c.deliverDrag(ctx, in.PID, t.hwnd, sxFrom, syFrom, sxTo, syTo, durationMS, steps, button, in.Modifier)
 	}
 	scale, err := c.store.ScreenshotContext(in.PID, t.hwnd)
 	if err != nil {
@@ -801,7 +801,7 @@ func (c *core) drag(ctx context.Context, req *mcp.CallToolRequest, in dragIn) (*
 	}
 	sxFrom, syFrom := BitmapToScreen(b, t.hwnd, int32(*in.FromX), int32(*in.FromY), scale)
 	sxTo, syTo := BitmapToScreen(b, t.hwnd, int32(*in.ToX), int32(*in.ToY), scale)
-	return c.deliverDrag(in.PID, t.hwnd, sxFrom, syFrom, sxTo, syTo, durationMS, steps, button, in.Modifier)
+	return c.deliverDrag(ctx, in.PID, t.hwnd, sxFrom, syFrom, sxTo, syTo, durationMS, steps, button, in.Modifier)
 }
 
 // deliverDrag runs the foreground SendInput drag with the prevFG capture
@@ -810,9 +810,9 @@ func (c *core) drag(ctx context.Context, req *mcp.CallToolRequest, in dragIn) (*
 // before the gates, so a refusal leaves the target fronted even harder than
 // a success — hence the restore on every path (deliverClick restores only
 // on success; the drag's upstream shape is the stricter one).
-func (c *core) deliverDrag(pid uint32, hwnd uint64, sxFrom, syFrom, sxTo, syTo int32, durationMS, steps int, button string, modifiers []string) (*mcp.CallToolResult, any, error) {
+func (c *core) deliverDrag(ctx context.Context, pid uint32, hwnd uint64, sxFrom, syFrom, sxTo, syTo int32, durationMS, steps int, button string, modifiers []string) (*mcp.CallToolResult, any, error) {
 	prevFG := c.backend.ForegroundWindow()
-	err := c.backend.DragScreen(hwnd, sxFrom, syFrom, sxTo, syTo, durationMS, steps, button, modifiers)
+	err := c.backend.DragScreen(ctx, hwnd, sxFrom, syFrom, sxTo, syTo, durationMS, steps, button, modifiers)
 	c.backend.RestoreForeground(prevFG, pid)
 	if err != nil {
 		// Upstream attaches the structured foreground_unavailable code to the

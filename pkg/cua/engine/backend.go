@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"context"
 	"errors"
 	"time"
 )
@@ -241,8 +242,10 @@ type Backend interface {
 	// DragScreen is the foreground SendInput drag (upstream
 	// send_drag_synthesized_active): press at (sxFrom, syFrom), steps
 	// interpolated moves along the straight line, release at (sxTo, syTo),
-	// modifiers held from press to release.
-	DragScreen(hwnd uint64, sxFrom, syFrom, sxTo, syTo int32, durationMs, steps int, button string, modifiers []string) error
+	// modifiers held from press to release. The ctx bounds the step loop: a
+	// canceled budget aborts the path with the partial progress named (the
+	// held button is always released first).
+	DragScreen(ctx context.Context, hwnd uint64, sxFrom, syFrom, sxTo, syTo int32, durationMs, steps int, button string, modifiers []string) error
 	// CursorPosition is GetCursorPos (get_cursor_position).
 	CursorPosition() (int32, int32)
 	// ScreenSize is the primary display's physical pixel size plus the
@@ -251,8 +254,10 @@ type Backend interface {
 	// Wheel scrolls under the cursor; no foreground swap.
 	Wheel(x, y int32, ticks int32, horizontal bool) error
 	// TypeText delivers text inside with_confirmed_foreground; focus is the
-	// caller's element-focus closure.
-	TypeText(hwnd uint64, text string, focus func() error) error
+	// caller's element-focus closure. The ctx bounds the chunk loop: a
+	// canceled budget aborts the remaining chunks with the typed-so-far
+	// progress named.
+	TypeText(ctx context.Context, hwnd uint64, text string, focus func() error) error
 	PressKey(hwnd uint64, key string, mods []string, focus func() error) error
 	// Launch runs one resolved target, bounded at 15s inside.
 	Launch(spec LaunchSpec) (pid uint32, err error)

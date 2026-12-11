@@ -6,6 +6,7 @@
 package backend
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 	"sync"
@@ -300,8 +301,8 @@ func (b *windowsBackend) ClickScreen(hwnd uint64, x, y int32, button string, cou
 	return input.SendClickSynthesizedActiveMods(hwnd, x, y, count, button)
 }
 
-func (b *windowsBackend) DragScreen(hwnd uint64, sxFrom, syFrom, sxTo, syTo int32, durationMs, steps int, button string, modifiers []string) error {
-	return input.SendDragSynthesizedActiveMods(hwnd, sxFrom, syFrom, sxTo, syTo, durationMs, steps, button, modifiers)
+func (b *windowsBackend) DragScreen(ctx context.Context, hwnd uint64, sxFrom, syFrom, sxTo, syTo int32, durationMs, steps int, button string, modifiers []string) error {
+	return input.SendDragSynthesizedActiveMods(ctx, hwnd, sxFrom, syFrom, sxTo, syTo, durationMs, steps, button, modifiers)
 }
 
 func (b *windowsBackend) CursorPosition() (int32, int32) {
@@ -322,8 +323,8 @@ func (b *windowsBackend) Wheel(x, y int32, ticks int32, horizontal bool) error {
 	return input.SendWheelSynthesized(x, y, ticks, horizontal)
 }
 
-func (b *windowsBackend) TypeText(hwnd uint64, text string, focus func() error) error {
-	return input.SendTextSynthesizedAfterFocus(hwnd, text, focus)
+func (b *windowsBackend) TypeText(ctx context.Context, hwnd uint64, text string, focus func() error) error {
+	return input.SendTextSynthesizedAfterFocus(ctx, hwnd, text, focus)
 }
 
 func (b *windowsBackend) PressKey(hwnd uint64, key string, mods []string, focus func() error) error {

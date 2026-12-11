@@ -1,6 +1,9 @@
 package engine
 
-import "time"
+import (
+	"context"
+	"time"
+)
 
 // The cross-platform stub backend: non-Windows builds and engine-only
 // processes get one whose every method refuses with unsupported_platform,
@@ -43,13 +46,13 @@ func (b stubBackend) ShowWindow(uint64, uint32) error          { return b.refuse
 func (b stubBackend) ClickScreen(uint64, int32, int32, string, int) error {
 	return b.refuse()
 }
-func (b stubBackend) DragScreen(uint64, int32, int32, int32, int32, int, int, string, []string) error {
+func (b stubBackend) DragScreen(context.Context, uint64, int32, int32, int32, int32, int, int, string, []string) error {
 	return b.refuse()
 }
 func (stubBackend) CursorPosition() (int32, int32)          { return 0, 0 }
 func (stubBackend) ScreenSize() (int32, int32, float64)     { return 0, 0, 1 }
 func (b stubBackend) Wheel(int32, int32, int32, bool) error { return b.refuse() }
-func (b stubBackend) TypeText(uint64, string, func() error) error {
+func (b stubBackend) TypeText(context.Context, uint64, string, func() error) error {
 	return b.refuse()
 }
 func (b stubBackend) PressKey(uint64, string, []string, func() error) error {

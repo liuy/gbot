@@ -2,7 +2,11 @@
 
 package uia
 
-import "github.com/liuy/gbot/pkg/cua/engine"
+import (
+	"time"
+
+	"github.com/liuy/gbot/pkg/cua/engine"
+)
 
 // scroll.go ports uia/scroll.rs: background-safe "scroll an off-screen
 // element into view" over the retained element, plus the ScrollPattern
@@ -28,6 +32,12 @@ func ElementIsOffscreen(e engine.Element) (offscreen bool, ok bool) {
 // newAutomation is the IUIAutomation factory scrollAncestorsIntoView runs
 // on its (Do-locked) thread; a var so the vtable tests can hand it a fake.
 var newAutomation = newUIAOnThisThread
+
+// scrollAncestorBudget caps one scrollAncestorsIntoView drive phase's wall
+// clock: a container that never reveals the target would otherwise burn the
+// full 16-ancestor × 60-step × 15ms ladder (~14.4s of sleeps) before the
+// strategy gives up. A var so tests shrink it.
+var scrollAncestorBudget = 2 * time.Second
 
 // ScrollIntoViewAndRecenter asks the element behind the retained element to
 // scroll itself into view, then returns its fresh on-screen center (from the
@@ -160,6 +170,10 @@ func scrollAncestorsIntoView(hostHwnd uint64, el *element, actionable func(x, y 
 		cur.release()
 		cur = next
 	}
+	// The drive phase starts here: the wall-clock budget below caps the whole
+	// ladder, not each container, so a never-visible chain of ancestors
+	// cannot accumulate 16 × 60 steps of pacing sleeps.
+	started := time.Now()
 	for _, c := range containers {
 		crect, okRect := c.el.currentBoundingRectangle()
 		if !okRect {
@@ -171,6 +185,11 @@ func scrollAncestorsIntoView(hostHwnd uint64, el *element, actionable func(x, y 
 		// inside its viewport; overshooting switches to small steps.
 		lastDir := int32(0)
 		for step := 0; step < 60; step++ {
+			// The budget exit is the exhausted-steps path: the per-container
+			// postlude (and the callers') visibility judgment runs unchanged.
+			if time.Since(started) >= scrollAncestorBudget {
+				break
+			}
 			tr, okTR := el.currentBoundingRectangle()
 			if !okTR {
 				return 0, 0, false

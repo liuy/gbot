@@ -831,6 +831,9 @@ func (s *scope) clickRun(args []any, st *windowState, ctx context.Context) (outc
 }
 
 func (s *scope) typeRun(args []any, st *windowState, ctx context.Context) (outcome, error) {
+	// ONE budget for the click+type chain (element targets drive both).
+	ctx, cancel := context.WithTimeout(ctx, typeBudget)
+	defer cancel()
 	if len(args) < 2 {
 		return outcome{}, errors.New("type needs (target, text), e.g. w.type(3, 'hello')")
 	}
@@ -1035,6 +1038,19 @@ func (s *scope) dragRun(args []any, st *windowState, ctx context.Context) (outco
 
 // ── toFront: the one handle method whose tool consumes a raw hwnd ────────────
 
+// toFrontBudget / typeBudget are the composition budgets of the two handle
+// methods that chain several drives under one call: toFrontRun can chain two
+// list_windows (30s each) + two bring_to_front (10s each) = ~80s worst under
+// the per-call budgets alone, typeRun a click + a type_text = ~20s worst.
+// One overall deadline covers the whole chain — the healthy path (a
+// sub-second listing, a sub-second bring; a click + a batched type) never
+// gets near it, a wedged engine stops the chain at the budget. Vars so
+// tests shrink them.
+var (
+	toFrontBudget = 10 * time.Second
+	typeBudget    = 15 * time.Second
+)
+
 // staleHwndRe matches the backend's IsWindow refusal — the handle's hwnd died
 // between construction and the call.
 var staleHwndRe = regexp.MustCompile(`hwnd 0x[0-9a-fA-F]+ is not a valid window`)
@@ -1050,6 +1066,10 @@ var staleHwndRe = regexp.MustCompile(`hwnd 0x[0-9a-fA-F]+ is not a valid window`
 // refusal stands verbatim. No retries beyond that single re-resolve, no
 // substitution of another window.
 func (s *scope) toFrontRun(_ []any, st *windowState, ctx context.Context) (outcome, error) {
+	// ONE budget for the whole resolve→bring(→re-resolve→re-bring) chain: the
+	// per-call budgets allow ~80s of chained drives on a wedged engine.
+	ctx, cancel := context.WithTimeout(ctx, toFrontBudget)
+	defer cancel()
 	hwnd := st.windowID
 	if hwnd == 0 {
 		id, err := s.resolveWindowID(ctx, st, 0)

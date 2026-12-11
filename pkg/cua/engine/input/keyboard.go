@@ -3,6 +3,7 @@
 package input
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"time"
@@ -579,7 +580,9 @@ func SendKeySynthesizedAfterFocus(hwnd uint64, key string, mods []string, focus 
 		return err
 	}
 	if pr.isText {
-		return SendTextSynthesizedAfterFocus(hwnd, string(pr.text), focus)
+		// A single-character press resolves to one text unit — one chunk, so
+		// the paced path's budget exit can never fire; no ctx to thread.
+		return SendTextSynthesizedAfterFocus(context.Background(), hwnd, string(pr.text), focus)
 	}
 	var modVKs []uint16
 	for _, m := range mods {
@@ -611,9 +614,11 @@ func SendKeySynthesizedAfterFocus(hwnd uint64, key string, mods []string, focus 
 }
 
 // SendTextSynthesizedAfterFocus is foreground Unicode delivery with child
-// focus established after exact top-level activation.
-func SendTextSynthesizedAfterFocus(hwnd uint64, text string, focus func() error) error {
-	return SendTextSynthesizedPacedAfterFocus(hwnd, text, focus)
+// focus established after exact top-level activation. The ctx bounds the
+// chunk loop: a canceled budget abandons the remaining chunks with the
+// typed-so-far progress named.
+func SendTextSynthesizedAfterFocus(ctx context.Context, hwnd uint64, text string, focus func() error) error {
+	return SendTextSynthesizedPacedAfterFocus(ctx, hwnd, text, focus)
 }
 
 // SendTextSynthesizedPacedAfterFocus ports the batched branch of
@@ -621,7 +626,7 @@ func SendTextSynthesizedAfterFocus(hwnd uint64, text string, focus func() error)
 // the batched branch): one SendInput per engine.PlanChunks range, the
 // foreground re-checked before each, the drain sentinel dropped (the
 // transaction settles 40ms instead).
-func SendTextSynthesizedPacedAfterFocus(hwnd uint64, text string, focus func() error) error {
+func SendTextSynthesizedPacedAfterFocus(ctx context.Context, hwnd uint64, text string, focus func() error) error {
 	target := hwnd
 	if target == 0 {
 		return fmt.Errorf("invalid target hwnd")
@@ -641,6 +646,14 @@ func SendTextSynthesizedPacedAfterFocus(hwnd uint64, text string, focus func() e
 	ranges := engine.PlanChunks(engine.UnitKinds(units), engine.BatchUnits)
 	return runTransaction(target, "text delivery", focus, func(ft *win32.ForegroundTarget) error {
 		for _, rng := range ranges {
+			// The caller's budget can expire mid-text: refuse with what landed
+			// instead of streaming chunks into a dead call. Nothing was blocked
+			// or misrouted here, so the partial-insert resend ladder below has
+			// no rung for this — the abort is a check, not a SendInput failure.
+			if err := ctx.Err(); err != nil {
+				return fmt.Errorf(
+					"typed %d of %d text units before the budget expired", rng[0], n)
+			}
 			k := rng[0]
 			batch := units[rng[0]:rng[1]]
 			actual := win32.ForegroundWindow()

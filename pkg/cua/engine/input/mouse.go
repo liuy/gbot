@@ -3,6 +3,7 @@
 package input
 
 import (
+	"context"
 	"fmt"
 	"time"
 	"unsafe"
@@ -359,7 +360,7 @@ func clickPointOwnerLabel(h uint64, pid uint32, ok bool) string {
 // during their drag handler see a modified drag). Upstream dispatches once
 // — no retry ladder is applied. The caller owns any later foreground
 // restore.
-func SendDragSynthesizedActiveMods(target uint64, sxFrom, syFrom, sxTo, syTo int32, durationMs, steps int, button string, modifiers []string) error {
+func SendDragSynthesizedActiveMods(ctx context.Context, target uint64, sxFrom, syFrom, sxTo, syTo int32, durationMs, steps int, button string, modifiers []string) error {
 	if target == 0 {
 		return fmt.Errorf("invalid target hwnd")
 	}
@@ -478,9 +479,19 @@ func SendDragSynthesizedActiveMods(target uint64, sxFrom, syFrom, sxTo, syTo int
 		// 2. Interpolate the path: SetCursorPos + MOUSEEVENTF_MOVE in
 		// lockstep, so the visible cursor and the system input queue track
 		// the same path (WPF's drag handler watches GetKeyState per move).
+		// A budget that expires mid-path stops the interpolation but falls
+		// through to the release below — an abort that left the button held
+		// would wedge the desktop pointer state.
 		movesOK := true
+		budgetExpired := false
+		moved := 0
 		cursorAtX, cursorAtY := sxFrom, syFrom
 		for i := 1; i <= steps; i++ {
+			if ctx.Err() != nil {
+				budgetExpired = true
+				moved = i - 1
+				break
+			}
 			x, y := engine.DragPathPoint(sxFrom, syFrom, sxTo, syTo, i, steps)
 			nx, ny := norm(x, y)
 			setCursorPos(x, y)
@@ -526,6 +537,11 @@ func SendDragSynthesizedActiveMods(target uint64, sxFrom, syFrom, sxTo, syTo int
 		if !movesOK {
 			return fmt.Errorf(
 				"SendInput inserted fewer drag moves than expected; the button was released.")
+		}
+		if budgetExpired {
+			return fmt.Errorf(
+				"moved %d of %d drag steps before the budget expired; the held button was released",
+				moved, steps)
 		}
 		return nil
 	})

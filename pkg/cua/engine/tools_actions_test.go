@@ -146,7 +146,7 @@ func (b *actionBackend) Wheel(x, y int32, ticks int32, horizontal bool) error {
 	b.wheels = append(b.wheels, fmt.Sprintf("Wheel(%d,%d,%d,%v)", x, y, ticks, horizontal))
 	return b.wheelErr
 }
-func (b *actionBackend) TypeText(hwnd uint64, text string, focus func() error) error {
+func (b *actionBackend) TypeText(_ context.Context, hwnd uint64, text string, focus func() error) error {
 	if focus != nil {
 		if err := focus(); err != nil {
 			return err
@@ -188,7 +188,7 @@ func (b *actionBackend) RestoreForeground(prev uint64, pid uint32) {
 	b.record(fmt.Sprintf("RestoreForeground(%d,%d)", prev, pid))
 }
 
-func (b *actionBackend) DragScreen(hwnd uint64, sxFrom, syFrom, sxTo, syTo int32, durationMs, steps int, button string, modifiers []string) error {
+func (b *actionBackend) DragScreen(_ context.Context, hwnd uint64, sxFrom, syFrom, sxTo, syTo int32, durationMs, steps int, button string, modifiers []string) error {
 	call := fmt.Sprintf(
 		"DragScreen(0x%x,%d,%d,%d,%d,%d,%d,%s,%v)",
 		hwnd, sxFrom, syFrom, sxTo, syTo, durationMs, steps, button, modifiers)
