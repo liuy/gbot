@@ -31,10 +31,10 @@ func TestCompletions_Update_SlashShowsAll(t *testing.T) {
 		t.Fatal("expected completions visible after typing '/'")
 	}
 	items := c.Items()
-	if len(items) != 9 {
-		t.Fatalf("expected 9 items, got %d", len(items))
+	if len(items) != 11 {
+		t.Fatalf("expected 11 items, got %d", len(items))
 	}
-	// Must be alphabetical: agent, clear, compact, context, model, reload, rewind, session, think
+	// Must be alphabetical: agent, clear, compact, context, exit, model, quit, reload, rewind, session, think
 	if items[0].Name != "agent" {
 		t.Errorf("first item = %q, want %q", items[0].Name, "agent")
 	}
@@ -47,20 +47,26 @@ func TestCompletions_Update_SlashShowsAll(t *testing.T) {
 	if items[3].Name != "context" {
 		t.Errorf("fourth item = %q, want %q", items[3].Name, "context")
 	}
-	if items[4].Name != "model" {
-		t.Errorf("fifth item = %q, want %q", items[4].Name, "model")
+	if items[4].Name != "exit" {
+		t.Errorf("fifth item = %q, want %q", items[4].Name, "exit")
 	}
-	if items[5].Name != "reload" {
-		t.Errorf("sixth item = %q, want %q", items[5].Name, "reload")
+	if items[5].Name != "model" {
+		t.Errorf("sixth item = %q, want %q", items[5].Name, "model")
 	}
-	if items[6].Name != "rewind" {
-		t.Errorf("seventh item = %q, want %q", items[6].Name, "rewind")
+	if items[6].Name != "quit" {
+		t.Errorf("seventh item = %q, want %q", items[6].Name, "quit")
 	}
-	if items[7].Name != "session" {
-		t.Errorf("eighth item = %q, want %q", items[7].Name, "session")
+	if items[7].Name != "reload" {
+		t.Errorf("eighth item = %q, want %q", items[7].Name, "reload")
 	}
-	if items[8].Name != "think" {
-		t.Errorf("ninth item = %q, want %q", items[8].Name, "think")
+	if items[8].Name != "rewind" {
+		t.Errorf("ninth item = %q, want %q", items[8].Name, "rewind")
+	}
+	if items[9].Name != "session" {
+		t.Errorf("tenth item = %q, want %q", items[9].Name, "session")
+	}
+	if items[10].Name != "think" {
+		t.Errorf("eleventh item = %q, want %q", items[10].Name, "think")
 	}
 }
 
@@ -442,9 +448,14 @@ func TestCompletions_Render_NegativeMaxHeight(t *testing.T) {
 	c := NewCompletions()
 	c.Update("/", true, r)
 	view := c.Render(80, -1)
-	// Negative maxHeight should show all items (guard: maxHeight > 0)
-	if !strings.Contains(view, "clear") || !strings.Contains(view, "session") {
-		t.Errorf("negative maxHeight should show all items, got: %q", view)
+	// Negative maxHeight must not clamp below the maxVisibleCompletions cap:
+	// 11 builtins render as the full 8-row viewport, so items from the top
+	// of the list are all present.
+	if !strings.Contains(view, "agent") || !strings.Contains(view, "clear") || !strings.Contains(view, "quit") {
+		t.Errorf("negative maxHeight should not clamp the viewport, got: %q", view)
+	}
+	if got := strings.Count(view, "\n") + 1; got != maxVisibleCompletions {
+		t.Errorf("negative maxHeight should render %d rows, got %d: %q", maxVisibleCompletions, got, view)
 	}
 }
 

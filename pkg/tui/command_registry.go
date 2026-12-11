@@ -30,6 +30,8 @@ var builtinCommandDefs = map[string]CommandDef{
 	"agent":   {Description: "Switch or create agents", HasArgs: true},
 	"compact": {Description: "Compact conversation (optional: instructions)", HasArgs: true},
 	"reload":  {Description: "Reload configuration from disk (two-phase report)", HasArgs: false},
+	"quit":    {Description: "Quit gbot", HasArgs: false},
+	"exit":    {Description: "Quit gbot (alias of /quit)", HasArgs: false},
 }
 
 // CommandRegistry holds the per-App slash command tables.

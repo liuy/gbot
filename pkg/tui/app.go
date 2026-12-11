@@ -158,6 +158,13 @@ type App struct {
 	doublePress *DoublePress
 	completions *Completions
 
+	// quitNoticeAt is when the first idle Ctrl+C armed the "press again"
+	// notice (zero = not armed).
+	quitNoticeAt time.Time
+	// quitNoticeGen counts armings; each expiry tick carries the count from
+	// the arming that scheduled it.
+	quitNoticeGen int
+
 	// commands holds the per-App slash command tables (builtins + skills).
 	// Tests rely on this being per-instance so they can run in parallel
 	// without polluting each other's command state.
@@ -1170,6 +1177,13 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if handled {
 			return a, cmd
 		}
+	case quitNoticeExpireMsg:
+		// Only the arming that scheduled this tick may be cleared; a stale
+		// tick arriving after a later press re-armed must leave the new
+		// notice alone.
+		if m.gen == a.quitNoticeGen {
+			a.clearQuitNotice()
+		}
 	case reloadDoneMsg:
 		return a, a.handleReloadDone(m)
 	default:
@@ -1431,13 +1445,15 @@ func (a *App) View() string {
 		sb.WriteString(stashStr)
 	}
 
-	// Input: View() returns pure text, prepend prompt/indent here.
+	// Input: View() returns pure text, prepend prompt/indent here. The quit
+	// hint rides inline as ghost text right after the cursor (see
+	// quitNoticeHint).
 	inputView := a.input.View()
 	inputLines := strings.Split(inputView, "\n")
 	indent := strings.Repeat(" ", renderedPromptWidth)
 	for li, line := range inputLines {
 		if li == 0 {
-			sb.WriteString(renderedPrompt + line)
+			sb.WriteString(renderedPrompt + line + a.quitNoticeHint())
 		} else {
 			sb.WriteString("\n" + indent + line)
 		}
@@ -1712,6 +1728,10 @@ func (a *App) resetNavAndAccum() {
 	a.killRing.ResetAccumulation()
 }
 
+const quitNoticeTimeout = 3 * time.Second
+
+type quitNoticeExpireMsg struct{ gen int }
+
 // handleCtrlC handles Ctrl+C: cancel stream or double-press quit.
 func (a *App) handleCtrlC() (tea.Model, tea.Cmd) {
 	if a.repl.IsStreaming() {
@@ -1732,10 +1752,29 @@ func (a *App) handleCtrlC() (tea.Model, tea.Cmd) {
 		a.contentDirty = false
 		return a, cmd
 	}
-	if a.doublePress.Press("ctrl-c") {
+	// Second press inside the notice window: quit. The window is the
+	// ctrl-c path's own 3s clock (quitNoticeAt), not the shared
+	// doublePressTimeout — that stays at 800ms for the Esc double press.
+	// No IsZero guard needed: time.Since(zero) is years, always lapsed.
+	if time.Since(a.quitNoticeAt) <= quitNoticeTimeout {
+		a.clearQuitNotice()
 		return a, tea.Quit
 	}
-	return a, nil
+	// First press (or the window already lapsed): arm the notice and
+	// schedule its expiry. quitNoticeGen tags each arming so a stale tick
+	// left over from a previous arming can't clear a newer notice.
+	a.quitNoticeAt = time.Now()
+	a.quitNoticeGen++
+	gen := a.quitNoticeGen
+	return a, tea.Tick(quitNoticeTimeout, func(time.Time) tea.Msg {
+		return quitNoticeExpireMsg{gen: gen}
+	})
+}
+
+// clearQuitNotice hides the quit notice. Any expiry tick still in flight
+// stays there: the generation guard (or quitting outright) makes it a no-op.
+func (a *App) clearQuitNotice() {
+	a.quitNoticeAt = time.Time{}
 }
 
 // handleHistoryUp navigates to the previous history entry or moves within draft.
@@ -1920,6 +1959,23 @@ func (a *App) renderStashNotice() string {
 		return ""
 	}
 	return styleDim.Render("  ‣ Stashed (auto-restores after submit)") + "\n"
+}
+
+// quitNoticeHint is the "press again to quit" ghost text appended inside the
+// input row, right after the cursor, while the quit window is live. The check
+// is clocked against quitNoticeAt, not the expiry tick: an overlay can swallow
+// the tick, but the hint must still not outlive its (identical) quit window.
+// time.Since(zero) is years, so an unarmed notice always reads as expired.
+// It renders only behind an empty, focused input — with text in the box the
+// window stays live but the ghost text would read as part of the command.
+func (a *App) quitNoticeHint() string {
+	if time.Since(a.quitNoticeAt) > quitNoticeTimeout {
+		return ""
+	}
+	if a.input.Value() != "" || !a.input.Focused() {
+		return ""
+	}
+	return styleDim.Render("Press Ctrl+C again to quit")
 }
 
 // ---------------------------------------------------------------------------

@@ -724,13 +724,16 @@ func TestApp_Update_SubmitMsg_Empty(t *testing.T) {
 func TestApp_HandleKey_CtrlC_FirstPress(t *testing.T) {
 	t.Parallel()
 	app := newTestApp(&tuiMockProvider{})
-	// Not streaming → first Ctrl+C doesn't quit (double-press required)
-	model, cmd := app.Update(tea.KeyMsg{Type: tea.KeyCtrlC})
-	if cmd != nil {
-		t.Error("first Ctrl+C should not produce quit command (double-press required)")
+	// Not streaming → first Ctrl+C arms the quit notice (3s window) instead
+	// of quitting; it must schedule the expiry tick but not start streaming.
+	_, cmd := app.Update(tea.KeyMsg{Type: tea.KeyCtrlC})
+	if cmd == nil {
+		t.Error("first Ctrl+C must schedule the quit notice's expiry tick")
 	}
-	a := model.(*App)
-	if a.repl.streaming {
+	if app.quitNoticeAt.IsZero() {
+		t.Error("first Ctrl+C must arm the quit notice")
+	}
+	if app.repl.streaming {
 		t.Error("should not be streaming after first Ctrl+C")
 	}
 }
@@ -3370,18 +3373,18 @@ func TestApp_HandleKey_CtrlW_DeletesWordAtEnd(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// handleKey — double-press Ctrl+C quit
+// handleKey — second Ctrl+C inside the quit-notice window quits
 // ---------------------------------------------------------------------------
 
-func TestApp_HandleKey_CtrlC_DoublePress(t *testing.T) {
+func TestApp_HandleKey_CtrlC_SecondPressQuits(t *testing.T) {
 	t.Parallel()
 	app := newTestApp(&tuiMockProvider{})
-	// First press
+	// First press arms the notice and its 3s window
 	app.Update(tea.KeyMsg{Type: tea.KeyCtrlC})
-	// Second press within window
+	// Second press within the window
 	_, cmd := app.Update(tea.KeyMsg{Type: tea.KeyCtrlC})
 	if cmd == nil {
-		t.Error("double-press Ctrl+C should produce quit command")
+		t.Error("second Ctrl+C inside the notice window should produce quit command")
 	}
 }
 
@@ -5551,8 +5554,10 @@ func TestApp_Completion_ShowsOnSlash(t *testing.T) {
 	if !strings.Contains(view, "model") {
 		t.Error("view should contain 'model'")
 	}
-	if !strings.Contains(view, "session") {
-		t.Error("view should contain 'session'")
+	// quit renders inside the 8-row viewport; session sits below the fold
+	// until the viewport scrolls (11 builtins > 8 rows).
+	if !strings.Contains(view, "quit") {
+		t.Error("view should contain 'quit'")
 	}
 }
 

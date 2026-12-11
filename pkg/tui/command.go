@@ -32,6 +32,11 @@ func (a *App) handleSlashCommand(cmd SlashCommand, commitCmd tea.Cmd) tea.Cmd {
 		resultCmd = a.handleCompact(cmd.Args, commitCmd)
 	case "reload":
 		resultCmd = a.handleReload(commitCmd)
+	case "quit", "exit":
+		// TUI-local exit: never reaches the engine. Clears the Ctrl+C
+		// quit notice so its expiry tick can't fire during teardown.
+		a.clearQuitNotice()
+		resultCmd = tea.Quit
 	default:
 		slog.Warn("tui:unknown slash command", "name", cmd.Name)
 		resultCmd = commitCmd

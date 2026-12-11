@@ -1479,8 +1479,9 @@ func (a *App) handleSubmitRepl(text string) tea.Cmd {
 
 	// Dispatch before the streaming check — switching engines mid-stream
 	// is safe: the demoted engine's Hub + drain fn keep its ReplState
-	// updated in the background.
-	if cmd, ok := a.commands.LookupSlashCommand(text); ok && cmd.Name == "agent" {
+	// updated in the background. /quit and /exit must bypass the enqueue
+	// path too: mid-stream they quit directly, without confirmation.
+	if cmd, ok := a.commands.LookupSlashCommand(text); ok && (cmd.Name == "agent" || cmd.Name == "quit" || cmd.Name == "exit") {
 		a.history.Add(text)
 		a.input.Reset()
 		a.pasteStore = make(map[int]string)

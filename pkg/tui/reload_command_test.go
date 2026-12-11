@@ -54,8 +54,8 @@ func TestReloadCommand_InBuiltinRegistry(t *testing.T) {
 	}
 	r := NewCommandRegistry()
 	cmds := r.AllCommands()
-	if len(cmds) != 9 {
-		t.Errorf("AllCommands() returned %d commands, want 9", len(cmds))
+	if len(cmds) != 11 {
+		t.Errorf("AllCommands() returned %d commands, want 11", len(cmds))
 	}
 	found := false
 	for _, c := range cmds {

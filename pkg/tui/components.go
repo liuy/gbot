@@ -102,9 +102,19 @@ func (i *Input) Focus() {
 	i.focused = true
 }
 
+// Blur removes keyboard focus from the input.
+func (i *Input) Blur() {
+	i.focused = false
+}
+
 // Value returns the current input value as a string.
 func (i *Input) Value() string {
 	return string(i.value)
+}
+
+// Focused reports whether the input currently holds keyboard focus.
+func (i *Input) Focused() bool {
+	return i.focused
 }
 
 // SetValue sets the input value.
