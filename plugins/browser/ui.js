@@ -187,6 +187,20 @@ export function mount(container, ctx) {
     status.textContent = s
     status.style.display = s ? '' : 'none'
   }
+  // The host bar's status dot: title → dot → slot, so the dot is the slot's
+  // left sibling, shape-guarded like terminal and apps (ctx carries no dot —
+  // the host hands the slot and the module derives its neighbor). Green only
+  // from the first drawn frame (the screencast being ENABLED is not
+  // user-facing — the same ruling as the status text), red on channel death,
+  // gray while probing or idle. A missing host bar (bare harnesses) = no-op.
+  const dotEl = ctx.headerSlot ? ctx.headerSlot().previousElementSibling : null
+  const dot = dotEl && dotEl.classList.contains('rounded-full') ? dotEl : null
+  let liveShown = false
+  const paintDot = (color, title) => {
+    if (!dot) return
+    dot.style.background = color
+    dot.title = title
+  }
 
   // Input.* helpers — every dispatch is session-scoped and dropped while
   // detached (frames would land on the wrong or no target).
@@ -198,6 +212,10 @@ export function mount(container, ctx) {
 
   const drawFrame = (base64, metadata) => {
     setStatus('')
+    if (!liveShown) {
+      liveShown = true
+      paintDot('var(--color-green)', 'Connected')
+    }
     // Recorded even when bitmap decode is unavailable: input mapping
     // depends on the remote size, not on drawing.
     if (metadata.deviceWidth) devW = metadata.deviceWidth
@@ -365,6 +383,8 @@ export function mount(container, ctx) {
     channel.setOnClose(() => {
       if (disposed) return
       session = null
+      liveShown = false
+      paintDot('var(--color-red)', 'Disconnected')
       setStatus('disconnected — reopen the card')
     })
 
@@ -452,6 +472,8 @@ export function mount(container, ctx) {
         })
     const enterIdle = (label = 'browser not running') => {
       if (disposed) return
+      liveShown = false
+      paintDot('', '')
       setStatus(label)
       // A failed probe re-enters here and must re-arm the timer, or the
       // loop dies after one probe and a late chromium never gets picked up.
