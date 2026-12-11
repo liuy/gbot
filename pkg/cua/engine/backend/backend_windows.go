@@ -9,6 +9,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"runtime/debug"
 	"sync"
 	"time"
 
@@ -178,6 +179,21 @@ func (b *windowsBackend) CaptureWindow(hwnd uint64) (engine.Image, error) {
 	}
 	ch := make(chan captured, 1)
 	go func() {
+		// guardTool recovers the tool handler's goroutine, but the capture
+		// runs on its own (the budget select needs that), so a capture-side
+		// panic — the LazyProc wrong-DLL class — would otherwise exit the
+		// process (2026-12-11 daemon death). Surface it as a tool error.
+		defer func() {
+			if r := recover(); r != nil {
+				// The stack is the point: the LazyProc wrong-DLL class is only
+				// diagnosable from the frame that panicked (guardTool's shape).
+				slog.Error("window capture panic", "hwnd", fmt.Sprintf("0x%x", hwnd), "panic", r, "stack", string(debug.Stack()))
+				select {
+				case ch <- captured{engine.Image{}, fmt.Errorf("window capture panicked for hwnd 0x%x: %v", hwnd, r)}:
+				default:
+				}
+			}
+		}()
 		pix, w, h, _, occluded, err := capture.CaptureWindow(hwnd)
 		// the get_window_state tool reads the refusal text; occlusion rides the pixels path
 		_ = occluded

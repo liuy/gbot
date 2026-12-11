@@ -39,8 +39,12 @@ var (
 	procGetSystemMetrics       = user32.NewProc("GetSystemMetrics")
 	procGetWindowLongPtrW      = user32.NewProc("GetWindowLongPtrW")
 	procGetAncestor            = user32.NewProc("GetAncestor")
-	procEnumDisplayMonitors    = gdi32.NewProc("EnumDisplayMonitors")
-	procDwmGetWindowAttribute  = dwmapi.NewProc("DwmGetWindowAttribute")
+	// EnumDisplayMonitors is a USER32 export, not GDI32 — a wrong DLL here
+	// once panicked the LazyProc lookup inside the screen-region fallback
+	// and killed the daemon (2026-12-11: capturing a Windows Terminal-hosted
+	// console window, the only path that reaches monitorBounds).
+	procEnumDisplayMonitors   = user32.NewProc("EnumDisplayMonitors")
+	procDwmGetWindowAttribute = dwmapi.NewProc("DwmGetWindowAttribute")
 )
 
 const (

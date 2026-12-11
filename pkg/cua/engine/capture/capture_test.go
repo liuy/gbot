@@ -202,3 +202,19 @@ func TestCapture_Screen(t *testing.T) {
 		t.Fatalf("scale factor = %v", scale)
 	}
 }
+
+// monitorBounds is the screen-region fallback's monitor walk — the only
+// EnumDisplayMonitors caller, so it is the test that pins the proc's DLL
+// (a gdi32 mis-binding panicked the LazyProc lookup and killed the daemon
+// on the first DirectComposition capture, 2026-12-11).
+func TestCapture_MonitorBounds(t *testing.T) {
+	ms := monitorBounds()
+	if len(ms) == 0 {
+		t.Fatal("monitorBounds returned no monitors: EnumDisplayMonitors unusable on this session")
+	}
+	for i, b := range ms {
+		if b[2] <= b[0] || b[3] <= b[1] {
+			t.Fatalf("monitor %d has empty bounds %v", i, b)
+		}
+	}
+}
