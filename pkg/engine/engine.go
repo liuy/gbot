@@ -3108,33 +3108,6 @@ func (e *Engine) callLLM(ctx context.Context, systemPrompt string) (*types.Messa
 	blockStopped := make(map[int]bool)
 
 	for event := range streamCh {
-		select {
-		case <-ctx.Done():
-			// Source: query.ts Stage 2+3 — streaming interrupted:
-			// 1. Generate synthetic tool_results for ALL tool_use blocks.
-			//    ExecuteAll never runs after mid-stream abort, so even started tools
-			//    need synthetic results to prevent orphaned tool_use blocks.
-			// 2. Append partial assistant message for conversation consistency
-			e.emitCloseEventsForOpenBlocks(contentBlocks, blockStopped, thinkingStart)
-			var orphanedBlocks []types.ContentBlock
-			if streamingExecutor != nil {
-				orphanedBlocks = SyntheticToolResultsForBlocks(
-					contentBlocks, nil, AbortReasonStreamingFallback)
-				streamingExecutor.Discard()
-			}
-			if len(contentBlocks) > 0 {
-				intMsg := types.NewAssistantMessage(contentBlocks)
-				intMsg.Model = model
-				intMsg.StopReason = stopReason
-				e.appendMessage(intMsg)
-				if len(orphanedBlocks) > 0 {
-					e.appendMessage(types.NewUserMessage(orphanedBlocks))
-				}
-			}
-			return nil, nil, ShouldAbort(ctx, "streaming")
-		default:
-		}
-
 		if event.Error != nil {
 			e.logger.Error("stream event error", "error", event.Error)
 			// Match ctx.Done() path: generate synthetic tool_results for
@@ -3167,8 +3140,8 @@ func (e *Engine) callLLM(ctx context.Context, systemPrompt string) (*types.Messa
 				usage = event.Message.Usage
 				// message_start usage is often all-zero across providers.
 				// Real usage arrives in message_delta (stop_reason + final counts).
-				// ctx-cancelled paths set Usage: nil on the message because
-				// message_delta never fired — see the two interrupt blocks below.
+				// The abort exits store a partial message with Usage: nil: only the
+				// normal return carries the turn's ledger (see the interrupt blocks below).
 			}
 
 		case "content_block_start":
@@ -3385,6 +3358,55 @@ func (e *Engine) callLLM(ctx context.Context, systemPrompt string) (*types.Messa
 		case "ping":
 			// Keepalive
 		}
+
+		// Abort checkpoint: evaluated only after the event just read is handled.
+		// The gate lives inside the ctx.Done case, not outside the select: gate
+		// and select are two separate observations, and a consumer descheduled
+		// between them sees an empty buffer at the gate and a filled one (plus a
+		// fired cancel) at the select — aborting there discards delivered events,
+		// the exact bug this checkpoint moved to fix. Inside the case the check
+		// is atomic with the abort: cancelled while events are still buffered or
+		// the stream already completed → loop back and handle them first.
+		// Running the check ahead of the handle step discarded the rest of the
+		// buffer whenever a cancel landed between two reads: under load that
+		// threw away a message_delta + message_stop pair the provider had
+		// already sent, and the Stage 18 exit (turn_end + usage) degraded into an
+		// abort with an empty ledger. TS has no pre-handle check at all:
+		// claude.ts:1940 handles every part its iterator yields and query.ts:1015
+		// is the single post-streaming abort point. The checkpoint is kept for
+		// what TS gets from its iterator instead: a producer that holds the
+		// channel open after the cancel must not park the query.
+		select {
+		case <-ctx.Done():
+			if !streamComplete && len(streamCh) == 0 {
+				// Source: query.ts Stage 2+3 — streaming interrupted:
+				// 1. Generate synthetic tool_results for ALL tool_use blocks.
+				//    ExecuteAll never runs after mid-stream abort, so even started tools
+				//    need synthetic results to prevent orphaned tool_use blocks.
+				// 2. Append partial assistant message for conversation consistency
+				e.emitCloseEventsForOpenBlocks(contentBlocks, blockStopped, thinkingStart)
+				var orphanedBlocks []types.ContentBlock
+				if streamingExecutor != nil {
+					orphanedBlocks = SyntheticToolResultsForBlocks(
+						contentBlocks, nil, AbortReasonStreamingFallback)
+					streamingExecutor.Discard()
+				}
+				if len(contentBlocks) > 0 {
+					intMsg := types.NewAssistantMessage(contentBlocks)
+					intMsg.Model = model
+					intMsg.StopReason = stopReason
+					e.appendMessage(intMsg)
+					if len(orphanedBlocks) > 0 {
+						e.appendMessage(types.NewUserMessage(orphanedBlocks))
+					}
+				}
+				return nil, nil, ShouldAbort(ctx, "streaming")
+			}
+			// Cancelled but events are still buffered or the stream already
+			// completed: fall through, loop back, and handle them first — the
+			// checkpoint re-runs after the next handled event.
+		default:
+		}
 	}
 
 	if hasContent && len(contentBlocks) == 0 {
@@ -3403,7 +3425,7 @@ func (e *Engine) callLLM(ctx context.Context, systemPrompt string) (*types.Messa
 	//
 	// Go channel semantics create a control flow gap: when ctx is cancelled,
 	// the provider closes streamCh, causing for-range to exit naturally
-	// without triggering the select <-ctx.Done() guard inside the loop.
+	// without reaching the abort checkpoint, which only runs after an event is handled.
 	if !streamComplete {
 		if ctx.Err() != nil {
 			// User cancelled — provider closed channel after detecting ctx cancellation.

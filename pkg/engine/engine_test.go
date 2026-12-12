@@ -9485,9 +9485,11 @@ func TestPostStreamAbortQueryEndUsage(t *testing.T) {
 	// The stream completes (message_stop) but stays open, so the abort is first
 	// observed by the post-streaming check, not by callLLM itself.
 	hang := make(chan struct{})
+	entered := make(chan struct{})
 	mp.responses = append(mp.responses, mockResponse{
-		events: toolUseStreamEventsWithUsage("m", "tu_1", "Slow", `{}`, distinctUsage),
-		hang:   hang,
+		events:  toolUseStreamEventsWithUsage("m", "tu_1", "Slow", `{}`, distinctUsage),
+		hang:    hang,
+		entered: entered,
 	})
 	ec := newEventCollector()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -9518,6 +9520,10 @@ func TestPostStreamAbortQueryEndUsage(t *testing.T) {
 	// guaranteed to land after Discard() has run.
 	go func() {
 		<-started
+		// The provider must have parked before the cancel: until then it can
+		// sit between two sends, and a cancel that lands before message_stop
+		// reaches the buffer aborts a stream that is genuinely incomplete.
+		<-entered
 		cancel()
 		close(hang)
 	}()
@@ -9561,6 +9567,91 @@ func TestPostStreamAbortQueryEndUsage(t *testing.T) {
 		default:
 			runtime.Gosched()
 		}
+	}
+}
+
+// TestBufferedTailAbortQueryEndUsage pins the Stage 18 contract for the
+// interleaving load produces: the whole reply, message_delta and message_stop
+// included, is already in the channel buffer when the cancel lands. Those
+// events were received and billed, so callLLM must still handle them and
+// return the completed turn (turn_end and the full usage on query_end) instead
+// of taking the in-stream abort with an empty ledger.
+func TestBufferedTailAbortQueryEndUsage(t *testing.T) {
+	t.Parallel()
+
+	mp := &mockProvider{}
+	hang := make(chan struct{})
+	entered := make(chan struct{})
+	mp.responses = append(mp.responses, mockResponse{
+		events:  toolUseStreamEventsWithUsage("m", "tu_1", "Read", `{}`, distinctUsage),
+		hang:    hang,
+		entered: entered,
+	})
+	hold := newEventHoldDispatcher(types.EventToolStart)
+	var toolRuns atomic.Int32
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	eng := New(&Params{
+		Provider: mp, Model: "m", Logger: silentLogger(), Dispatcher: hold,
+		ToolsProvider: func() map[string]tool.Tool {
+			return map[string]tool.Tool{"Read": &mockTool{name: "Read", enabled: true,
+				callFn: func(context.Context, json.RawMessage, *tool.ToolUseContext) (*tool.ToolResult, error) {
+					toolRuns.Add(1)
+					return &tool.ToolResult{Data: "ran"}, nil
+				}}}
+		},
+	})
+	unhold := sync.OnceFunc(func() { close(hold.release) })
+	t.Cleanup(func() { unhold(); eng.Close() })
+
+	done := make(chan QueryResult, 1)
+	go func() { done <- eng.QuerySync(ctx, "go", "") }()
+	// The loop is parked on the tool_use block; every later event is buffered.
+	select {
+	case <-hold.hit:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the stream loop never dispatched tool_start")
+	}
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the provider never parked after sending its reply")
+	}
+	cancel()
+	close(hang)
+	unhold()
+	res := <-done
+
+	var abortErr *AbortError
+	if !errors.As(res.Error, &abortErr) {
+		t.Fatalf("res.Error = %v (%T), want *AbortError", res.Error, res.Error)
+	}
+	if abortErr.Phase != "streaming" {
+		t.Errorf("AbortError.Phase = %q, want \"streaming\"", abortErr.Phase)
+	}
+	end := singleQueryEnd(t, hold.eventCollector)
+	checkUsagePayload(t, "buffered-tail abort query_end", end.Usage, distinctUsageEvent)
+	if end.Error == nil {
+		t.Error("query_end carries no abort error")
+	}
+	if res.TotalUsage != (types.Usage{InputTokens: 100, OutputTokens: 7, CacheReadInputTokens: 30, CacheCreationInputTokens: 11}) {
+		t.Errorf("QueryResult.TotalUsage = %+v, want the accumulated usage", res.TotalUsage)
+	}
+	if n := len(hold.FindEvents(types.EventTurnEnd)); n != 1 {
+		t.Errorf("%d turn_end events, want exactly 1 before the abort query_end", n)
+	}
+	if n := toolRuns.Load(); n != 0 {
+		t.Errorf("tool call ran %d time(s) after the cancel, want 0: a tool_use block read after the cancel only gets its synthetic result", n)
+	}
+	if got := messageRoles(res.Messages); got != "[0]user[1]assistant[2]user" {
+		t.Fatalf("messages = %s, want the query, the tool_use assistant and its synthetic tool_result", got)
+	}
+	synth := res.Messages[2]
+	if len(synth.Content) != 1 || synth.Content[0].Type != types.ContentTypeToolResult || synth.Content[0].ToolUseID != "tu_1" {
+		t.Fatalf("synthetic message = %+v, want a tool_result for tu_1", synth.Content)
+	}
+	if !synth.Content[0].IsError {
+		t.Errorf("synthetic tool_result for tu_1 is not flagged as error: %+v", synth.Content[0])
 	}
 }
 
@@ -12623,6 +12714,11 @@ func TestRunTurns_PostToolAbortCarriesUsage(t *testing.T) {
 	mp.addResponse(fullUsageToolUseEvents("m", "tu_ab1", "Read", `{"path":"/tmp/a"}`, types.Usage{
 		InputTokens: 11, OutputTokens: 7, CacheReadInputTokens: 5, CacheCreationInputTokens: 3,
 	}), nil)
+	// hang + entered: the provider parks after its last send, and entered
+	// closes once the whole reply is in the channel buffer.
+	mp.responses[0].hang = make(chan struct{})
+	entered := make(chan struct{})
+	mp.responses[0].entered = entered
 	eng := New(&Params{
 		Provider: mp, Model: "m", Dispatcher: gate, Logger: silentLogger(),
 		ToolsProvider: func() map[string]tool.Tool {
@@ -12636,20 +12732,20 @@ func TestRunTurns_PostToolAbortCarriesUsage(t *testing.T) {
 	done := make(chan QueryResult, 1)
 	go func() { done <- eng.QuerySync(ctx, "q", "") }()
 	<-inTool
-	// The tool started mid-stream; wait for the usage event (stream tail)
-	// before cancelling so the abort lands after the ledger. This NARROWS
-	// the race window ~an order of magnitude (the old window spanned
-	// executor spawn → tool wakeup → cancel; this one is only the
-	// [message_delta → message_stop) preemption gap before the ctx check
-	// in callLLM's loop) — it cannot close it: EventUsage is the last
-	// observable signal before message_stop, so a GC stop-the-world in
-	// that gap can still abort the stream with a zero ledger. If this
-	// recurs, the structural fix is an engine-observable stream-completion
-	// signal, which is a production change.
+	// The cancel must land after the ledger: EventUsage is the last observable
+	// signal before message_stop, and entered guarantees message_stop itself is
+	// already in the buffer. callLLM handles every buffered event before it
+	// looks at the cancel, so a complete reply in the buffer always leaves via
+	// Stage 18 with the turn's usage on query_end.
 	select {
 	case <-gate.ch:
 	case <-time.After(5 * time.Second):
 		t.Fatal("usage event never arrived before timeout")
+	}
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the provider never parked after sending its reply")
 	}
 	cancel()
 	close(release)
@@ -13362,6 +13458,31 @@ func (d *askDenyingDispatcher) Dispatch(event types.QueryEvent) {
 	d.eventCollector.Dispatch(event)
 }
 
+// eventHoldDispatcher parks the engine's stream loop inside the first
+// dispatch of typ until release closes: the only seam that holds callLLM
+// between two events while a test cancels around it.
+type eventHoldDispatcher struct {
+	*eventCollector
+	typ     types.QueryEventType
+	hit     chan struct{}
+	release chan struct{}
+	armed   atomic.Bool
+}
+
+func newEventHoldDispatcher(typ types.QueryEventType) *eventHoldDispatcher {
+	d := &eventHoldDispatcher{eventCollector: newEventCollector(), typ: typ, hit: make(chan struct{}), release: make(chan struct{})}
+	d.armed.Store(true)
+	return d
+}
+
+func (d *eventHoldDispatcher) Dispatch(event types.QueryEvent) {
+	if event.Type == d.typ && d.armed.CompareAndSwap(true, false) {
+		close(d.hit)
+		<-d.release
+	}
+	d.eventCollector.Dispatch(event)
+}
+
 // partialThenHangToolUseEvents streams a tool_use to completion (with model +
 // stop_reason set), then holds the stream open until the test cancels.
 func partialThenHangToolUseEvents(model, toolID, toolName, input string) ([]llm.StreamEvent, chan struct{}) {
@@ -13377,9 +13498,16 @@ func partialThenHangToolUseEvents(model, toolID, toolName, input string) ([]llm.
 	}, hang
 }
 
-// TestCallLLM_CtxCancelMidStream_AppendsPartialAndSynthetics pins the in-loop
-// ctx.Done path: the partial assistant is stored with the streamed model and
-// stop reason, and the started tool_use gets a synthetic error result.
+// TestCallLLM_CtxCancelMidStream_AppendsPartialAndSynthetics pins the abort
+// cleanup callLLM applies with the stream incomplete. Its script hangs without
+// message_stop, so the exit is picked by scheduling: the in-loop checkpoint or
+// the post-loop check. Both run the shared cleanup — close events for open
+// blocks, the partial assistant stored with the streamed model and stop
+// reason, and a synthetic error tool_result for the started tool_use; the
+// post-loop exit additionally flushes the unclosed text block's content
+// (engine.go:3390-3400), which is why this test asserts roles and
+// metadata, not text content.
+// TestCallLLM_InLoopAbortHeldOpenStream is the deterministic in-loop pin.
 func TestCallLLM_CtxCancelMidStream_AppendsPartialAndSynthetics(t *testing.T) {
 	t.Parallel()
 
@@ -13427,6 +13555,216 @@ func TestCallLLM_CtxCancelMidStream_AppendsPartialAndSynthetics(t *testing.T) {
 	}
 	if !strings.Contains(string(synth.Content[0].Content), "discarded") {
 		t.Errorf("synthetic tool_result = %s, want the streaming-fallback error text", string(synth.Content[0].Content))
+	}
+}
+
+// TestCallLLM_InLoopAbortHeldOpenStream pins the in-loop abort checkpoint with
+// a producer that keeps the channel open: once the cancel is in effect,
+// nothing is buffered and no message_stop arrived, callLLM must return without
+// waiting for a close that never comes. The cancel lands with the loop parked
+// right after message_delta is handled, so the partial assistant carries its
+// stop reason and the usage event is on the wire.
+func TestCallLLM_InLoopAbortHeldOpenStream(t *testing.T) {
+	t.Parallel()
+
+	mp := &testProvider{}
+	// Unbuffered: a send returns only once callLLM has taken the event.
+	ch := make(chan llm.StreamEvent)
+	mp.addChannelResponse(ch)
+
+	probe := newGatedProbeTool("Read")
+	probe.started = make(chan struct{})
+	hold := newEventHoldDispatcher(types.EventUsage)
+	eng := New(&Params{
+		Provider: mp, Model: "m", Logger: silentLogger(), Dispatcher: hold,
+		ToolsProvider: func() map[string]tool.Tool { return map[string]tool.Tool{"Read": probe} },
+	})
+	unhold := sync.OnceFunc(func() { close(hold.release) })
+	t.Cleanup(func() { unhold(); eng.Close() })
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	queryDone := make(chan struct{})
+	finishProducer := sync.OnceFunc(func() { close(queryDone) })
+	go func() {
+		defer close(ch)
+		ch <- llm.StreamEvent{Type: "message_start", Message: &llm.MessageStart{Model: "inloop-model", Usage: types.Usage{InputTokens: 4}}}
+		ch <- llm.StreamEvent{Type: "content_block_start", Index: 0, ContentBlock: &types.ContentBlock{Type: types.ContentTypeThinking}}
+		ch <- llm.StreamEvent{Type: "content_block_delta", Index: 0, Delta: &llm.StreamDelta{Type: "thinking_delta", Thinking: "mid"}}
+		ch <- llm.StreamEvent{Type: "content_block_start", Index: 1, ContentBlock: &types.ContentBlock{Type: types.ContentTypeToolUse, ID: "tu_il1", Name: "Read"}}
+		ch <- llm.StreamEvent{Type: "content_block_delta", Index: 1, Delta: &llm.StreamDelta{Type: "input_json_delta", PartialJSON: `{}`}}
+		ch <- llm.StreamEvent{Type: "content_block_stop", Index: 1}
+		// Sent while the cancel is still pending: the loop handles it and
+		// parks in the usage dispatch, where the test takes over.
+		ch <- llm.StreamEvent{Type: "message_delta", DeltaMsg: &llm.MessageDelta{StopReason: "tool_use"}, Usage: &types.Usage{OutputTokens: 2}}
+		// The stream outlives the query: only the checkpoint can end it.
+		<-queryDone
+	}()
+
+	done := make(chan QueryResult, 1)
+	go func() { done <- eng.QuerySync(ctx, "q", "") }()
+	select {
+	case <-probe.started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the tool never started")
+	}
+	select {
+	case <-hold.hit:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the stream loop never dispatched the usage event")
+	}
+	// Every checkpoint the loop already passed saw a live context; the next
+	// one runs right after message_delta is handled, with this cancel in effect.
+	cancel()
+	unhold()
+	var res QueryResult
+	select {
+	case res = <-done:
+	case <-time.After(10 * time.Second):
+		finishProducer()
+		t.Fatal("callLLM is still parked on the open stream after the cancel: the in-loop abort checkpoint did not fire")
+	}
+	finishProducer()
+
+	abortErr, ok := errors.AsType[*AbortError](res.Error)
+	if !ok {
+		t.Fatalf("error = %v (%T), want the abort error", res.Error, res.Error)
+	}
+	if abortErr.Phase != "streaming" {
+		t.Errorf("AbortError.Phase = %q, want \"streaming\"", abortErr.Phase)
+	}
+	if n := len(hold.FindEvents(types.EventThinkingEnd)); n != 1 {
+		t.Errorf("%d thinking_end events, want exactly 1 (the open thinking block's close event)", n)
+	}
+	if n := len(hold.FindEvents(types.EventUsage)); n != 1 {
+		t.Errorf("%d usage events, want exactly 1 (the message_delta handled before the abort)", n)
+	}
+	if got := messageRoles(res.Messages); got != "[0]user[1]assistant[2]user" {
+		t.Fatalf("messages = %s, want the query, the partial assistant and the synthetic tool_results", got)
+	}
+	partial := res.Messages[1]
+	if partial.Model != "inloop-model" {
+		t.Errorf("partial assistant Model = %q, want the streamed model", partial.Model)
+	}
+	if partial.StopReason != "tool_use" {
+		t.Errorf("partial assistant StopReason = %q, want the streamed one", partial.StopReason)
+	}
+	synth := res.Messages[2]
+	if len(synth.Content) != 1 || synth.Content[0].Type != types.ContentTypeToolResult || synth.Content[0].ToolUseID != "tu_il1" {
+		t.Fatalf("synthetic message = %+v, want a tool_result for tu_il1", synth.Content)
+	}
+	if !strings.Contains(string(synth.Content[0].Content), "discarded") {
+		t.Errorf("synthetic tool_result = %s, want the streaming-fallback error text", string(synth.Content[0].Content))
+	}
+	assertNoToolEndAfterRelease(t, hold.eventCollector, probe, "tu_il1")
+}
+
+// TestCallLLM_InLoopAbortBeforeContentAppendsNothing pins the empty-history
+// side of the in-loop abort: a cancel observed before any content block
+// arrives must leave history untouched, with no empty assistant message.
+func TestCallLLM_InLoopAbortBeforeContentAppendsNothing(t *testing.T) {
+	t.Parallel()
+
+	mp := &testProvider{}
+	ch := make(chan llm.StreamEvent)
+	mp.addChannelResponse(ch)
+	ec := newEventCollector()
+	eng := New(&Params{Provider: mp, Model: "m", Logger: silentLogger(), Dispatcher: ec})
+	t.Cleanup(func() { eng.Close() })
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	queryDone := make(chan struct{})
+	go func() {
+		defer close(ch)
+		ch <- llm.StreamEvent{Type: "message_start", Message: &llm.MessageStart{Model: "m", Usage: types.Usage{InputTokens: 4}}}
+		cancel()
+		// The keepalive is read with the cancel already in effect: handling it
+		// is what hands control to the checkpoint.
+		select {
+		case ch <- llm.StreamEvent{Type: "ping"}:
+		case <-queryDone:
+			return
+		}
+		<-queryDone
+	}()
+
+	done := make(chan QueryResult, 1)
+	go func() { done <- eng.QuerySync(ctx, "q", "") }()
+	var res QueryResult
+	select {
+	case res = <-done:
+	case <-time.After(10 * time.Second):
+		close(queryDone)
+		t.Fatal("callLLM is still parked on the open stream after the cancel: the in-loop abort checkpoint did not fire")
+	}
+	close(queryDone)
+
+	if _, ok := errors.AsType[*AbortError](res.Error); !ok {
+		t.Fatalf("error = %v (%T), want the abort error", res.Error, res.Error)
+	}
+	if got := messageRoles(res.Messages); got != "[0]user" {
+		t.Fatalf("messages = %s, want only the user query: an abort before any content appends no assistant message", got)
+	}
+}
+
+// TestCallLLM_InLoopAbortTextOnly_PartialStored pins the text-only shape of the
+// in-loop abort: the open text block gets its close event and the partial
+// assistant is stored, with no synthetic user message (no tool_use exists).
+// The block's text content is deliberately not asserted: this producer holds
+// the channel open, so only the in-loop exit is reachable, and that exit skips
+// the post-loop unclosed-text flush (engine.go:3390-3400) that
+// would move "Hel" into the stored block. Roles, model and text_end are the
+// deterministic surface of this exit.
+func TestCallLLM_InLoopAbortTextOnly_PartialStored(t *testing.T) {
+	t.Parallel()
+
+	mp := &testProvider{}
+	ch := make(chan llm.StreamEvent)
+	mp.addChannelResponse(ch)
+	ec := newEventCollector()
+	eng := New(&Params{Provider: mp, Model: "m", Logger: silentLogger(), Dispatcher: ec})
+	t.Cleanup(func() { eng.Close() })
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	queryDone := make(chan struct{})
+	go func() {
+		defer close(ch)
+		ch <- llm.StreamEvent{Type: "message_start", Message: &llm.MessageStart{Model: "text-model", Usage: types.Usage{InputTokens: 4}}}
+		ch <- llm.StreamEvent{Type: "content_block_start", Index: 0, ContentBlock: &types.ContentBlock{Type: types.ContentTypeText}}
+		ch <- llm.StreamEvent{Type: "content_block_delta", Index: 0, Delta: &llm.StreamDelta{Type: "text_delta", Text: "Hel"}}
+		cancel()
+		select {
+		case ch <- llm.StreamEvent{Type: "ping"}:
+		case <-queryDone:
+			return
+		}
+		<-queryDone
+	}()
+
+	done := make(chan QueryResult, 1)
+	go func() { done <- eng.QuerySync(ctx, "q", "") }()
+	var res QueryResult
+	select {
+	case res = <-done:
+	case <-time.After(10 * time.Second):
+		close(queryDone)
+		t.Fatal("callLLM is still parked on the open stream after the cancel: the in-loop abort checkpoint did not fire")
+	}
+	close(queryDone)
+
+	if _, ok := errors.AsType[*AbortError](res.Error); !ok {
+		t.Fatalf("error = %v (%T), want the abort error", res.Error, res.Error)
+	}
+	if got := messageRoles(res.Messages); got != "[0]user[1]assistant" {
+		t.Fatalf("messages = %s, want only the user query and the partial assistant", got)
+	}
+	if res.Messages[1].Model != "text-model" {
+		t.Errorf("partial assistant Model = %q, want the streamed model", res.Messages[1].Model)
+	}
+	if n := len(ec.FindEvents(types.EventTextEnd)); n != 1 {
+		t.Errorf("%d text_end events, want exactly 1 (the open text block's close event)", n)
 	}
 }
 
@@ -13817,11 +14155,15 @@ func TestCallLLM_InterruptedStreamErrorFields(t *testing.T) {
 type gatedProbeTool struct {
 	mockTool
 	release chan struct{}
+	started chan struct{} // optional: closed when Call begins
 }
 
 func newGatedProbeTool(name string) *gatedProbeTool {
 	t := &gatedProbeTool{name: name, enabled: true, release: make(chan struct{})}
 	t.callFn = func(_ context.Context, _ json.RawMessage, _ *tool.ToolUseContext) (*tool.ToolResult, error) {
+		if t.started != nil {
+			close(t.started)
+		}
 		<-t.release
 		return &tool.ToolResult{Data: "late"}, nil
 	}
