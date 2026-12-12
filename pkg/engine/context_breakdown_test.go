@@ -16,6 +16,7 @@ import (
 	"github.com/liuy/gbot/pkg/context"
 	"github.com/liuy/gbot/pkg/mcp"
 	"github.com/liuy/gbot/pkg/memory/long"
+	"github.com/liuy/gbot/pkg/skills"
 	"github.com/liuy/gbot/pkg/tool"
 	agenttool "github.com/liuy/gbot/pkg/tool/agent"
 	"github.com/liuy/gbot/pkg/types"
@@ -3809,5 +3810,45 @@ func TestCB_AttachmentTiesKeepInsertionOrder(t *testing.T) {
 	want := []AttachmentByType{{Name: "zeta", Tokens: tk}, {Name: "alpha", Tokens: tk}}
 	if got := bd.MessageBreakdown.AttachmentsByType; !slices.Equal(got, want) {
 		t.Errorf("AttachmentsByType = %v, want tie order %v", got, want)
+	}
+}
+
+// The context panel labels each skill with its true source (bundled renders
+// "built-in", matching the agents panel). 2026-12-12: every line was
+// hardcoded "plugin", so bundled cua/goal showed as plugin on Windows.
+func TestBuildDetails_SkillSourcesFromRegistry(t *testing.T) {
+	tmpDir := t.TempDir()
+	t.Setenv("HOME", tmpDir)
+	skillDir := filepath.Join(tmpDir, ".gbot", "skills", "apps-automation")
+	if err := os.MkdirAll(skillDir, 0o755); err != nil {
+		t.Fatalf("create user skill dir: %v", err)
+	}
+	skillMD := "---\ndescription: Operate connected SaaS apps\n---\nbody\n"
+	if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte(skillMD), 0o644); err != nil {
+		t.Fatalf("write user SKILL.md: %v", err)
+	}
+
+	e := newTestEngineForBreakdown(t)
+	reg := skills.NewRegistry(t.TempDir())
+	if err := reg.Load(); err != nil {
+		t.Fatalf("registry load: %v", err)
+	}
+	e.sharedDeps = &SharedDeps{SkillReg: reg} // breakdown reads sharedDeps, not slash-dispatch skillReg
+
+	listing := "- goal: Plan-Execute-Review orchestrator\n- apps-automation: Operate connected SaaS apps"
+	ds := e.buildDetails(nil, nil, nil, listing, nil, nil, nil)
+
+	if len(ds.skills) != 2 {
+		t.Fatalf("skills = %d entries, want 2: %+v", len(ds.skills), ds.skills)
+	}
+	sourceOf := map[string]string{}
+	for _, s := range ds.skills {
+		sourceOf[s.Source] += s.Name + " | "
+	}
+	if !strings.Contains(sourceOf["built-in"], "goal") {
+		t.Errorf("bundled skill not labelled built-in: %v", sourceOf)
+	}
+	if !strings.Contains(sourceOf["user"], "apps-automation") {
+		t.Errorf("user skill not labelled user: %v", sourceOf)
 	}
 }

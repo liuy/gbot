@@ -1023,16 +1023,37 @@ func (e *Engine) buildDetails(
 		})
 	}
 
-	// Skills (one entry per line in the skill listing).
+	// Skills (one entry per line in the skill listing). The true source comes
+	// from the registry entry matching the line's skill name — bundled
+	// renders "built-in" to match the agents panel; unattributable lines
+	// keep the legacy "plugin" label.
+	skillSources := map[string]string{}
+	if e.sharedDeps != nil && e.sharedDeps.SkillReg != nil {
+		for _, sc := range e.sharedDeps.SkillReg.GetAllSkills() {
+			skillSources[sc.Name] = string(sc.Source)
+		}
+	}
 	if skillListing != "" {
 		for line := range strings.SplitSeq(skillListing, "\n") {
 			line = strings.TrimSpace(line)
 			if line == "" {
 				continue
 			}
+			name := strings.TrimPrefix(line, "- ")
+			if idx := strings.Index(name, ": "); idx >= 0 {
+				name = name[:idx]
+			}
+			source := "plugin"
+			if sc, ok := skillSources[name]; ok {
+				if sc == string(types.SkillSourceBundled) {
+					source = "built-in"
+				} else {
+					source = sc
+				}
+			}
 			ds.skills = append(ds.skills, SkillDetail{
 				Name:   line,
-				Source: "plugin",
+				Source: source,
 				Tokens: e.EstimateTokensCalibrated(line),
 			})
 		}
