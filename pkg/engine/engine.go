@@ -2922,6 +2922,25 @@ func (e *Engine) emitCloseEventsForOpenBlocks(contentBlocks []types.ContentBlock
 	}
 }
 
+// flushUnstoppedText moves streamed text that never received a
+// content_block_stop into its open block, so EVERY abort exit stores what the
+// provider actually generated instead of an empty block. The in-loop
+// checkpoint and the post-loop exit were unequal here until 2026-12-12.
+func flushUnstoppedText(contentBlocks []types.ContentBlock, currentText *strings.Builder, hasContent bool) []types.ContentBlock {
+	if hasContent && len(contentBlocks) == 0 {
+		return append(contentBlocks, types.NewTextBlock(currentText.String()))
+	}
+	if currentText.Len() > 0 {
+		for i := range contentBlocks {
+			if contentBlocks[i].Type == types.ContentTypeText && contentBlocks[i].Text == "" {
+				contentBlocks[i].Text = currentText.String()
+				break
+			}
+		}
+	}
+	return contentBlocks
+}
+
 func (e *Engine) callLLM(ctx context.Context, systemPrompt string) (*types.Message, *StreamingToolExecutor, error) {
 	e.refreshTools()
 
@@ -3391,6 +3410,7 @@ func (e *Engine) callLLM(ctx context.Context, systemPrompt string) (*types.Messa
 						contentBlocks, nil, AbortReasonStreamingFallback)
 					streamingExecutor.Discard()
 				}
+				contentBlocks = flushUnstoppedText(contentBlocks, &currentText, hasContent)
 				if len(contentBlocks) > 0 {
 					intMsg := types.NewAssistantMessage(contentBlocks)
 					intMsg.Model = model
@@ -3409,17 +3429,7 @@ func (e *Engine) callLLM(ctx context.Context, systemPrompt string) (*types.Messa
 		}
 	}
 
-	if hasContent && len(contentBlocks) == 0 {
-		contentBlocks = append(contentBlocks, types.NewTextBlock(currentText.String()))
-	} else if currentText.Len() > 0 {
-		// Finalize text blocks that didn't get content_block_stop.
-		for i := range contentBlocks {
-			if contentBlocks[i].Type == types.ContentTypeText && contentBlocks[i].Text == "" {
-				contentBlocks[i].Text = currentText.String()
-				break
-			}
-		}
-	}
+	contentBlocks = flushUnstoppedText(contentBlocks, &currentText, hasContent)
 
 	// Post-loop: stream ended without message_stop — determine why.
 	//

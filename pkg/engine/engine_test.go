@@ -13710,12 +13710,10 @@ func TestCallLLM_InLoopAbortBeforeContentAppendsNothing(t *testing.T) {
 
 // TestCallLLM_InLoopAbortTextOnly_PartialStored pins the text-only shape of the
 // in-loop abort: the open text block gets its close event and the partial
-// assistant is stored, with no synthetic user message (no tool_use exists).
-// The block's text content is deliberately not asserted: this producer holds
-// the channel open, so only the in-loop exit is reachable, and that exit skips
-// the post-loop unclosed-text flush (engine.go:3390-3400) that
-// would move "Hel" into the stored block. Roles, model and text_end are the
-// deterministic surface of this exit.
+// assistant is stored WITH the streamed text — the checkpoint flushes the
+// unstopped block exactly like the post-loop exit does (2026-12-12: the two
+// exits were unequal, in-loop stored an empty block and lost billed output).
+// The producer holds the channel open, so only the in-loop exit is reachable.
 func TestCallLLM_InLoopAbortTextOnly_PartialStored(t *testing.T) {
 	t.Parallel()
 
@@ -13763,8 +13761,19 @@ func TestCallLLM_InLoopAbortTextOnly_PartialStored(t *testing.T) {
 	if res.Messages[1].Model != "text-model" {
 		t.Errorf("partial assistant Model = %q, want the streamed model", res.Messages[1].Model)
 	}
-	if n := len(ec.FindEvents(types.EventTextEnd)); n != 1 {
-		t.Errorf("%d text_end events, want exactly 1 (the open text block's close event)", n)
+	// Two text_ends: the flushed "Hel" block's close event + the interrupt
+	// block's own close (an EMPTY open block gets no close event).
+	if n := len(ec.FindEvents(types.EventTextEnd)); n != 2 {
+		t.Errorf("%d text_end events, want 2 (flushed block + interrupt block)", n)
+	}
+	var texts []string
+	for _, b := range res.Messages[1].Content {
+		if b.Type == types.ContentTypeText {
+			texts = append(texts, b.Text)
+		}
+	}
+	if len(texts) != 2 || texts[0] != "Hel" || texts[1] != types.InterruptMessage {
+		t.Errorf("stored text blocks = %q, want [Hel, %q]: the in-loop exit must flush the unstopped block like post-loop does", texts, types.InterruptMessage)
 	}
 }
 
