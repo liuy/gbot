@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
-"""Generate cmd/gbot/icon.png — the F4 '残影瞳' white-tile app icon.
+"""Generate cmd/gbot/icon.png + icon.ico — the F4 '残影瞳' transparent app icon.
 
 Pure-geometry draw with Pillow, 4x supersampled then downscaled for AA.
 Shape source-of-truth is the F4 design artifact (kept in the project-space
 artifacts dir, not this repo):
-white rounded tile + G ring (315° sweep, gap at upper right) + eye dot with
-two fading echoes (残影瞳). Re-run after any design tweak:
+transparent background + G ring (315° sweep, gap at upper right) + eye dot
+with two fading echoes (残影瞳). Transparent, not white-tiled: a white square
+block stands out against Windows titlebars/desktops, and Android launchers
+want the mark on the adaptive-icon canvas, not on an opaque card. Re-run
+after any design tweak:
     python3 scripts/gen-icon.py
 """
 import math
@@ -17,7 +20,6 @@ S = 4                      # supersample factor
 CANVAS = 1024 * S
 CX = CY = CANVAS // 2      # ring center (48,48 in 96-space)
 SCALE = CANVAS / 96.0
-TILE_RADIUS = 224 * S
 STROKE = int(10 * SCALE)   # ring stroke width
 RING_R = int(26 * SCALE)
 EYE = (int(66 * SCALE), int(44 * SCALE))
@@ -26,9 +28,10 @@ ECHO1 = (int(57 * SCALE), int(42 * SCALE), int(5 * SCALE), 0.45)
 ECHO2 = (int(48 * SCALE), int(40 * SCALE), int(3.5 * SCALE), 0.22)
 CAP_R = STROKE // 2
 
-WHITE = (255, 255, 255, 255)
-# white-tile decision (matches Android adaptive): light-theme glyph — dark ink
-# ring so the G reads on white; white ring here would vanish into the tile
+ICO_SIZES = (16, 24, 32, 48, 64, 128, 256)
+
+# glyph-only palette — the dark ink was chosen for contrast on a white tile;
+# it stays so the mark shape is untouched (only the background/alpha changed)
 INK = (34, 36, 58, 255)      # #22243A
 ACCENT = (90, 120, 232, 255)  # #5A78E8
 
@@ -40,9 +43,6 @@ def pol(cx, cy, r, deg):
 
 img = Image.new("RGBA", (CANVAS, CANVAS), (0, 0, 0, 0))
 d = ImageDraw.Draw(img)
-
-# tile
-d.rounded_rectangle((0, 0, CANVAS - 1, CANVAS - 1), radius=TILE_RADIUS, fill=WHITE)
 
 # echoes on their own alpha layer
 echo = Image.new("RGBA", (CANVAS, CANVAS), (0, 0, 0, 0))
@@ -73,6 +73,13 @@ ex, ey = EYE
 d.ellipse((ex - EYE_R, ey - EYE_R, ex + EYE_R, ey + EYE_R), fill=ACCENT)
 
 out = img.resize((1024, 1024), Image.LANCZOS)
-dst = os.path.join(os.path.dirname(__file__), "..", "cmd", "gbot", "icon.png")
-out.save(dst)
-print("wrote", os.path.normpath(dst), out.size)
+base = os.path.join(os.path.dirname(__file__), "..", "cmd", "gbot")
+png = os.path.join(base, "icon.png")
+out.save(png)
+print("wrote", os.path.normpath(png), out.size)
+
+# ICO from the same 1024 master: Pillow LANCZOS-downscales each size with
+# alpha preserved; the 96-space mark keeps ~17/96 padding so 16px stays legible
+ico = os.path.join(base, "icon.ico")
+out.save(ico, format="ICO", sizes=[(s, s) for s in ICO_SIZES])
+print("wrote", os.path.normpath(ico), ICO_SIZES)

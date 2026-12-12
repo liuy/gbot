@@ -55,8 +55,11 @@ build-windows-gui:
 		echo "NOTE: cmd/gbot windows cross-compile skipped (build on Windows for production)"
 
 # icon.ico is auto-generated from icon.png so users only maintain one file.
-# PIL generates multi-resolution ICO with proper RGBA alpha and PNG frames.
-$(CMD)icon.ico $(CMD)rsrc_windows_amd64.syso: $(CMD)icon.png scripts/gen-ico.sh
+# PIL generates multi-resolution ICO with proper RGBA alpha and PNG frames;
+# the syso embeds it into the exe so the titlebar/desktop carry the icon.
+$(CMD)icon.ico: $(CMD)icon.png scripts/gen-icon.py
+	python3 scripts/gen-icon.py
+$(CMD)rsrc_windows_amd64.syso: $(CMD)icon.ico $(CMD)gbot.manifest scripts/gen-ico.sh
 	bash scripts/gen-ico.sh
 
 # Alias for clarity when only one is wanted.
@@ -249,7 +252,11 @@ clean:
 # Linux/macOS packaging is future work.
 package: package-windows
 
-package-windows: $(CMD)icon.ico
+# The syso prerequisite (not just the ICO) is load-bearing: gen-ico.sh
+# writes both, and `go build ./cmd/gbot/` in package-wails.sh links whatever
+# syso is on disk — without it, fresh clones package an iconless exe and
+# stale checkouts silently repackage the old icon (2026-12-12 review).
+package-windows: $(CMD)rsrc_windows_amd64.syso
 	bash scripts/package-wails.sh $(VERSION)
 
 # package-android builds the self-contained Android APK. Requires Android
