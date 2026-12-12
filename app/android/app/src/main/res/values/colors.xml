@@ -7,6 +7,10 @@
     <color name="text_white">#C6C6C6</color>
     <!-- Accent -->
     <color name="accent_blue">#448AFF</color>
+    <!-- Android 16+ notification shade renders the adaptive icon itself;
+         a transparent background gets a system dark tile and the INK ring
+         vanishes on it — the background must be a solid brand color. -->
+    <color name="ic_launcher_bg">#FFFFFF</color>
     <color name="accent_purple">#7C4DFF</color>
     <!-- Splash colors must byte-match the WUI palette or the splash-to-page
          transition flashes a visible seam. Keep in sync with index.css. -->

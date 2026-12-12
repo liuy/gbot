@@ -135,8 +135,11 @@ class ConnectionForegroundService : Service() {
     // download-progress re-renders build through here, so a progress update
     // can never clobber the connection text maintained elsewhere.
     internal fun buildStatusNotification(host: String, port: Int, download: ArtifactDownloader.DownloadState): Notification {
+        // MIUI renders a colored small icon as-is but wraps a white one on an
+        // accent tile (two-icon mess). The full-color G mark as the single
+        // small icon reads exactly like the doorbell apps' colored badges.
         val builder = NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.ic_menu_share)
+            .setSmallIcon(R.drawable.ic_launcher_foreground)
             .setOngoing(true)
             .setContentIntent(
                 PendingIntent.getActivity(
