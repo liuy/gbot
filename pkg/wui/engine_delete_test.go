@@ -182,6 +182,19 @@ func TestBuildEngineList_SystemFlag(t *testing.T) {
 // both slots mock-backed, plus a recording session-delete closure.
 func deleteTestRig(t *testing.T) (*WUIConnector, *mockEngine, *engine.EngineManager, *[]string) {
 	t.Helper()
+	return deleteTestRigWriter(t, true)
+}
+
+// deleteTestRigNoWriter: queue-side frame reads (takeAllFramesA3) must use
+// the rig without wsWriter — with no WS bound the writer steals and drops
+// frames, racing the read (2026-12-12 flaky family).
+func deleteTestRigNoWriter(t *testing.T) (*WUIConnector, *mockEngine, *engine.EngineManager, *[]string) {
+	t.Helper()
+	return deleteTestRigWriter(t, false)
+}
+
+func deleteTestRigWriter(t *testing.T, startWriter bool) (*WUIConnector, *mockEngine, *engine.EngineManager, *[]string) {
+	t.Helper()
 	dir := t.TempDir()
 	mgr := engine.NewEngineManager()
 	mgr.Add(&engine.EngineViewState{ID: "main", Name: "main"})
@@ -193,7 +206,7 @@ func deleteTestRig(t *testing.T) (*WUIConnector, *mockEngine, *engine.EngineMana
 		t.Fatal(err)
 	}
 	h := hub.NewHub()
-	c := newTestConnectorWithHub(t, h)
+	c := newTestConnectorWithConfigWriter(t, h, nil, nil, startWriter)
 	c.mgr = mgr
 	c.mock().projectDirFn = func() string { return dir }
 	e2Mock := &mockEngine{projectDir: dir}
@@ -525,7 +538,7 @@ func TestEngineDelete_LastEngineExactMessage(t *testing.T) {
 }
 
 func TestEngineDelete_NoAbortWhenIdle(t *testing.T) {
-	c, e2Mock, mgr, _ := deleteTestRig(t)
+	c, e2Mock, mgr, _ := deleteTestRigNoWriter(t)
 	c.handleEngineDelete("e2")
 	want := 0
 	if got := e2Mock.recordedAborts(); got != want {
@@ -557,7 +570,7 @@ func TestEngineDelete_EngineWithoutSlot(t *testing.T) {
 		t.Fatal(err)
 	}
 	h := hub.NewHub()
-	c := newTestConnectorWithHub(t, h)
+	c := newTestConnectorNoWriter(t, h)
 	c.mgr = mgr
 	c.mock().projectDirFn = func() string { return dir }
 	c.handleEngineDelete("slotless")
@@ -636,7 +649,7 @@ func TestEngineDelete_ClosesRealEngine(t *testing.T) {
 }
 
 func TestEngineDelete_UnsubscribesSlot(t *testing.T) {
-	c, _, mgr, _ := deleteTestRig(t)
+	c, _, mgr, _ := deleteTestRigNoWriter(t)
 	unsubCalled := false
 	c.slotsMu.Lock()
 	c.slots["e2"].unsubscribe = func() { unsubCalled = true }
@@ -651,7 +664,7 @@ func TestEngineDelete_UnsubscribesSlot(t *testing.T) {
 }
 
 func TestEngineDelete_PersistMetaFailureStillDeletes(t *testing.T) {
-	c, _, mgr, _ := deleteTestRig(t)
+	c, _, mgr, _ := deleteTestRigNoWriter(t)
 	// A FILE where the project dir should be: WriteWorkspaceMeta must fail,
 	// the handler warns and continues.
 	blocker := filepath.Join(t.TempDir(), "blocker")
@@ -767,7 +780,7 @@ func TestEngineDelete_ActiveFallbackWithoutSlotPushesList(t *testing.T) {
 	mgr.Add(&engine.EngineViewState{ID: "main", Name: "main"})
 	mgr.Add(&engine.EngineViewState{ID: "e2", Name: "agent-2"})
 	h := hub.NewHub()
-	c := newTestConnectorWithHub(t, h)
+	c := newTestConnectorNoWriter(t, h)
 	c.mgr = mgr
 	c.mock().projectDirFn = func() string { return dir }
 	e2Mock := &mockEngine{projectDir: dir}

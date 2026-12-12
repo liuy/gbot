@@ -518,12 +518,26 @@ func newTestConnectorWithHub(t *testing.T, h *hub.Hub) *WUIConnector {
 	return newTestConnectorWithConfig(t, h, nil, nil)
 }
 
+// newTestConnectorNoWriter builds the same rig WITHOUT the wsWriter
+// goroutine. With no WS bound, wsWriter steals frames from outQ and drops
+// them (ws==nil → continue), racing every takeAllFramesA3 queue-side read —
+// the make-check flaky family (2026-12-12). Queue-side tests use this.
+func newTestConnectorNoWriter(t *testing.T, h *hub.Hub) *WUIConnector {
+	t.Helper()
+	return newTestConnectorWithConfigWriter(t, h, nil, nil, false)
+}
+
 // newTestConnectorWithConfig builds a WUIConnector with providers and
 // providerConfigs for config/model_switch tests. The connector is constructed
 // directly (not via New) because mockEngine is not a *engine.Engine; the slot
 // map and active field are set up manually. The mock's onQueryDoneFn is wired
 // to reset streamState so tests that trigger Query get realistic buffer cleanup.
 func newTestConnectorWithConfig(t *testing.T, h *hub.Hub, providers map[string]llm.Provider, providerConfigs map[string]*config.Provider) *WUIConnector {
+	t.Helper()
+	return newTestConnectorWithConfigWriter(t, h, providers, providerConfigs, true)
+}
+
+func newTestConnectorWithConfigWriter(t *testing.T, h *hub.Hub, providers map[string]llm.Provider, providerConfigs map[string]*config.Provider, startWriter bool) *WUIConnector {
 	t.Helper()
 	mock := &mockEngine{projectDir: t.TempDir()}
 	const engineID = "main"
@@ -561,7 +575,9 @@ func newTestConnectorWithConfig(t *testing.T, h *hub.Hub, providers map[string]l
 		slot.taskToolIDs = make(map[string]bool)
 		slot.ssMu.Unlock()
 	}
-	go c.wsWriter()
+	if startWriter {
+		go c.wsWriter()
+	}
 	t.Cleanup(c.Stop)
 	return c
 }
