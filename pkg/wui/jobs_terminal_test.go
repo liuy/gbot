@@ -300,6 +300,17 @@ func TestJobTerminated_LateIdleKickEventsDropped(t *testing.T) {
 		t.Fatal("recorder never saw job_terminated")
 	}
 
+	// The late query must be over before the silence window below: while it
+	// runs, its tagged text_end/turn_end/query_end are ordinary event frames,
+	// and a dial that races the still-streaming query reads one inside the
+	// window. query_end is the last hub event a query emits, so once the
+	// recorder has seen it nothing of the kick can reach ws2.
+	if !waitForRecord(t, rec, 10*time.Second, func(ev hub.Event) bool {
+		return ev.Type == types.EventQueryEnd && ev.Agent != nil && ev.Agent.JobID == state.ID
+	}) {
+		t.Fatal("the late query never reached query_end at the hub, so the silence window would race a live query")
+	}
+
 	// Frozen drop: the region keeps exactly the truncated tail; the row stays
 	// terminal (never resurrected to running); no new job frames.
 	ws2 := dialJobsServer(t, c)
