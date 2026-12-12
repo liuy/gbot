@@ -12,9 +12,12 @@ import com.google.common.truth.Truth.assertThat
 import com.gbot.android.service.ConnectionForegroundService
 
 /**
- * Notifications must carry OUR launcher icon. Both posters used android.R
- * stock drawables (ic_menu_share), which render as a foreign system glyph in
- * the tray — pins the launcher icon on every notification the service builds.
+ * Notifications must carry the dedicated notification bitmap (drawable-nodpi),
+ * never a mipmap id: on API 26+ R.mipmap.ic_launcher resolves to the adaptive
+ * XML (anydpi-v26 outranks density PNGs) and SystemUI cannot render an
+ * AdaptiveIconDrawable as the small icon — it silently falls back to the OEM
+ * default icon (the "MD" blob, 2026-12-12). Both posters used android.R stock
+ * drawables before; these pins hold the fix.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28])
@@ -27,10 +30,22 @@ class NotificationIconTest {
 	}
 
 	@Test
-	fun statusNotification_usesLauncherIcon() {
+	fun statusNotification_usesNotificationBitmap() {
 		val svc = Robolectric.setupService(ConnectionForegroundService::class.java)
 		val n = svc.buildStatusNotification("127.0.0.1", 8765, ArtifactDownloader.DownloadState.Idle)
-		assertThat(resIdOf(n)).isEqualTo(R.drawable.ic_launcher_foreground)
+		assertThat(resIdOf(n)).isEqualTo(R.drawable.ic_gbot)
+	}
+
+	@Test
+	fun notificationBitmap_decodesToARealBitmap() {
+		// The failure mode that actually shipped: a resource that resolves to
+		// XML (adaptive/vector) decodes to null and SystemUI falls back to the
+		// default icon. Do NOT assert this on R.mipmap.ic_launcher — on API 28
+		// Robolectric that resolves to the anydpi-v26 XML and is null by design.
+		val svc = Robolectric.setupService(ConnectionForegroundService::class.java)
+		val bmp = android.graphics.BitmapFactory.decodeResource(svc.resources, R.drawable.ic_gbot)
+		assertThat(bmp).isNotNull()
+		assertThat(bmp.width).isEqualTo(192)
 	}
 
 	@Test
@@ -43,6 +58,6 @@ class NotificationIconTest {
 		nm.notify(1001, n)
 		val all = org.robolectric.Shadows.shadowOf(nm).allNotifications
 		assertThat(all).hasSize(1)
-		assertThat(resIdOf(all[0])).isEqualTo(R.drawable.ic_launcher_foreground)
+		assertThat(resIdOf(all[0])).isEqualTo(R.drawable.ic_gbot)
 	}
 }

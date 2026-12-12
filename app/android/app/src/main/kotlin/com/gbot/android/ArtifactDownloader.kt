@@ -388,7 +388,7 @@ object ArtifactDownloader {
     private fun post(ctx: Context, id: Int, title: String, text: String, intent: PendingIntent?) {
         // Colored G mark as the single small icon (see buildStatusNotification).
         val builder = NotificationCompat.Builder(ctx, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setSmallIcon(R.drawable.ic_gbot)
             .setContentTitle(title)
             .setContentText(text)
             .setAutoCancel(true)

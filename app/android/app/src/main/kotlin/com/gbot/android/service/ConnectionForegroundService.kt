@@ -135,11 +135,15 @@ class ConnectionForegroundService : Service() {
     // download-progress re-renders build through here, so a progress update
     // can never clobber the connection text maintained elsewhere.
     internal fun buildStatusNotification(host: String, port: Int, download: ArtifactDownloader.DownloadState): Notification {
-        // MIUI renders a colored small icon as-is but wraps a white one on an
-        // accent tile (two-icon mess). The full-color G mark as the single
-        // small icon reads exactly like the doorbell apps' colored badges.
+        // Small icon = full-color white-tile bitmap in drawable-nodpi, NOT a
+        // mipmap id: on API 26+ R.mipmap.ic_launcher resolves to the adaptive
+        // XML, which SystemUI cannot render as a small icon (falls back to the
+        // OEM default). AOSP would tint any small icon to a monochrome
+        // silhouette — the opaque tile becomes a blob there — but this app
+        // ships sideload-only to OEM ROMs (MagicOS/MIUI) that render it as-is
+        // in color (2026-12-12, device-verified on Honor).
         val builder = NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setSmallIcon(R.drawable.ic_gbot)
             .setOngoing(true)
             .setContentIntent(
                 PendingIntent.getActivity(

@@ -252,6 +252,11 @@ class ArtifactDownloaderTest {
 		val failed = notificationsTitled("Download failed")
 		assertThat(failed).hasSize(1)
 		assertThat(failed[0].extras.getString(Notification.EXTRA_TEXT)).contains("unsupported url")
+		// The downloader's own poster must carry the notification bitmap too
+		// (mipmap ids resolve to adaptive XML on API 26+ and render as the OEM
+		// default icon — see NotificationIconTest).
+		val resIdMethod = failed[0].smallIcon.javaClass.getMethod("getResId")
+		assertThat(resIdMethod.invoke(failed[0].smallIcon) as Int).isEqualTo(R.drawable.ic_gbot)
 	}
 
 	@Test

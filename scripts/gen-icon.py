@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
-"""Generate cmd/gbot/icon.png + icon.ico — the F4 '残影瞳' transparent app icon.
+"""Generate the icon surfaces from one geometry source (F4 '残影瞳').
 
 Pure-geometry draw with Pillow, 4x supersampled then downscaled for AA.
 Shape source-of-truth is the F4 design artifact (kept in the project-space
 artifacts dir, not this repo):
-transparent background + G ring (315° sweep, gap at upper right) + eye dot
-with two fading echoes (残影瞳). Transparent, not white-tiled: a white square
-block stands out against Windows titlebars/desktops, and Android launchers
-want the mark on the adaptive-icon canvas, not on an opaque card. Re-run
-after any design tweak:
+G ring (315° sweep, gap at upper right) + eye dot with two fading echoes
+(残影瞳). Desktop outputs (cmd/gbot/icon.png + icon.ico) are TRANSPARENT —
+a white square block stands out against Windows titlebars/desktops. Android
+outputs (app/android res mipmaps + drawable-nodpi) are WHITE-TILED — the OEM
+notification pipeline extracts a bitmap app icon and the shade avatar renders
+it, so it must carry the same white tile as the adaptive icon's background
+layer (2026-12-12). Re-run after any design tweak:
     python3 scripts/gen-icon.py
 """
 import math
@@ -83,3 +85,35 @@ print("wrote", os.path.normpath(png), out.size)
 ico = os.path.join(base, "icon.ico")
 out.save(ico, format="ICO", sizes=[(s, s) for s in ICO_SIZES])
 print("wrote", os.path.normpath(ico), ICO_SIZES)
+
+# Android bitmaps: white rounded tile + glyph, matching the adaptive icon's
+# white background layer — the OEM shade avatar renders the APP icon (adaptive
+# on API 26+), so every surface must carry the same white tile (2026-12-12
+# design call: consistency over the disc variant). Adaptive XML alone breaks
+# the bitmap-extracting notification pipeline (the "MD" default-icon bug).
+# The glyph is scaled 4/3 before compositing: the adaptive foreground puts the
+# ring at 62/72=86% of the visible mask, while the desktop master draws it at
+# 62/96=65% — unscaled, bitmap surfaces would show a ~30% smaller mark.
+MIPMAP_SIZES = {"mdpi": 48, "hdpi": 72, "xhdpi": 96, "xxhdpi": 144, "xxxhdpi": 192}
+big = img.resize((CANVAS * 4 // 3, CANVAS * 4 // 3), Image.LANCZOS)
+off = (big.width - CANVAS) // 2
+glyph = big.crop((off, off, off + CANVAS, off + CANVAS))
+tile = Image.new("RGBA", (CANVAS, CANVAS), (0, 0, 0, 0))
+td = ImageDraw.Draw(tile)
+tile_r = int(22 * SCALE)
+td.rounded_rectangle((0, 0, CANVAS - 1, CANVAS - 1), radius=tile_r, fill=(255, 255, 255, 255))
+tile = Image.alpha_composite(tile, glyph)
+res = os.path.join(os.path.dirname(__file__), "..", "app", "android", "app", "src", "main", "res")
+for dens, px in MIPMAP_SIZES.items():
+    small = tile.resize((px, px), Image.LANCZOS)
+    mdir = os.path.join(res, f"mipmap-{dens}")
+    os.makedirs(mdir, exist_ok=True)
+    small.save(os.path.join(mdir, "ic_launcher.png"))
+# drawable-nodpi copy for notification small/large icons: mipmap ids resolve to
+# the adaptive XML on API 26+ (anydpi-v26 outranks density PNGs) — SystemUI
+# can't render an AdaptiveIconDrawable as the small icon and BitmapFactory.
+# decodeResource returns null for it, so notifications need a plain bitmap.
+nd = os.path.join(res, "drawable-nodpi")
+os.makedirs(nd, exist_ok=True)
+tile.resize((192, 192), Image.LANCZOS).save(os.path.join(nd, "ic_gbot.png"))
+print("wrote android mipmaps", sorted(MIPMAP_SIZES.values()))

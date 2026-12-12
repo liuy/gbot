@@ -1,4 +1,4 @@
-.PHONY: web-novnc web-xterm web-deps web-mv all build build-debug build-android build-all build-windows test-windows build-windows-gui wails-build debug test lint mutate flaky check clean agent-start agent-stop install install-plugin plugins-deps app-check web-build web-test web-check web-lint web-weak package package-windows package-android
+.PHONY: web-novnc web-xterm web-deps web-mv all build build-debug build-android build-all build-windows test-windows build-windows-gui wails-build debug test lint mutate flaky check clean agent-start agent-stop install install-plugin plugins-deps app-check web-build web-test web-check web-lint web-weak package package-windows package-android android-icons android-icons
 
 BINARY := gbot
 ifeq ($(OS),Windows_NT)
@@ -58,6 +58,11 @@ build-windows-gui:
 # PIL generates multi-resolution ICO with proper RGBA alpha and PNG frames;
 # the syso embeds it into the exe so the titlebar/desktop carry the icon.
 $(CMD)icon.ico: $(CMD)icon.png scripts/gen-icon.py
+	python3 scripts/gen-icon.py
+# gen-icon.py is the single geometry source for the Android res bitmaps too
+# (mipmaps + drawable-nodpi/ic_gbot.png); run this after editing the script or
+# icon.png so the Android surfaces never drift from the master glyph.
+android-icons: scripts/gen-icon.py $(CMD)icon.png
 	python3 scripts/gen-icon.py
 $(CMD)rsrc_windows_amd64.syso: $(CMD)icon.ico $(CMD)gbot.manifest scripts/gen-ico.sh
 	bash scripts/gen-ico.sh
