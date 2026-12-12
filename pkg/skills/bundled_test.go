@@ -167,3 +167,20 @@ func TestLoad_PreservesBundledSkills(t *testing.T) {
 		t.Fatal("GetAllSkills() does not contain bundled \"goal\" skill after Load() — /goal will not be user-invocable")
 	}
 }
+
+// The embed FS is slash-separated by contract; building the read path with
+// filepath.Join yields backslashes on Windows and ReadFile silently skips
+// every bundled skill (2026-12-12: total=0 on the Windows build). The
+// forward-slash form is identical to filepath.Join on Linux, so this test
+// cannot kill that mutant here — it pins the contract for cross-builds.
+func TestParseBundledSkillsSourcePathsUseForwardSlashes(t *testing.T) {
+	skills := parseBundledSkills()
+	if len(skills) == 0 {
+		t.Fatal("parseBundledSkills returned no skills")
+	}
+	for _, s := range skills {
+		if strings.Contains(s.SourcePath, "\\") {
+			t.Errorf("bundled skill SourcePath %q contains a backslash: embed.FS reads would fail on Windows", s.SourcePath)
+		}
+	}
+}

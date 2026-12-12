@@ -2,7 +2,7 @@ package skills
 
 import (
 	"embed"
-	"path/filepath"
+	"path"
 
 	"github.com/liuy/gbot/pkg/types"
 )
@@ -30,7 +30,7 @@ func parseBundledSkills() []types.SkillCommand {
 		if !entry.IsDir() {
 			continue
 		}
-		skillPath := filepath.Join("bundled", entry.Name(), "SKILL.md")
+		skillPath := path.Join("bundled", entry.Name(), "SKILL.md")
 		content, err := bundledSkillFS.ReadFile(skillPath)
 		if err != nil {
 			continue

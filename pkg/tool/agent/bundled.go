@@ -2,7 +2,7 @@ package agent
 
 import (
 	"embed"
-	"path/filepath"
+	"path"
 	"strings"
 
 	"github.com/liuy/gbot/pkg/markdown"
@@ -30,7 +30,7 @@ func loadBundledAgentFiles() []markdownFileEntry {
 		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".md") {
 			continue
 		}
-		path := filepath.Join("bundled", entry.Name())
+		path := path.Join("bundled", entry.Name())
 		content, err := bundledAgentFS.ReadFile(path)
 		if err != nil {
 			continue
