@@ -1823,15 +1823,16 @@ const REMOTES: TargetPayload['remotes'] = [
   { name: '桌面', host: '192.168.1.5', port: 8765 },
   { name: 'nas', host: 'nas.box.local', port: 9000 },
 ]
-// The testid sits on the brand button: it is the click target and carries
-// both the aria-label (current target) and the title. The inner icon span is
-// decorative (aria-hidden) and only rides the connected-state class.
-const brandIcon = (header: ReturnType<typeof createHeader>): HTMLElement =>
-  header.root.querySelector('[data-testid="brand-icon"]') as HTMLElement
+// The testid sits on the brand button: it is the click target and its inner
+// span is the visible wordmark ("GBot" at home, the endpoint name on a
+// remote) — the button's text content is its own accessible name, so no
+// aria scaffolding is needed.
+const wordmark = (header: ReturnType<typeof createHeader>): HTMLElement =>
+  header.root.querySelector('[data-testid="gbot-wordmark"]') as HTMLElement
 const popup = (): HTMLElement | null =>
   document.body.querySelector('[data-testid="target-picker-panel"]') as HTMLElement | null
-const clickBrandIcon = (header: ReturnType<typeof createHeader>) =>
-  brandIcon(header).dispatchEvent(new MouseEvent('click', { bubbles: true }))
+const clickWordmark = (header: ReturnType<typeof createHeader>) =>
+  wordmark(header).dispatchEvent(new MouseEvent('click', { bubbles: true }))
 
 const row = (testid: string, name?: string): HTMLElement => {
   const rows = document.body.querySelectorAll(`[data-testid="${testid}"]`)
@@ -1842,10 +1843,10 @@ const row = (testid: string, name?: string): HTMLElement => {
 }
 
 describe('Header target switch (multi-endpoint WUI)', () => {
-  // The icon span is the sole span in the wrap — it carries the
-  // connected-state class (the accessible name lives on the button).
+  // The wordmark span is the sole span in the button — it carries the
+  // connected-state class (the button's text content is the accessible name).
   const markText = (header: ReturnType<typeof createHeader>): HTMLElement =>
-    brandIcon(header).querySelector('span') as HTMLElement
+    wordmark(header).querySelector('span') as HTMLElement
 
   const applyTarget = (payload: TargetPayload | string): void => {
     ;(window as unknown as Record<string, unknown>).__gbotApplyTarget(
@@ -1875,16 +1876,16 @@ describe('Header target switch (multi-endpoint WUI)', () => {
     delete (window as unknown as Record<string, unknown>).__gbotApplyTarget
   })
 
-  it('browser (no GBotNative): web store at home — "GBot" header icon, no injection hook, popup lists only 本地', () => {
+  it('browser (no GBotNative): web store at home — "GBot" wordmark, no injection hook, popup lists only 本地', () => {
     const header = createHeader({
       onModelSelect: () => {},
       onEngineSwitch: () => {},
       onEngineNew: () => {},
     })
     document.body.appendChild(header.root)
-    expect(brandIcon(header).getAttribute('aria-label')).toBe('GBot')
+    expect(wordmark(header).textContent).toBe('GBot')
     expect((window as unknown as Record<string, unknown>).__gbotApplyTarget).toBeUndefined()
-    expect(() => clickBrandIcon(header)).not.toThrow()
+    expect(() => clickWordmark(header)).not.toThrow()
     const p = popup()
     expect(p).not.toBeNull()
     const locals = p!.querySelectorAll('[data-testid="target-local"]')
@@ -1892,33 +1893,30 @@ describe('Header target switch (multi-endpoint WUI)', () => {
     expect((locals[0] as HTMLElement).querySelector('.bg-blue')).not.toBeNull()
     expect((locals[0] as HTMLElement).textContent).toBe('本地')
     expect(p!.querySelectorAll('[data-testid="target-entry"]')).toHaveLength(0)
-    expect(brandIcon(header).getAttribute('aria-label')).toBe('GBot')
+    expect(wordmark(header).textContent).toBe('GBot')
   })
 
-  it('brand icon span: the comet-eye glyph, ring stroked with currentColor (status tint)', () => {
+  it('wordmark: literal "GBot" text at home — no glyph, no aria scaffolding', () => {
     const header = createHeader({
       onModelSelect: () => {},
       onEngineSwitch: () => {},
       onEngineNew: () => {},
     })
     document.body.appendChild(header.root)
-    const icon = brandIcon(header).querySelector('span')
-    expect(icon).not.toBeNull()
-    const markup = icon!.innerHTML
-    expect(markup).toContain('<svg width="18" height="18" viewBox="0 0 96 96"')
-    expect(markup).toContain('M 66.4 29.6 A 26 26 0 1 0 74 48')
-    expect(markup).not.toContain('M 52 48 H 74')
-    expect(icon!.querySelectorAll('path[stroke="currentColor"]')).toHaveLength(1)
-    expect(icon!.querySelectorAll('circle[fill="#6c8cff"]')).toHaveLength(3)
-    // The name rides the button: a generic span has no name-from-author in
-    // ARIA 1.2, so the span must stay decoration and hold no label of its own.
-    expect(icon!.getAttribute('aria-hidden')).toBe('true')
-    expect(icon!.hasAttribute('aria-label')).toBe(false)
-    expect(brandIcon(header).getAttribute('aria-label')).toBe('GBot')
-    expect(brandIcon(header).title).toBe('GBot')
+    // The header brand slot is text-only (the comet-eye glyph lives in the
+    // app icons and favicon, never here): the span is the visible wordmark
+    // and the button's text content is its own accessible name.
+    const mark = markText(header)
+    expect(mark.textContent).toBe('GBot')
+    // The wordmark styling is part of the brand slot's contract.
+    expect(mark.className).toContain('text-[15px] font-semibold tracking-tight')
+    expect(mark.className).toContain('text-t3')
+    expect(wordmark(header).querySelector('svg')).toBeNull()
+    expect(wordmark(header).getAttribute('aria-label')).toBeNull()
+    expect(wordmark(header).hasAttribute('title')).toBe(false)
   })
 
-  it('registers __gbotApplyTarget; the LOCAL target keeps the "GBot" header icon', () => {
+  it('registers __gbotApplyTarget; the LOCAL target keeps the "GBot" wordmark', () => {
     stubNative()
     const header = createHeader({
       onModelSelect: () => {},
@@ -1926,12 +1924,12 @@ describe('Header target switch (multi-endpoint WUI)', () => {
       onEngineNew: () => {},
     })
     document.body.appendChild(header.root)
-    expect(brandIcon(header).getAttribute('aria-label')).toBe('GBot') // before Kotlin injects
+    expect(wordmark(header).textContent).toBe('GBot') // before Kotlin injects
     applyTarget({ target: 'local', current: '桌面', remotes: REMOTES })
-    expect(brandIcon(header).getAttribute('aria-label')).toBe('GBot')
+    expect(wordmark(header).textContent).toBe('GBot')
   })
 
-  it('remote target shows the CURRENT remote name in the header icon', () => {
+  it('remote target shows the CURRENT remote name as the visible wordmark', () => {
     stubNative()
     const header = createHeader({
       onModelSelect: () => {},
@@ -1940,12 +1938,9 @@ describe('Header target switch (multi-endpoint WUI)', () => {
     })
     document.body.appendChild(header.root)
     applyTarget({ target: 'remote', current: '桌面', remotes: REMOTES })
-    expect(brandIcon(header).getAttribute('aria-label')).toBe('桌面')
-    // The title is the wordmark's only visible form — it must follow the target.
-    expect(brandIcon(header).title).toBe('桌面')
+    expect(wordmark(header).textContent).toBe('桌面')
     applyTarget({ target: 'remote', current: 'nas', remotes: REMOTES })
-    expect(brandIcon(header).getAttribute('aria-label')).toBe('nas')
-    expect(brandIcon(header).title).toBe('nas')
+    expect(wordmark(header).textContent).toBe('nas')
   })
   it('remote target with EMPTY current degrades to the "GBot" brand wordmark', () => {
     // E.g. the active endpoint was deleted in settings while a remote page
@@ -1958,7 +1953,7 @@ describe('Header target switch (multi-endpoint WUI)', () => {
     })
     document.body.appendChild(header.root)
     applyTarget({ target: 'remote', current: '', remotes: [] })
-    expect(brandIcon(header).getAttribute('aria-label')).toBe('GBot')
+    expect(wordmark(header).textContent).toBe('GBot')
   })
 
   it('malformed apply payload is ignored (wordmark untouched)', () => {
@@ -1970,7 +1965,7 @@ describe('Header target switch (multi-endpoint WUI)', () => {
     })
     document.body.appendChild(header.root)
     applyTarget('not json')
-    expect(brandIcon(header).getAttribute('aria-label')).toBe('GBot')
+    expect(wordmark(header).textContent).toBe('GBot')
   })
 
   it('wordmark click opens a popup listing 本地 + every remote; the current is marked', () => {
@@ -1982,7 +1977,7 @@ describe('Header target switch (multi-endpoint WUI)', () => {
     })
     document.body.appendChild(header.root)
     applyTarget({ target: 'remote', current: '桌面', remotes: REMOTES })
-    clickBrandIcon(header)
+    clickWordmark(header)
     const p = popup()
     expect(p).not.toBeNull()
     expect(row('target-local').textContent).toContain('本地')
@@ -2008,7 +2003,7 @@ describe('Header target switch (multi-endpoint WUI)', () => {
     })
     document.body.appendChild(header.root)
     applyTarget({ target: 'local', current: '', remotes: REMOTES })
-    clickBrandIcon(header)
+    clickWordmark(header)
     expect(row('target-local').querySelector('.bg-blue')).not.toBeNull()
     expect(row('target-entry', '桌面').querySelector('.bg-blue')).toBeNull()
   })
@@ -2022,7 +2017,7 @@ describe('Header target switch (multi-endpoint WUI)', () => {
     })
     document.body.appendChild(header.root)
     applyTarget({ target: 'remote', current: '桌面', remotes: REMOTES })
-    clickBrandIcon(header)
+    clickWordmark(header)
     row('target-local').dispatchEvent(new MouseEvent('click', { bubbles: true }))
     expect(native.switchTo).toHaveBeenCalledTimes(1)
     expect(native.switchTo).toHaveBeenCalledWith('local')
@@ -2038,7 +2033,7 @@ describe('Header target switch (multi-endpoint WUI)', () => {
     })
     document.body.appendChild(header.root)
     applyTarget({ target: 'local', current: '', remotes: REMOTES })
-    clickBrandIcon(header)
+    clickWordmark(header)
     row('target-entry', 'nas').dispatchEvent(new MouseEvent('click', { bubbles: true }))
     expect(native.switchTo).toHaveBeenCalledTimes(1)
     expect(native.switchTo).toHaveBeenCalledWith('nas')
@@ -2054,13 +2049,13 @@ describe('Header target switch (multi-endpoint WUI)', () => {
     })
     document.body.appendChild(header.root)
     applyTarget({ target: 'local', current: '', remotes: [] })
-    clickBrandIcon(header)
+    clickWordmark(header)
     expect(row('target-entry', 'nas')).toBeUndefined()
     // Popup closed by the outside-click path, then a NEW endpoint was saved
     // in settings; the next open must show it.
     document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
     native.getRemoteTargets.mockReturnValue(JSON.stringify(REMOTES))
-    clickBrandIcon(header)
+    clickWordmark(header)
     expect(native.getRemoteTargets).toHaveBeenCalledTimes(2)
     expect(row('target-entry', 'nas').textContent).toContain('nas')
   })
@@ -2076,9 +2071,9 @@ describe('Header target switch (multi-endpoint WUI)', () => {
     })
     document.body.appendChild(header.root)
     applyTarget({ target: 'remote', current: '桌面', remotes: REMOTES })
-    clickBrandIcon(header)
+    clickWordmark(header)
     expect(popup()!.classList.contains('hidden')).toBe(false)
-    clickBrandIcon(header)
+    clickWordmark(header)
     expect(native.getRemoteTargets).toHaveBeenCalledTimes(1)
     expect(popup()!.classList.contains('hidden')).toBe(true)
   })
@@ -2097,7 +2092,7 @@ describe('Header target switch (multi-endpoint WUI)', () => {
     })
     document.body.appendChild(header.root)
     applyTarget({ target: 'local', current: '', remotes: [] })
-    clickBrandIcon(header)
+    clickWordmark(header)
     expect(popup()).not.toBeNull()
     expect(row('target-entry', 'nas')).toBeUndefined()
   })
@@ -2111,7 +2106,7 @@ describe('Header target switch (multi-endpoint WUI)', () => {
     })
     document.body.appendChild(header.root)
     applyTarget({ target: 'remote', current: '桌面', remotes: REMOTES })
-    clickBrandIcon(header)
+    clickWordmark(header)
     const p = popup()!
     expect(p.className).toContain('min-w-[220px]')
     const local = row('target-local')
@@ -2138,9 +2133,9 @@ describe('Header target switch (multi-endpoint WUI)', () => {
     })
     document.body.appendChild(header.root)
     applyTarget({ target: 'remote', current: '桌面', remotes: REMOTES })
-    clickBrandIcon(header)
+    clickWordmark(header)
     document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
-    clickBrandIcon(header)
+    clickWordmark(header)
     const p = popup()!
     expect(p.firstChild).toBe(p.firstElementChild)
     expect(p.querySelectorAll('[data-testid="target-local"]').length).toBe(1)
@@ -2161,7 +2156,7 @@ describe('Header target switch (multi-endpoint WUI)', () => {
     })
     document.body.appendChild(header.root)
     applyTarget({ target: 'remote', current: '桌面', remotes: REMOTES })
-    clickBrandIcon(header)
+    clickWordmark(header)
     const p = popup()!
     expect(p.querySelectorAll('[data-testid="target-entry"]').length).toBe(0)
     expect(p.querySelectorAll('[data-testid="target-local"]').length).toBe(1)
@@ -2177,7 +2172,10 @@ describe('Header target switch (multi-endpoint WUI)', () => {
     document.body.appendChild(header.root)
     applyTarget({ target: 'remote', current: 'nas', remotes: REMOTES })
     header.setStatus(true)
-    expect(brandIcon(header).getAttribute('aria-label')).toBe('nas')
+    expect(wordmark(header).textContent).toBe('nas')
+    // Both halves of the class swap are pinned: the wordmark styling base
+    // and the connected state.
+    expect(markText(header).className).toContain('text-[15px] font-semibold')
     expect(markText(header).className).toContain('pulse')
     header.setStatus(false)
     expect(markText(header).className).not.toContain('pulse')
@@ -2226,8 +2224,8 @@ describe('Header target switch (web store)', () => {
     localStorage.setItem('wui_remotes', JSON.stringify(REMOTES))
     stubLocation(HOME)
     const header = mount()
-    expect(brandIcon(header).getAttribute('aria-label')).toBe('GBot')
-    clickBrandIcon(header)
+    expect(wordmark(header).textContent).toBe('GBot')
+    clickWordmark(header)
     expect(row('target-local').textContent).toBe('本地')
     expect(row('target-local').querySelector('.bg-blue')).not.toBeNull()
     expect(row('target-entry', '桌面').textContent).toBe('桌面192.168.1.5:8765')
@@ -2240,7 +2238,7 @@ describe('Header target switch (web store)', () => {
     localStorage.setItem('wui_remotes', JSON.stringify(REMOTES))
     const assign = stubLocation(HOME)
     const header = mount()
-    clickBrandIcon(header)
+    clickWordmark(header)
     clickRow('target-entry', 'nas')
     expect(assign).toHaveBeenCalledTimes(1)
     expect(assign).toHaveBeenCalledWith(NAS_FROM_HOME)
@@ -2250,7 +2248,7 @@ describe('Header target switch (web store)', () => {
   it('home: clicking 本地 reloads the home origin (same as the Kotlin reload)', () => {
     const assign = stubLocation(HOME)
     const header = mount()
-    clickBrandIcon(header)
+    clickWordmark(header)
     clickRow('target-local')
     expect(assign).toHaveBeenCalledTimes(1)
     expect(assign).toHaveBeenCalledWith('http://localhost:8765/')
@@ -2259,8 +2257,8 @@ describe('Header target switch (web store)', () => {
   it('remote page reached via #from (no carried name): wordmark stays the brand; popup offers 本地, inactive', () => {
     const assign = stubLocation(REMOTE(FROM_HOME))
     const header = mount()
-    expect(brandIcon(header).getAttribute('aria-label')).toBe('GBot')
-    clickBrandIcon(header)
+    expect(wordmark(header).textContent).toBe('GBot')
+    clickWordmark(header)
     expect(document.body.querySelectorAll('[data-testid="target-entry"]')).toHaveLength(0)
     const local = row('target-local')
     expect(local.textContent).toBe('本地')
@@ -2274,7 +2272,7 @@ describe('Header target switch (web store)', () => {
   it('remote page without #from and no list: wordmark click is inert (no popup)', () => {
     const assign = stubLocation(REMOTE(''))
     const header = mount()
-    expect(() => clickBrandIcon(header)).not.toThrow()
+    expect(() => clickWordmark(header)).not.toThrow()
     expect(popup()).toBeNull()
     expect(assign).not.toHaveBeenCalled()
   })
@@ -2283,7 +2281,7 @@ describe('Header target switch (web store)', () => {
     localStorage.setItem('wui_remotes', JSON.stringify(REMOTES))
     const assign = stubLocation(REMOTE(FROM_HOME))
     const header = mount()
-    clickBrandIcon(header)
+    clickWordmark(header)
     expect(row('target-local').textContent).toBe('本地')
     expect(row('target-entry', '桌面').textContent).toBe('桌面192.168.1.5:8765')
     clickRow('target-entry', 'nas')
@@ -2295,7 +2293,7 @@ describe('Header target switch (web store)', () => {
     localStorage.setItem('wui_remotes', JSON.stringify(REMOTES))
     const assign = stubLocation(REMOTE(''))
     const header = mount()
-    clickBrandIcon(header)
+    clickWordmark(header)
     expect(document.body.querySelector('[data-testid="target-local"]')).toBeNull()
     clickRow('target-entry', 'nas')
     expect(assign).toHaveBeenCalledTimes(1)
@@ -2305,8 +2303,8 @@ describe('Header target switch (web store)', () => {
   it('a non-#from hash is ignored (model-viewer sigil)', () => {
     stubLocation(REMOTE('#no-ar'))
     const header = mount()
-    expect(brandIcon(header).getAttribute('aria-label')).toBe('GBot')
-    clickBrandIcon(header)
+    expect(wordmark(header).textContent).toBe('GBot')
+    clickWordmark(header)
     expect(document.body.querySelector('[data-testid="target-local"]')).toBeNull()
   })
 })
