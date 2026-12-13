@@ -537,14 +537,21 @@ describe('Header context popover i18n', () => {
     header.setContext(500, 200000)
     header.setContextBreakdown(sampleBreakdown({
       categories: [
+        { name: 'System prompt', id: 'system_prompt', tokens: 5000, percentage: 2.5, color: '12', isFree: false, isReserved: false },
+        { name: 'Subagents', id: 'subagents', tokens: 400, percentage: 0.2, color: '#e86ab0', isFree: false, isReserved: false },
         { name: 'System tools', id: 'system_tools', tokens: 200, percentage: 0.1, color: '45', isFree: false, isReserved: false },
         { name: 'Free space', tokens: 150000, percentage: 75.0, color: '240', isFree: true, isReserved: false },
+      ],
+      systemPromptSections: [
+        { id: 'base', text: 'BASE', tokens: 300, source: 'builtin' },
+        {
+          id: 'skills', text: '## Available Skills\n\n- alpha: run checks', tokens: 60,
+          children: [{ id: 'alpha', text: '- alpha: run checks', tokens: 40 }],
+        },
       ],
       systemTools: [{ name: 'grep', tokens: 200, text: 'grep\n\nP\n\n{}' }],
       mcpToolsLoaded: [{ name: 'search', serverName: 'ddg', tokens: 300, isLoaded: true }],
       mcpToolsDeferred: [{ name: 'fetch', serverName: 'ddg', tokens: 0, isLoaded: false }],
-      agents: [{ agentType: 'general', source: 'builtin', tokens: 400 }],
-      skills: [{ name: 'pdf', source: 'builtin', tokens: 500 }],
     }))
     clickTrigger()
     const text = getPanel()!.textContent ?? ''
@@ -553,8 +560,11 @@ describe('Header context popover i18n', () => {
     expect(text).toContain('系统工具')
     expect(text).toContain('已加载 MCP 工具')
     expect(text).toContain('延迟加载 MCP 工具')
+    // '子代理' rides the subagents category label (ctxCatSubagents);
+    // '技能' the skills group label (ctxSegSkills).
     expect(text).toContain('子代理')
     expect(text).toContain('技能')
+    expect(text).not.toContain('技能清单')
   })
 })
 
@@ -1436,22 +1446,94 @@ describe('Header context breakdown structure', () => {
     expect(span.textContent).toBe('fetch (ddg)')
   })
 
-  it('agent rows read "type (source)"', () => {
+  it('agents render as subagents category segments, flat section retired', () => {
     const panel = openWith(sampleBreakdown({
-      agents: [{ agentType: 'general', source: 'builtin', tokens: 400 }],
+      categories: [
+        { name: 'Subagents', id: 'subagents', tokens: 400, percentage: 0.2, color: '#e86ab0', isFree: false, isReserved: false },
+      ],
+      agents: [{ agentType: 'general', source: 'builtin', tokens: 400, line: '- general: all-purpose (Tools: All tools)' }],
     }))
-    const row = findDetailRow(panel, 'general (builtin)')
-    expect(row).not.toBeNull()
-    expect(row!.children[1].textContent).toBe('400')
+    // The retired flat section leaves no detail row behind.
+    expect(findDetailRow(panel, 'general (builtin)')).toBeNull()
+    const cat = panel.querySelector('[data-testid="ctx-category"][data-cat="subagents"]') as HTMLElement
+    expect(cat.textContent).toContain('Subagents')
+    // Hex category color passes through to the bar segment.
+    const seg = panel.querySelector('[data-testid="context-segment"][data-name="Subagents"]') as HTMLElement
+    expect(seg.style.backgroundColor).toMatch(/rgb/i)
+    // The segment row pre-renders hidden; its body carries the exact line.
+    const row = panel.querySelector('[data-testid="ctx-segment-row"][data-seg="general"]') as HTMLElement
+    expect(row.textContent).toContain('general')
+    expect(row.textContent).toContain('400')
+    const body = panel.querySelector('[data-testid="ctx-segment-body"][data-seg="general"]') as HTMLElement
+    expect(body.classList.contains('hidden')).toBe(true)
+    expect(body.textContent).toBe('- general: all-purpose (Tools: All tools)')
   })
 
-  it('skill rows read "name (source)"', () => {
+  it('agents without body text (old server) expand to plain rows', () => {
     const panel = openWith(sampleBreakdown({
+      categories: [
+        { name: 'Subagents', id: 'subagents', tokens: 400, percentage: 0.2, color: '#e86ab0', isFree: false, isReserved: false },
+      ],
+      agents: [{ agentType: 'general', source: 'builtin', tokens: 400 }],
+    }))
+    const row = panel.querySelector('[data-testid="ctx-segment-row"][data-seg="general"]') as HTMLElement
+    expect(row.children[0].className).toBe('w-3.5 shrink-0')
+    expect(panel.querySelectorAll('[data-testid="ctx-segment-body"]').length).toBe(0)
+  })
+
+  it('skills render as a system-prompt group with per-skill children, flat section retired', () => {
+    const panel = openWith(sampleBreakdown({
+      categories: [
+        { name: 'System prompt', id: 'system_prompt', tokens: 5000, percentage: 2.5, color: '12', isFree: false, isReserved: false },
+      ],
+      systemPromptSections: [
+        {
+          id: 'skills', text: '## Available Skills\n\n- alpha: run checks\n- beta: file results', tokens: 120,
+          children: [
+            { id: 'alpha', text: '- alpha: run checks', tokens: 40 },
+            { id: 'beta', text: '- beta: file results', tokens: 42 },
+          ],
+        },
+      ],
       skills: [{ name: 'pdf', source: 'builtin', tokens: 500 }],
     }))
-    const row = findDetailRow(panel, 'pdf (builtin)')
-    expect(row).not.toBeNull()
-    expect(row!.children[1].textContent).toBe('500')
+    expect(findDetailRow(panel, 'pdf (builtin)')).toBeNull()
+    // The group row carries the listing label and its own tokens; no text
+    // body — the listing bytes only show through the per-skill children.
+    const groupRow = panel.querySelector('[data-testid="ctx-segment-row"][data-seg="skills"]') as HTMLElement
+    expect(groupRow.textContent).toContain('Skills')
+    expect(groupRow.textContent).toContain('120')
+    expect(panel.querySelectorAll('[data-testid="ctx-segment-body"]').length).toBe(0)
+    const list = panel.querySelector('[data-testid="ctx-item-list"][data-seg="skills"]') as HTMLElement
+    expect(list.classList.contains('hidden')).toBe(true)
+    const rows = list.querySelectorAll('[data-testid="ctx-item-row"]')
+    expect(rows.length).toBe(2)
+    expect((rows[0] as HTMLElement).textContent).toContain('alpha')
+    expect((rows[0] as HTMLElement).textContent).toContain('40')
+    expect(rows[0].className).toContain('px-8')
+    const alphaBody = panel.querySelector('[data-testid="ctx-item-body"][data-seg="alpha"]') as HTMLElement
+    const betaBody = panel.querySelector('[data-testid="ctx-item-body"][data-seg="beta"]') as HTMLElement
+    expect(alphaBody.classList.contains('hidden')).toBe(true)
+    expect(alphaBody.textContent).toBe('- alpha: run checks')
+    expect(betaBody.textContent).toBe('- beta: file results')
+  })
+
+  it('skills section without children (old daemon) renders as a plain text segment', () => {
+    const panel = openWith(sampleBreakdown({
+      categories: [
+        { name: 'System prompt', id: 'system_prompt', tokens: 5000, percentage: 2.5, color: '12', isFree: false, isReserved: false },
+      ],
+      systemPromptSections: [{ id: 'skills', text: '## Available Skills\n\n- alpha: run checks', tokens: 60 }],
+    }))
+    // No children → not a group: no per-skill list, the manifest text rides
+    // the segment body via the plain-text fallback.
+    expect(panel.querySelectorAll('[data-testid="ctx-item-list"]').length).toBe(0)
+    const row = panel.querySelector('[data-testid="ctx-segment-row"][data-seg="skills"]') as HTMLElement
+    expect(row.textContent).toContain('60')
+    expect(row.className).toContain('cursor-pointer')
+    const body = panel.querySelector('[data-testid="ctx-segment-body"][data-seg="skills"]') as HTMLElement
+    expect(body.classList.contains('hidden')).toBe(true)
+    expect(body.textContent).toBe('## Available Skills\n\n- alpha: run checks')
   })
 
   it('top-tool rows sum call and result tokens', () => {
@@ -1647,6 +1729,79 @@ describe('Header context accordion', () => {
     expect(catSegs(panel, 'system_prompt').classList.contains('hidden')).toBe(true)
   })
 
+  // The skills group: L2 row opens the per-skill list, L3 rows open the
+  // exact listing line. Same-layer mutual exclusion applies at both levels.
+  function skillsBreakdown(): ContextBreakdownData {
+    return accordionBreakdown({
+      systemPromptSections: [
+        {
+          id: 'skills', text: '## Available Skills\n\n- alpha: run checks\n- beta: file results', tokens: 120,
+          children: [
+            { id: 'alpha', text: '- alpha: run checks', tokens: 40 },
+            { id: 'beta', text: '- beta: file results', tokens: 42 },
+          ],
+        },
+        { id: 'other', text: 'OTHER TEXT', tokens: 100 },
+      ],
+    })
+  }
+  const itemRow = (panel: HTMLElement, seg: string): HTMLElement =>
+    panel.querySelector(`[data-testid="ctx-item-row"][data-seg="${seg}"]`) as HTMLElement
+  const itemBody = (panel: HTMLElement, seg: string): HTMLElement =>
+    panel.querySelector(`[data-testid="ctx-item-body"][data-seg="${seg}"]`) as HTMLElement
+  const itemList = (panel: HTMLElement, seg: string): HTMLElement =>
+    panel.querySelector(`[data-testid="ctx-item-list"][data-seg="${seg}"]`) as HTMLElement
+
+  it('skills group opens the child list; items toggle with item-level mutual exclusion', () => {
+    header.setContext(500, 200000)
+    header.setContextBreakdown(skillsBreakdown())
+    clickTrigger()
+    const panel = getPanel()!
+    click(catRow(panel, 'system_prompt'))
+
+    const group = segRow(panel, 'skills')
+    const list = itemList(panel, 'skills')
+    expect(list.classList.contains('hidden')).toBe(true)
+
+    click(group)
+    expect(list.classList.contains('hidden')).toBe(false)
+    expect(group.children[0].classList.contains('rotate-90')).toBe(true)
+    expect(itemBody(panel, 'alpha').classList.contains('hidden')).toBe(true)
+
+    click(itemRow(panel, 'alpha'))
+    expect(itemBody(panel, 'alpha').classList.contains('hidden')).toBe(false)
+    expect(itemBody(panel, 'alpha').textContent).toBe('- alpha: run checks')
+
+    click(itemRow(panel, 'beta'))
+    expect(itemBody(panel, 'alpha').classList.contains('hidden')).toBe(true)
+    expect(itemBody(panel, 'beta').classList.contains('hidden')).toBe(false)
+    expect(itemBody(panel, 'beta').textContent).toBe('- beta: file results')
+
+    click(itemRow(panel, 'beta'))
+    expect(itemBody(panel, 'beta').classList.contains('hidden')).toBe(true)
+  })
+
+  it('opening a text segment closes the skills group and its open item', () => {
+    header.setContext(500, 200000)
+    header.setContextBreakdown(skillsBreakdown())
+    clickTrigger()
+    const panel = getPanel()!
+    click(catRow(panel, 'system_prompt'))
+
+    click(segRow(panel, 'skills'))
+    click(itemRow(panel, 'alpha'))
+    expect(itemBody(panel, 'alpha').classList.contains('hidden')).toBe(false)
+
+    // Segment-level mutual exclusion cascades into the group's children.
+    click(segRow(panel, 'other'))
+    expect(itemList(panel, 'skills').classList.contains('hidden')).toBe(true)
+    expect(itemBody(panel, 'alpha').classList.contains('hidden')).toBe(true)
+
+    // Reopening the group does not resurrect the stale open item.
+    click(segRow(panel, 'skills'))
+    expect(itemBody(panel, 'alpha').classList.contains('hidden')).toBe(true)
+  })
+
   it('degrades: plain categories get no chevron and no segments container', () => {
     header.setContext(500, 200000)
     header.setContextBreakdown(accordionBreakdown())
@@ -1690,18 +1845,20 @@ describe('Header context accordion', () => {
     header.setContextBreakdown(sampleBreakdown({
       categories: [
         { name: 'System tools', id: 'system_tools', tokens: 200, percentage: 0.1, color: '45', isFree: false, isReserved: false },
+        { name: 'Subagents', id: 'subagents', tokens: 400, percentage: 0.2, color: '#e86ab0', isFree: false, isReserved: false },
         { name: 'Free space', tokens: 150000, percentage: 75.0, color: '240', isFree: true, isReserved: false },
       ],
       systemTools: [{ name: 'grep', tokens: 200, text: 'grep\n\nP\n\n{}' }],
       mcpToolsLoaded: [{ name: 'search', serverName: 'ddg', tokens: 300, isLoaded: true }],
-      agents: [{ agentType: 'general', source: 'builtin', tokens: 400 }],
+      agents: [{ agentType: 'general', source: 'builtin', tokens: 400, line: '- general: all-purpose (Tools: All tools)' }],
     }))
     clickTrigger()
     const panel = getPanel()!
 
     // Retirement proof: no section heading node titled 'System tools' — the
     // same text on the category row must not mask the check, so query the
-    // heading class, not textContent absence.
+    // heading class, not textContent absence. The flat agents heading is
+    // retired the same way: agents render through the subagents category.
     const headings: string[] = []
     for (const el of panel.querySelectorAll('div')) {
       if (el.className === 'mono text-[11px] text-t3 uppercase tracking-wider') {
@@ -1709,8 +1866,9 @@ describe('Header context accordion', () => {
       }
     }
     expect(headings).not.toContain('System tools')
+    expect(headings).not.toContain('Agents')
     expect(headings).toContain('MCP tools loaded')
-    expect(headings).toContain('Agents')
+    expect(panel.querySelector('[data-testid="ctx-category"][data-cat="subagents"]')).not.toBeNull()
 
     click(catRow(panel, 'system_tools'))
     expect(catSegs(panel, 'system_tools').classList.contains('hidden')).toBe(false)

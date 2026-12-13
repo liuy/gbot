@@ -181,12 +181,13 @@ func TestAssignResidual_ExactMap(t *testing.T) {
 		SystemPromptBase: 1_000,
 		MemoryFiles:      500,
 		SystemTools:      300,
+		Subagents:        100,
 		MCPLoaded:        200,
 	}
 	got := scaledSig(assignResidual(est, 10_000))
 	want := []string{
 		"System prompt=1000", "Memory files=500",
-		"System tools=300", "MCP tools=200", "Messages=8000",
+		"System tools=300", "Subagents=100", "MCP tools=200", "Messages=7900",
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("assigned = %v, want %v", got, want)
@@ -204,7 +205,7 @@ func TestAssignResidual_NegativeResidualClampsToZero(t *testing.T) {
 	got := scaledSig(assignResidual(est, 600))
 	want := []string{
 		"System prompt=1000", "Memory files=500",
-		"System tools=0", "MCP tools=0", "Messages=0",
+		"System tools=0", "Subagents=0", "MCP tools=0", "Messages=0",
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("assigned = %v, want %v (fixed kept, messages clamped)", got, want)
@@ -334,10 +335,12 @@ func TestContextBreakdown_CategoryIDs(t *testing.T) {
 	e.mcpRegistry = reg
 	// stubTool and testTool both feed "System tools": the merged category
 	// bills each built-in's full request entry (name + Prompt + schema),
-	// and the Agent stub contributes exactly that same form.
+	// and the Agent stub contributes exactly that same form. The stub prompt
+	// embeds the per-agent line (as the real prompt does), so it stays larger
+	// than the subagents carve and "System tools" keeps emitting.
 	e.tools["Bash"] = &stubTool{name: "Bash", prompt: "Run a shell command."}
 	e.tools["Read"] = &testTool{name: "Read"}
-	e.tools["Agent"] = &stubTool{name: "Agent", prompt: "Launch a new agent."}
+	e.tools["Agent"] = &stubTool{name: "Agent", prompt: "Launch a new agent. - TestAgent: test use (Tools: All tools)"}
 	e.messages = []types.Message{
 		{Role: types.RoleUser, Content: []types.ContentBlock{
 			{Type: types.ContentTypeText, Text: "Hello world"},
@@ -349,6 +352,7 @@ func TestContextBreakdown_CategoryIDs(t *testing.T) {
 		"System prompt":      "system_prompt",
 		"Memory files":       "memory_files",
 		"System tools":       "system_tools",
+		"Subagents":          "subagents",
 		"MCP tools":          "mcp_tools",
 		"Messages":           "messages",
 		"Free space":         "free_space",
@@ -375,10 +379,12 @@ func TestContextBreakdown_CategoryIDs(t *testing.T) {
 }
 
 // 2026-11-15 category merge: "Platform info" and "Skill listing" fold into
-// "System prompt", "Custom agents" into "System tools". The emitted category
-// list is exactly the six merged categories plus the always-emitted
-// free/reserved slices — with every input source active at once.
-func TestContextBreakdown_MergedCategoriesExactlySix(t *testing.T) {
+// "System prompt", "Custom agents" into "System tools". 2026-12-13 reorg:
+// the per-agent lines are carved back out of "System tools" into their own
+// "Subagents" category (the wui subagents accordion's billing bucket). The
+// emitted category list is exactly the seven categories plus the
+// always-emitted free/reserved slices — with every input source active.
+func TestContextBreakdown_MergedCategoriesExactlySeven(t *testing.T) {
 	t.Setenv("GBOT_AUTO_MEMORY_ENABLED", "1")
 	e := newTestEngineForBreakdown(t)
 	// The memory source rides in the injected block so "Memory files" is
@@ -404,7 +410,9 @@ func TestContextBreakdown_MergedCategoriesExactlySix(t *testing.T) {
 		},
 	})
 	e.mcpRegistry = reg
-	e.tools["Agent"] = &stubTool{name: "Agent", prompt: "Launch a new agent."}
+	// The stub prompt embeds the per-agent line (as the real prompt does),
+	// so "System tools" keeps a nonzero remainder after the carve.
+	e.tools["Agent"] = &stubTool{name: "Agent", prompt: "Launch a new agent. - TestAgent: test use (Tools: All tools)"}
 	e.messages = []types.Message{
 		{Role: types.RoleUser, Content: []types.ContentBlock{
 			{Type: types.ContentTypeText, Text: "Hello world"},
@@ -413,7 +421,7 @@ func TestContextBreakdown_MergedCategoriesExactlySix(t *testing.T) {
 	e.ContextTokens = 50_000
 
 	want := []string{
-		"System prompt", "Memory files", "System tools", "MCP tools",
+		"System prompt", "Memory files", "System tools", "Subagents", "MCP tools",
 		"Messages", "Free space", "Autocompact buffer",
 	}
 	bd := e.ContextBreakdown()
@@ -425,7 +433,7 @@ func TestContextBreakdown_MergedCategoriesExactlySix(t *testing.T) {
 		}
 	}
 	if !slices.Equal(got, want) {
-		t.Errorf("categories = %v\nwant exactly the six merged categories plus free/reserved:\n  %v", got, want)
+		t.Errorf("categories = %v\nwant exactly the seven categories plus free/reserved:\n  %v", got, want)
 	}
 }
 
@@ -510,6 +518,153 @@ func TestContextBreakdown_SystemToolsBillsAgentFullEntry(t *testing.T) {
 		}
 	}
 	t.Fatal(`"System tools" category not emitted`)
+}
+
+// The subagents carve reattributes the per-agent lines out of "System
+// tools": the new category's tokens equal the per-agent detail rows' sum
+// (same FormatAgentLine bytes, same estimator), and the deduction conserves
+// the pre-carve System tools estimate exactly.
+func TestContextBreakdown_SubagentsCarveReattributesAgentLines(t *testing.T) {
+	t.Setenv("GBOT_AUTO_MEMORY_ENABLED", "0")
+	e := newTestEngineForBreakdown(t)
+	e.SetSystemPrompt("x")
+	line := agenttool.FormatAgentLine(&types.AgentDefinition{AgentType: "Worker", WhenToUse: "grunt work"})
+	// The Agent tool's request form embeds the line, as the real prompt does;
+	// enough boilerplate around it that the carve stays a strict subset.
+	e.tools["Agent"] = &stubTool{name: "Agent", prompt: "Launch agents.\n" + line + "\n" + strings.Repeat("boilerplate prose ", 60)}
+	e.tools["Bash"] = &stubTool{name: "Bash", prompt: "Run a shell command."}
+	e.SetAgentDefs([]*types.AgentDefinition{{AgentType: "Worker", WhenToUse: "grunt work"}})
+	e.ContextTokens = 50_000
+
+	bd := e.ContextBreakdown()
+	var sys, sub, order int
+	for _, c := range bd.Categories {
+		switch c.Name {
+		case "System tools":
+			sys = c.Tokens
+			if order != 0 {
+				t.Errorf("System tools appears after another carved category (order=%d)", order)
+			}
+			order = 1
+		case "Subagents":
+			sub = c.Tokens
+			if order != 1 {
+				t.Errorf("Subagents emitted out of order after System tools (order=%d)", order)
+			}
+			order = 2
+		}
+	}
+	if order != 2 {
+		t.Fatalf("System tools/Subagents not both emitted (order=%d)", order)
+	}
+
+	agentSum := 0
+	for _, a := range bd.Agents {
+		agentSum += a.Tokens
+	}
+	if agentSum == 0 {
+		t.Fatal("agent detail rows sum to zero; fixture agent definition missing")
+	}
+	if sub != agentSum {
+		t.Errorf("Subagents = %d, want %d (sum of the per-agent detail rows' estimates)", sub, agentSum)
+	}
+	wantSys := e.estimateSystemTools(e.tools, nil, nil) - agentSum
+	if sys != wantSys {
+		t.Errorf("System tools = %d, want %d (pre-carve estimate minus the agent lines)", sys, wantSys)
+	}
+	if sys+sub != e.estimateSystemTools(e.tools, nil, nil) {
+		t.Errorf("System tools (%d) + Subagents (%d) != pre-carve estimate (%d) — carve not conserved",
+			sys, sub, e.estimateSystemTools(e.tools, nil, nil))
+	}
+	// The wui labels off the id, not the English name.
+	for _, c := range bd.Categories {
+		if c.Name == "Subagents" && c.ID != "subagents" {
+			t.Errorf("Subagents ID = %q, want subagents", c.ID)
+		}
+	}
+}
+
+// The carve bills only when the Agent tool's prompt is actually in the
+// request: a disabled or undiscovered-deferred Agent tool contributes no
+// agent-line bytes, so no Subagents category may appear.
+func TestContextBreakdown_SubagentsAbsentWhenAgentToolNotBilled(t *testing.T) {
+	defs := []*types.AgentDefinition{{AgentType: "Worker", WhenToUse: "grunt work"}}
+
+	t.Run("deferred undiscovered", func(t *testing.T) {
+		e := newTestEngineForBreakdown(t)
+		e.SetSystemPrompt("x")
+		e.toolSearch = newToolSearchState()
+		e.tools["Agent"] = deferredStubTool("Agent")
+		e.SetAgentDefs(defs)
+		e.ContextTokens = 5_000
+		for _, c := range e.ContextBreakdown().Categories {
+			if c.Name == "Subagents" {
+				t.Errorf("Subagents = %d tokens, but the deferred-undiscovered Agent tool's prompt never enters the request", c.Tokens)
+			}
+		}
+	})
+
+	t.Run("disabled", func(t *testing.T) {
+		e := newTestEngineForBreakdown(t)
+		e.SetSystemPrompt("x")
+		e.tools["Agent"] = namedDisabledTool{name: "Agent"}
+		e.SetAgentDefs(defs)
+		e.ContextTokens = 5_000
+		for _, c := range e.ContextBreakdown().Categories {
+			if c.Name == "Subagents" {
+				t.Errorf("Subagents = %d tokens, but the disabled Agent tool's prompt never enters the request", c.Tokens)
+			}
+		}
+	})
+}
+
+// The clamp caps the carve at the pre-carve "System tools" estimate. A real
+// Agent prompt embeds the lines, so the clamp is only reachable with a
+// stubbed near-empty prompt plus agent lines whose sum overshoots the
+// category. The clamped category lands on exactly zero, which buildCategories
+// drops (it would still emit a negative), and Subagents carries the capped
+// value instead of the overshooting Σ lines.
+func TestContextBreakdown_SubagentsCarveClampedToSystemTools(t *testing.T) {
+	t.Setenv("GBOT_AUTO_MEMORY_ENABLED", "0")
+	e := newTestEngineForBreakdown(t)
+	e.SetSystemPrompt("x")
+	e.tools["Agent"] = &stubTool{name: "Agent", prompt: ""}
+	e.tools["Bash"] = &stubTool{name: "Bash", prompt: "Run a shell command."}
+	var defs []*types.AgentDefinition
+	for i := range 8 {
+		defs = append(defs, &types.AgentDefinition{
+			AgentType: fmt.Sprintf("worker-%d", i),
+			WhenToUse: strings.Repeat("diligent over-provisioned grunt work prose ", 40),
+		})
+	}
+	e.SetAgentDefs(defs)
+	e.ContextTokens = 50_000
+
+	preCarve := e.estimateSystemTools(e.tools, nil, nil)
+	carve := 0
+	for _, d := range defs {
+		carve += e.EstimateTokensCalibrated(agenttool.FormatAgentLine(d))
+	}
+	if carve <= preCarve {
+		t.Fatalf("fixture does not exercise the clamp: Σ agent lines %d <= System tools estimate %d", carve, preCarve)
+	}
+
+	bd := e.ContextBreakdown()
+	sub := -1
+	for _, c := range bd.Categories {
+		switch c.Name {
+		case "System tools":
+			t.Errorf("System tools emitted with %d tokens, but the clamp zeroes the category and the zero-token rule drops it", c.Tokens)
+		case "Subagents":
+			sub = c.Tokens
+		}
+	}
+	if sub == -1 {
+		t.Fatal(`"Subagents" category not emitted`)
+	}
+	if sub != preCarve {
+		t.Errorf("Subagents = %d, want %d (pre-carve System tools estimate; the uncapped Σ agent lines is %d)", sub, preCarve, carve)
+	}
 }
 
 // "Tool prompts" merged into "System tools": the merged category bills each
@@ -2170,7 +2325,7 @@ func TestBuildCategories_ZeroTokenCategoriesDropped(t *testing.T) {
 
 func scaledSig(out scaledComponents) []string {
 	names := []string{
-		"System prompt", "Memory files", "System tools", "MCP tools", "Messages",
+		"System prompt", "Memory files", "System tools", "Subagents", "MCP tools", "Messages",
 	}
 	sig := make([]string, 0, len(out)+1)
 	for _, n := range names {
@@ -2196,7 +2351,7 @@ func TestAssignResidual_AllKeysPresent(t *testing.T) {
 	got := scaledSig(out)
 	want := []string{
 		"System prompt=0", "Memory files=0",
-		"System tools=0", "MCP tools=0", "Messages=1000",
+		"System tools=0", "Subagents=0", "MCP tools=0", "Messages=1000",
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("assigned = %v, want %v", got, want)
@@ -2915,9 +3070,10 @@ func TestBuildDetails_Agents(t *testing.T) {
 		AgentType: "Alpha",
 		Source:    "built-in",
 		Tokens:    e.EstimateTokensCalibrated(agenttool.FormatAgentLine(defs[1])),
+		Line:      agenttool.FormatAgentLine(defs[1]),
 	}}
 	if !slices.Equal(ds.agents, want) {
-		t.Errorf("agents = %v, want %v", ds.agents, want)
+		t.Errorf("agents = %+v, want %+v", ds.agents, want)
 	}
 }
 

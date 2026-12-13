@@ -27,6 +27,16 @@ func writeMemoIndex(t *testing.T, memDir, body string) {
 	}
 }
 
+// promptSectionsEqual compares recursively: the Children slice (per-skill
+// rows) is part of the memo's value, so a stale memo must be observable
+// through it too.
+func promptSectionsEqual(a, b []PromptSection) bool {
+	return slices.EqualFunc(a, b, func(x, y PromptSection) bool {
+		return x.ID == y.ID && x.Text == y.Text && x.Tokens == y.Tokens && x.Source == y.Source &&
+			promptSectionsEqual(x.Children, y.Children)
+	})
+}
+
 // The item-6 anchor: two breakdowns over an unchanged engine state compute
 // the spec half exactly once, and the products are fully equal.
 func TestSpecEstimateMemo_SameSpecZeroRecompute(t *testing.T) {
@@ -46,10 +56,10 @@ func TestSpecEstimateMemo_SameSpecZeroRecompute(t *testing.T) {
 	if !slices.Equal(bd1.Categories, bd2.Categories) {
 		t.Error("categories differ between two memoized breakdowns")
 	}
-	if !slices.Equal(bd1.SystemPromptSections, bd2.SystemPromptSections) {
+	if !promptSectionsEqual(bd1.SystemPromptSections, bd2.SystemPromptSections) {
 		t.Error("system prompt sections differ between two memoized breakdowns")
 	}
-	if !slices.Equal(bd1.MemorySections, bd2.MemorySections) {
+	if !promptSectionsEqual(bd1.MemorySections, bd2.MemorySections) {
 		t.Error("memory sections differ between two memoized breakdowns")
 	}
 	if len(bd1.MemorySections) != 2 {

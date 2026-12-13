@@ -519,6 +519,9 @@ const ANSI_TO_CSS: Record<string, string> = {
   '160': 'var(--color-red)',
 }
 function ansiToCss(code: string): string {
+  // Subagents category ships a literal hex; pass hexes through so the server
+  // can pick palette-external colors without a client-side table entry.
+  if (code.startsWith('#')) return code
   return ANSI_TO_CSS[code] ?? 'var(--color-t3)'
 }
 
@@ -550,6 +553,7 @@ const CATEGORY_I18N: Record<string, StaticKey> = {
   base_prompt: 'ctxCatBasePrompt',
   memory_files: 'ctxCatMemoryFiles',
   system_tools: 'ctxCatSystemTools',
+  subagents: 'ctxCatSubagents',
   mcp_tools: 'ctxCatMcpTools',
   messages: 'ctxCatMessages',
   free_space: 'ctxCatFreeSpace',
@@ -664,17 +668,28 @@ function renderBreakdownContent(panel: HTMLDivElement, data: ContextBreakdownDat
   // once) and toggled purely via the hidden class.
   let openCat: { segs: HTMLElement; chev: Element } | null = null
   let openSeg: { body: HTMLElement; chev: Element } | null = null
+  let openItem: { body: HTMLElement; chev: Element } | null = null
   const collapseCat = () => {
     if (!openCat) return
     openCat.segs.classList.add('hidden')
     openCat.chev.classList.remove('rotate-90')
     openCat = null
   }
+  const collapseItem = () => {
+    if (!openItem) return
+    openItem.body.classList.add('hidden')
+    openItem.chev.classList.remove('rotate-90')
+    openItem = null
+  }
   const collapseSeg = () => {
     if (!openSeg) return
     openSeg.body.classList.add('hidden')
     openSeg.chev.classList.remove('rotate-90')
     openSeg = null
+    // Item bodies only exist inside a group's list; the group closing (or
+    // being swapped for another segment) hides them, so their tracker must
+    // reset too or a reopen would resurrect a stale open body.
+    collapseItem()
   }
 
   // Sections behind a category row; undefined degrades the row to plain.
@@ -683,6 +698,9 @@ function renderBreakdownContent(panel: HTMLDivElement, data: ContextBreakdownDat
     if (cat.id === 'memory_files' && data.memorySections?.length) return data.memorySections
     if (cat.id === 'system_tools' && data.systemTools.length > 0) {
       return data.systemTools.map((tool) => ({ id: tool.name, text: tool.text, tokens: tool.tokens }))
+    }
+    if (cat.id === 'subagents' && data.agents.length > 0) {
+      return data.agents.map((a) => ({ id: a.agentType, text: a.line, tokens: a.tokens }))
     }
     return undefined
   }
@@ -722,15 +740,20 @@ function renderBreakdownContent(panel: HTMLDivElement, data: ContextBreakdownDat
       segs.dataset.cat = cat.id ?? ''
       for (const seg of sections) {
         const segWrap = createElement('div')
-        const hasBody = !!seg.text
+        // A section with children is a group (the skills listing): its row
+        // opens the child list instead of a text body. Children only ride on
+        // newer servers; without them the plain-text recipe below holds.
+        const kids = seg.children
+        const isGroup = !!kids && kids.length > 0
+        const hasBody = !isGroup && !!seg.text
         const segRow = createElement(
           'div',
-          'flex items-center gap-2 px-6 py-1 rounded-lg' + (hasBody ? ' cursor-pointer hover:bg-ink3/30 select-none' : ''),
+          'flex items-center gap-2 px-6 py-1 rounded-lg' + (hasBody || isGroup ? ' cursor-pointer hover:bg-ink3/30 select-none' : ''),
         )
         segRow.dataset.testid = 'ctx-segment-row'
         segRow.dataset.seg = seg.id
         let segChev: Element | null = null
-        if (hasBody) {
+        if (hasBody || isGroup) {
           segChev = renderIcon('chevron-right', { size: 14, className: CHEV_ICON })
           segRow.appendChild(segChev)
         } else {
@@ -750,7 +773,62 @@ function renderBreakdownContent(panel: HTMLDivElement, data: ContextBreakdownDat
         segTok.textContent = formatTokenCount(seg.tokens)
         segRow.appendChild(segTok)
         segWrap.appendChild(segRow)
-        if (hasBody) {
+        if (isGroup) {
+          // Per-skill rows: the segment-row recipe one indent level deeper.
+          const kidsBox = createElement('div', 'hidden')
+          kidsBox.dataset.testid = 'ctx-item-list'
+          kidsBox.dataset.seg = seg.id
+          for (const kid of kids!) {
+            const kidWrap = createElement('div')
+            const kidRow = createElement(
+              'div',
+              'flex items-center gap-2 px-8 py-1 rounded-lg cursor-pointer hover:bg-ink3/30 select-none',
+            )
+            kidRow.dataset.testid = 'ctx-item-row'
+            kidRow.dataset.seg = kid.id
+            const kidChev = renderIcon('chevron-right', { size: 14, className: CHEV_ICON })
+            kidRow.appendChild(kidChev)
+            const kidName = createElement('span', 'text-[13px] text-t2 flex-1 truncate')
+            kidName.textContent = kid.id
+            kidRow.appendChild(kidName)
+            const kidTok = createElement('span', 'mono text-[12px] text-t3')
+            kidTok.textContent = formatTokenCount(kid.tokens)
+            kidRow.appendChild(kidTok)
+            kidWrap.appendChild(kidRow)
+            const kidBody = createElement(
+              'div',
+              'hidden mx-8 my-1 max-h-[40dvh] overflow-y-auto rounded-md bg-ink3/30 px-3 py-2 mono text-[11px] text-t3 whitespace-pre-wrap break-words',
+            )
+            kidBody.dataset.testid = 'ctx-item-body'
+            kidBody.dataset.seg = kid.id
+            // Raw prompt text — textContent only, never innerHTML.
+            kidBody.textContent = kid.text!
+            kidWrap.appendChild(kidBody)
+            kidRow.addEventListener('click', () => {
+              if (openItem && openItem.body === kidBody) {
+                collapseItem()
+                return
+              }
+              collapseItem()
+              kidBody.classList.remove('hidden')
+              kidChev.classList.add('rotate-90')
+              openItem = { body: kidBody, chev: kidChev }
+            })
+            kidsBox.appendChild(kidWrap)
+          }
+          segWrap.appendChild(kidsBox)
+          const chevRef = segChev!
+          segRow.addEventListener('click', () => {
+            if (openSeg && openSeg.body === kidsBox) {
+              collapseSeg()
+              return
+            }
+            collapseSeg()
+            kidsBox.classList.remove('hidden')
+            chevRef.classList.add('rotate-90')
+            openSeg = { body: kidsBox, chev: chevRef }
+          })
+        } else if (hasBody) {
           const body = createElement(
             'div',
             'hidden mx-6 my-1 max-h-[40dvh] overflow-y-auto rounded-md bg-ink3/30 px-3 py-2 mono text-[11px] text-t3 whitespace-pre-wrap break-words',
@@ -835,21 +913,10 @@ function renderBreakdownContent(panel: HTMLDivElement, data: ContextBreakdownDat
     }
   }
 
-  if (data.agents.length > 0) {
-    const sec = createSection(t('ctxAgents'))
-    panel.appendChild(sec)
-    for (const a of data.agents) {
-      panel.appendChild(createDetailRow(a.agentType + ' (' + a.source + ')', a.tokens))
-    }
-  }
-
-  if (data.skills.length > 0) {
-    const sec = createSection(t('ctxSkills'))
-    panel.appendChild(sec)
-    for (const s of data.skills) {
-      panel.appendChild(createDetailRow(s.name + ' (' + s.source + ')', s.tokens))
-    }
-  }
+  // The agents/skills flat sections are retired: subagents render as the
+  // subagents category's accordion (one segment per agent, its prompt line
+  // as body), skills as the system-prompt listing's group with per-skill
+  // children.
 }
 
 function createContextPopover(onRequest: () => void, onCompact?: () => void): {

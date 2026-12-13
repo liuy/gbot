@@ -188,6 +188,9 @@ func TestContextBreakdownWire_AllFields(t *testing.T) {
 		},
 		SystemPromptSections: []engine.PromptSection{
 			{ID: "base", Text: "T", Tokens: 9, Source: "system_md"},
+			{ID: "skills", Text: "## Available Skills\n\n- alpha: run checks", Tokens: 12, Children: []engine.PromptSection{
+				{ID: "alpha", Text: "- alpha: run checks", Tokens: 5},
+			}},
 		},
 		MemorySections: []engine.PromptSection{
 			{ID: "index", Text: "M", Tokens: 8, Source: "memory_md"},
@@ -196,7 +199,7 @@ func TestContextBreakdownWire_AllFields(t *testing.T) {
 			{Path: "CLAUDE.md", Tokens: 1500},
 		},
 		Agents: []engine.AgentDetail{
-			{AgentType: "coder", Source: "built-in", Tokens: 400},
+			{AgentType: "coder", Source: "built-in", Tokens: 400, Line: "- coder: writes code (Tools: All tools)"},
 		},
 		Skills: []engine.SkillDetail{
 			{Name: "commit", Source: "plugin", Tokens: 300},
@@ -231,7 +234,7 @@ func TestContextBreakdownWire_AllFields(t *testing.T) {
 	// The accordion arrays ride the same payload: sections present with every
 	// field, tool text included.
 	sps, ok := msg["systemPromptSections"].([]any)
-	if !ok || len(sps) != 1 {
+	if !ok || len(sps) != 2 {
 		t.Fatalf("systemPromptSections: ok=%v len=%d", ok, len(sps))
 	}
 	sps0 := sps[0].(map[string]any)
@@ -246,6 +249,26 @@ func TestContextBreakdownWire_AllFields(t *testing.T) {
 	}
 	if sps0["source"] != "system_md" {
 		t.Errorf("sps0 source = %v, want system_md", sps0["source"])
+	}
+	// The skills group nests its per-skill rows as children on the wire.
+	sps1 := sps[1].(map[string]any)
+	kids, ok := sps1["children"].([]any)
+	if !ok || len(kids) != 1 {
+		t.Fatalf("skills children: ok=%v len=%d", ok, len(kids))
+	}
+	kid0 := kids[0].(map[string]any)
+	if kid0["id"] != "alpha" {
+		t.Errorf("child id = %v, want alpha", kid0["id"])
+	}
+	if kid0["text"] != "- alpha: run checks" {
+		t.Errorf("child text = %v, want the exact listing line", kid0["text"])
+	}
+	if kid0["tokens"] != float64(5) {
+		t.Errorf("child tokens = %v, want 5", kid0["tokens"])
+	}
+	// A plain section carries no children key on the wire.
+	if _, present := sps0["children"]; present {
+		t.Errorf("plain section carries a children key: %v", sps0["children"])
 	}
 	msecs, ok := msg["memorySections"].([]any)
 	if !ok || len(msecs) != 1 {
@@ -273,6 +296,10 @@ func TestContextBreakdownWire_AllFields(t *testing.T) {
 	ag0 := agents[0].(map[string]any)
 	if ag0["agentType"] != "coder" {
 		t.Errorf("ag0 agentType = %v", ag0["agentType"])
+	}
+	// The subagents accordion body rides the row as the exact prompt line.
+	if ag0["line"] != "- coder: writes code (Tools: All tools)" {
+		t.Errorf("ag0 line = %v, want the exact FormatAgentLine text", ag0["line"])
 	}
 
 	skills, ok := msg["skills"].([]any)

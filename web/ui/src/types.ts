@@ -84,8 +84,10 @@ export type ContextCategoryData = {
 export type MCPToolDetailData = { name: string; serverName: string; tokens: number; isLoaded: boolean }
 export type SystemToolDetailData = { name: string; tokens: number; text?: string }
 // Optional throughout: an older server sends none of the accordion fields.
-export type PromptSectionData = { id: string; text?: string; tokens: number; source?: string }
-export type AgentDetailData = { agentType: string; source: string; tokens: number }
+// Children nests one level (per-skill rows inside the skills listing); an
+// older server omits it, and the section then renders its own text.
+export type PromptSectionData = { id: string; text?: string; tokens: number; source?: string; children?: PromptSectionData[] }
+export type AgentDetailData = { agentType: string; source: string; tokens: number; line?: string }
 export type SkillDetailData = { name: string; source: string; tokens: number }
 export type MessageBreakdownData = {
   toolCallTokens: number; toolResultTokens: number; attachmentTokens: number

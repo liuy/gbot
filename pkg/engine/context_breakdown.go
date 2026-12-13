@@ -56,12 +56,16 @@ type ContextBreakdown struct {
 // PromptSection is one collapsible segment of the system prompt or the typed
 // memory prompt. Source badges the segment's origin: system_md/soul_md/
 // memory_md render as literal file-name badges; readonly/builtin go through
-// the client's i18n; empty renders no badge.
+// the client's i18n; empty renders no badge. Children nests one level deeper
+// (the skills listing's per-skill rows); nil renders the section as a plain
+// text segment.
 type PromptSection struct {
 	ID     string
 	Text   string
 	Tokens int
 	Source string
+
+	Children []PromptSection
 }
 
 // ContextCategory is one slice of the context pie.
@@ -122,6 +126,10 @@ type AgentDetail struct {
 	AgentType string
 	Source    string
 	Tokens    int
+
+	// Line is the exact FormatAgentLine text the Agent tool's Prompt() embeds —
+	// the subagents accordion's body text, whose estimate is Tokens.
+	Line string
 }
 
 // SkillDetail describes one skill frontmatter.
@@ -161,14 +169,15 @@ type AttachmentByType struct {
 
 // CategoryColorPalette — TUI-friendly color names for categories.
 const (
-	ColorSystemPrompt = "12"  // blue
-	ColorMemoryFiles  = "220" // yellow
-	ColorSystemTools  = "45"  // green-cyan
-	ColorMCPLoaded    = "46"  // green
-	ColorMCPDeferred  = "22"  // dark green
-	ColorMessages     = "255" // white
-	ColorFree         = "240" // dim
-	ColorReserved     = "160" // red
+	ColorSystemPrompt = "12"      // blue
+	ColorMemoryFiles  = "220"     // yellow
+	ColorSystemTools  = "45"      // green-cyan
+	ColorSubagents    = "#e86ab0" // pink
+	ColorMCPLoaded    = "46"      // green
+	ColorMCPDeferred  = "22"      // dark green
+	ColorMessages     = "255"     // white
+	ColorFree         = "240"     // dim
+	ColorReserved     = "160"     // red
 )
 
 // GridWidth is always 20 columns.
@@ -247,6 +256,29 @@ func (e *Engine) ContextBreakdown() *ContextBreakdown {
 	// residual (total − fixedSum, clamped at zero). Reserved (autocompact
 	// buffer) is part of free space, not used tokens, so it stays out of the
 	// residual target.
+	//
+	// Subagents carve: the per-agent lines are real bytes inside the Agent
+	// tool's Prompt() half, which the System tools estimate bills wholesale.
+	// The carve reattributes exactly those bytes (the per-agent detail rows
+	// already estimate the same lines) to their own category; the fixedSum is
+	// unchanged, so Messages absorbs the same residual as before the split.
+	agentCarve := 0
+	if t, ok := toolsSnapshot["Agent"]; ok && billedSystemTool("Agent", t, toolSearchSnap) {
+		for _, d := range agentDefs {
+			if d == nil {
+				continue
+			}
+			agentCarve += e.EstimateTokensCalibrated(agenttool.FormatAgentLine(d))
+		}
+	}
+	// The lines are a strict subset of the billed Agent prompt bytes, so the
+	// carve can only exceed the category estimate through a stubbed Agent
+	// tool (tests); clamping keeps both categories non-negative and their sum
+	// conserved.
+	agentCarve = min(agentCarve, estimates.SystemTools)
+	estimates.SystemTools -= agentCarve
+	estimates.Subagents = agentCarve
+
 	scaled := assignResidual(estimates, totalExact)
 
 	detailSlices := e.buildDetails(
@@ -294,6 +326,7 @@ type componentEstimates struct {
 	SystemPromptBase int
 	MemoryFiles      int
 	SystemTools      int
+	Subagents        int
 	MCPLoaded        int
 }
 
@@ -385,6 +418,24 @@ func (e *Engine) estimateSystemPromptSections(
 	return sysPromptSections{base: e.EstimateTokensCalibrated(base)}
 }
 
+// billedSystemTool reports whether a built-in tool's request form is billed
+// into the "System tools" estimate: enabled, non-MCP, and not an
+// undiscovered deferred tool. Shared by the estimate loop and the subagents
+// carve, so the two can never disagree about whether the Agent tool's
+// prompt bytes are in the request.
+func billedSystemTool(name string, t tool.Tool, toolSearchSnap *toolSearchState) bool {
+	if !t.IsEnabled() {
+		return false
+	}
+	if isMCPToolName(name) {
+		return false
+	}
+	if tool.IsDeferred(t) && toolSearchSnap != nil && !toolSearchSnap.IsDiscovered(name) {
+		return false
+	}
+	return true
+}
+
 // estimateSystemTools sums the request entries (name + prompt + input schema
 // JSON) of enabled built-in tools, excluding deferred-undiscovered tools and
 // MCP tools. The Agent tool is a built-in like any other: estimateSingleTool
@@ -397,13 +448,7 @@ func (e *Engine) estimateSystemTools(
 ) int {
 	total := 0
 	for name, t := range toolsSnapshot {
-		if !t.IsEnabled() {
-			continue
-		}
-		if isMCPToolName(name) {
-			continue
-		}
-		if tool.IsDeferred(t) && toolSearchSnap != nil && !toolSearchSnap.IsDiscovered(name) {
+		if !billedSystemTool(name, t, toolSearchSnap) {
 			continue
 		}
 		total += e.estimateSingleTool(t)
@@ -633,11 +678,12 @@ type scaledComponents map[string]int
 // total), never smeared back onto the fixed components: that would let the
 // proportional scaling return through the back door.
 func assignResidual(est componentEstimates, total int) scaledComponents {
-	fixedSum := est.SystemPromptBase + est.MemoryFiles + est.SystemTools + est.MCPLoaded
+	fixedSum := est.SystemPromptBase + est.MemoryFiles + est.SystemTools + est.Subagents + est.MCPLoaded
 	return scaledComponents{
 		"System prompt": est.SystemPromptBase,
 		"Memory files":  est.MemoryFiles,
 		"System tools":  est.SystemTools,
+		"Subagents":     est.Subagents,
 		"MCP tools":     est.MCPLoaded,
 		"Messages":      max(total-fixedSum, 0),
 	}
@@ -651,6 +697,7 @@ var categoryOrder = []string{
 	"System prompt",
 	"Memory files",
 	"System tools",
+	"Subagents",
 	"MCP tools",
 	"Deferred tools",
 	"Messages",
@@ -662,6 +709,7 @@ var categoryColors = map[string]string{
 	"System prompt":      ColorSystemPrompt,
 	"Memory files":       ColorMemoryFiles,
 	"System tools":       ColorSystemTools,
+	"Subagents":          ColorSubagents,
 	"MCP tools":          ColorMCPLoaded,
 	"Deferred tools":     ColorMCPDeferred,
 	"Messages":           ColorMessages,
@@ -676,6 +724,7 @@ var categoryIDs = map[string]string{
 	"System prompt":      "system_prompt",
 	"Memory files":       "memory_files",
 	"System tools":       "system_tools",
+	"Subagents":          "subagents",
 	"MCP tools":          "mcp_tools",
 	"Messages":           "messages",
 	"Free space":         "free_space",
@@ -948,16 +997,18 @@ func (e *Engine) buildDetails(
 
 	// Agents. The rows are informational detail: each row estimates the
 	// definition's FormatAgentLine text, the same lines the Agent tool's
-	// Prompt() embeds — that cost sits inside the "System tools" category
-	// via the Agent tool's request entry, not in a category of its own.
+	// Prompt() embeds — the breakdown carves their tokens out of the
+	// "System tools" estimate into the "Subagents" category.
 	for _, d := range agentDefs {
 		if d == nil {
 			continue
 		}
+		line := agenttool.FormatAgentLine(d)
 		ds.agents = append(ds.agents, AgentDetail{
 			AgentType: d.AgentType,
 			Source:    string(d.Source),
-			Tokens:    e.EstimateTokensCalibrated(agenttool.FormatAgentLine(d)),
+			Tokens:    e.EstimateTokensCalibrated(line),
+			Line:      line,
 		})
 	}
 

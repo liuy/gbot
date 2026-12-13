@@ -523,3 +523,63 @@ func firstLine(s string) string {
 	line, _, _ := strings.Cut(s, "\n")
 	return line
 }
+
+// The skills section carries one child per listing line: the child text is
+// that line's exact bytes (a span of the section text, so the accordion's
+// body claim reconciles with the group's token estimate), the id is the
+// parsed skill name, and the group still bills the whole block.
+func TestBuildSystemPromptSections_SkillsChildrenCarveListingLines(t *testing.T) {
+	listing := "- alpha: run the checks\n- beta: file the results"
+	e := newSectionsFixture(t, t.TempDir(), t.TempDir(), listing)
+
+	bd := e.ContextBreakdown()
+	skills := sectionByID(bd.SystemPromptSections, "skills")
+	if skills.Text != "## Available Skills\n\n"+listing {
+		t.Fatalf("skills text = %q, want the Build-written header + listing", skills.Text)
+	}
+	gotIDs := make([]string, 0, len(skills.Children))
+	for _, c := range skills.Children {
+		gotIDs = append(gotIDs, c.ID)
+	}
+	if !slices.Equal(gotIDs, []string{"alpha", "beta"}) {
+		t.Fatalf("children ids = %v, want [alpha beta]", gotIDs)
+	}
+	listingLines := strings.Split(listing, "\n")
+	for i, c := range skills.Children {
+		if c.Text != listingLines[i] {
+			t.Errorf("child %q text = %q, want its exact listing line %q", c.ID, c.Text, listingLines[i])
+		}
+		if !strings.Contains(skills.Text, c.Text) {
+			t.Errorf("child %q text is not a byte span of the section text", c.ID)
+		}
+		if c.Tokens != e.EstimateTokensCalibrated(c.Text) {
+			t.Errorf("child %q tokens = %d, want %d (estimate of the same line bytes)", c.ID, c.Tokens, e.EstimateTokensCalibrated(c.Text))
+		}
+		if c.Source != "" {
+			t.Errorf("child %q source = %q, want empty", c.ID, c.Source)
+		}
+	}
+	if skills.Tokens != e.EstimateTokensCalibrated(skills.Text) {
+		t.Errorf("skills tokens = %d, want %d (the group still bills the whole block: header + listing)",
+			skills.Tokens, e.EstimateTokensCalibrated(skills.Text))
+	}
+}
+
+// A hand-set prompt's "## Available Skills" prose lives in a generic block:
+// structure is claimed at birth, so it renders one textless-children "other"
+// section — no carved children, no fabricated listing.
+func TestBuildSystemPromptSections_HandPromptSkillsProseGetsNoChildren(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	e := &Engine{}
+	raw := "hand preamble\n\n## Available Skills\n\n- dream skill: x"
+	spec := context.LiteralSystemPrompt(raw)
+	claims := context.ClaimPromptSources(spec.BlockTexts(), spec)
+
+	secs := e.buildSystemPromptSections(spec, claims, "m", nil)
+	if len(secs) != 1 || secs[0].ID != "other" {
+		t.Fatalf("sections = %v, want exactly one other section", sectionIDs(secs))
+	}
+	if secs[0].Children != nil {
+		t.Errorf("children = %v, want none (hand-set prompt blocks never carve)", secs[0].Children)
+	}
+}

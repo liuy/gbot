@@ -57,6 +57,10 @@ type promptSectionWire struct {
 	Text   string `json:"text"`
 	Tokens int    `json:"tokens"`
 	Source string `json:"source,omitempty"`
+	// Children nests one level (per-skill rows inside the skills listing);
+	// absent when the section is a plain text segment. An older client
+	// ignores the unknown field and renders the section text as before.
+	Children []promptSectionWire `json:"children,omitempty"`
 }
 
 type memoryFileDetailWire struct {
@@ -68,6 +72,9 @@ type agentDetailWire struct {
 	AgentType string `json:"agentType"`
 	Source    string `json:"source"`
 	Tokens    int    `json:"tokens"`
+	// Line is the exact prompt line the subagents accordion shows; omitted
+	// so an older client's rendering is unchanged by the extra field.
+	Line string `json:"line,omitempty"`
 }
 
 type skillDetailWire struct {
@@ -122,6 +129,7 @@ func convertPromptSections(in []engine.PromptSection) []promptSectionWire {
 	out := make([]promptSectionWire, len(in))
 	for i, s := range in {
 		out[i] = promptSectionWire{ID: s.ID, Text: s.Text, Tokens: s.Tokens, Source: s.Source}
+		out[i].Children = convertPromptSections(s.Children)
 	}
 	return out
 }
@@ -137,7 +145,7 @@ func convertMemoryFiles(in []engine.MemoryFileDetail) []memoryFileDetailWire {
 func convertAgents(in []engine.AgentDetail) []agentDetailWire {
 	out := make([]agentDetailWire, len(in))
 	for i, a := range in {
-		out[i] = agentDetailWire{AgentType: a.AgentType, Source: a.Source, Tokens: a.Tokens}
+		out[i] = agentDetailWire{AgentType: a.AgentType, Source: a.Source, Tokens: a.Tokens, Line: a.Line}
 	}
 	return out
 }

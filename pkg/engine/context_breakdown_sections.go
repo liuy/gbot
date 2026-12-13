@@ -86,9 +86,11 @@ func (e *Engine) buildSystemPromptSections(
 				Text: expand(block.Text),
 			}
 		case context.BlockSkills:
+			text := strings.TrimPrefix(block.Text, "\n\n")
 			sec = PromptSection{
-				ID:   "skills",
-				Text: strings.TrimPrefix(block.Text, "\n\n"),
+				ID:       "skills",
+				Text:     text,
+				Children: skillListingChildren(text, e),
 			}
 		case context.BlockVoice:
 			sec = PromptSection{
@@ -105,6 +107,31 @@ func (e *Engine) buildSystemPromptSections(
 		sections = append(sections, sec)
 	}
 	return sections
+}
+
+// skillListingChildren carves the skills listing's per-skill rows out of the
+// section text: every non-empty line under the listing header is one entry
+// (BuildSkillListing emits exactly one "- name: …" line per skill), and the
+// child text is that line's exact bytes — the same spans the section's token
+// estimate bills, so text and tokens reconcile. The name parse mirrors
+// buildDetails' skill rows.
+func skillListingChildren(text string, e *Engine) []PromptSection {
+	var children []PromptSection
+	for line := range strings.SplitSeq(text, "\n") {
+		if strings.TrimSpace(line) == "" || strings.HasPrefix(line, "## ") {
+			continue
+		}
+		name := strings.TrimPrefix(strings.TrimSpace(line), "- ")
+		if idx := strings.Index(name, ": "); idx >= 0 {
+			name = name[:idx]
+		}
+		children = append(children, PromptSection{
+			ID:     name,
+			Text:   line,
+			Tokens: e.EstimateTokensCalibrated(line),
+		})
+	}
+	return children
 }
 
 // buildMemorySections splits the typed-memory prompt at the MEMORY.md
