@@ -50,7 +50,7 @@ class ConnectionForegroundServiceTest {
 
 		assertThat(channel).isNotNull()
 		assertThat(channel!!.id).isEqualTo("gbot_server_channel")
-		assertThat(channel.importance).isEqualTo(android.app.NotificationManager.IMPORTANCE_LOW)
+		assertThat(channel.importance).isEqualTo(android.app.NotificationManager.IMPORTANCE_MIN)
 	}
 
 	@Test

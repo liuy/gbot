@@ -41,6 +41,7 @@ class ConnectionForegroundService : Service() {
     companion object {
         const val CHANNEL_ID = "gbot_server_channel"
         const val NOTIFICATION_ID = 1001
+        const val DOWNLOAD_NOTIFICATION_ID = 1002
         const val EXTRA_HOST = "extra_host" // gbot server host (was: SSH server host)
         const val EXTRA_PORT = "extra_port" // gbot server port, default 8765
         const val DEFAULT_HOST = "127.0.0.1"
@@ -117,8 +118,9 @@ class ConnectionForegroundService : Service() {
         createNotificationChannel()
         // The downloader pokes this (throttled) whenever its state changed;
         // rendering stays service-owned: the content is re-synthesized here
-        // from both states, so two writers can never fight over id 1001.
-        ArtifactDownloader.requestRender = { renderStatusNotification() }
+        // from the downloader state alone, so two writers can never fight
+        // over id 1002.
+        ArtifactDownloader.requestRender = { renderDownloadNotification() }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -126,15 +128,17 @@ class ConnectionForegroundService : Service() {
         targetHost = host
         targetPort = port
 
-        startForeground(NOTIFICATION_ID, buildStatusNotification(host, port, ArtifactDownloader.state.get()))
+        startForeground(NOTIFICATION_ID, buildStatusNotification(host, port))
         startClient(host, port)
         return START_STICKY
     }
 
-    // THE single source of id-1001 content: both the startForeground post and
-    // download-progress re-renders build through here, so a progress update
-    // can never clobber the connection text maintained elsewhere.
-    internal fun buildStatusNotification(host: String, port: Int, download: ArtifactDownloader.DownloadState): Notification {
+    // THE single source of id-1001 content. The FGS card is minimized below
+    // the shade (FOREGROUND_SERVICE_IMMEDIATE + IMPORTANCE_MIN) — it exists
+    // only because a foreground service must; downloads render on their own
+    // id 1002 instead of riding it (2026-12-13 user call: no visible ongoing
+    // notification, download card in the notify-demo style).
+    internal fun buildStatusNotification(host: String, port: Int): Notification {
         // Small icon = full-color white-tile bitmap in drawable-nodpi, NOT a
         // mipmap id: on API 26+ R.mipmap.ic_launcher resolves to the adaptive
         // XML, which SystemUI cannot render as a small icon (falls back to the
@@ -145,6 +149,7 @@ class ConnectionForegroundService : Service() {
         val builder = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_gbot)
             .setOngoing(true)
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .setContentIntent(
                 PendingIntent.getActivity(
                     this,
@@ -162,29 +167,53 @@ class ConnectionForegroundService : Service() {
         } else {
             getString(R.string.notification_text, port)
         }
-        val downloading = download as? ArtifactDownloader.DownloadState.Downloading
-        if (downloading != null) {
-            builder.setContentTitle(getString(R.string.notification_downloading, downloading.name))
-            builder.setContentText(contentText)
-            // setProgress takes ints: clamp so artifacts over 2 GB degrade to
-            // a saturated bar instead of throwing, and an unknown total (-1)
-            // clamps to 0 — the bar then renders indeterminate, not negative.
-            builder.setProgress(
-                downloading.bytesTotal.coerceIn(0, Int.MAX_VALUE.toLong()).toInt(),
-                downloading.bytesDone.coerceIn(0, Int.MAX_VALUE.toLong()).toInt(),
-                downloading.bytesTotal <= 0,
-            )
-        } else {
-            builder.setContentTitle(getString(R.string.notification_title))
-            builder.setContentText(contentText)
-        }
+        builder.setContentTitle(getString(R.string.notification_title))
+        builder.setContentText(contentText)
         return builder.build()
     }
 
     // internal: the render tests drive the service's real update path.
-    internal fun renderStatusNotification() {
+    internal fun renderDownloadNotification() {
+        val notification = buildDownloadNotification(ArtifactDownloader.state.get()) ?: run {
+            getSystemService(NotificationManager::class.java).cancel(DOWNLOAD_NOTIFICATION_ID)
+            return
+        }
+        // run() creates the channel before the first state publish, so the
+        // render path never finds it missing.
         getSystemService(NotificationManager::class.java)
-            .notify(NOTIFICATION_ID, buildStatusNotification(targetHost, targetPort, ArtifactDownloader.state.get()))
+            .notify(DOWNLOAD_NOTIFICATION_ID, notification)
+    }
+
+    // The download card, notify-demo style: title = filename, one detail line
+    // "done/total MB", progress bar. Null for every non-Downloading state —
+    // the card exists only while bytes are moving.
+    internal fun buildDownloadNotification(download: ArtifactDownloader.DownloadState): Notification? {
+        val downloading = download as? ArtifactDownloader.DownloadState.Downloading ?: return null
+        // The demo contract is MEGABYTES ("62/67 MB"); the bar keeps the raw
+        // byte ratio for sub-MB precision.
+        val mbDone = downloading.bytesDone / (1024L * 1024L)
+        val mbTotal = downloading.bytesTotal / (1024L * 1024L)
+        // setProgress takes ints: clamp so artifacts over 2 GB degrade to
+        // a saturated bar instead of throwing, and an unknown total (-1)
+        // clamps to 0 — the bar then renders indeterminate, not negative.
+        val total = downloading.bytesTotal.coerceIn(0, Int.MAX_VALUE.toLong()).toInt()
+        val done = downloading.bytesDone.coerceIn(0, Int.MAX_VALUE.toLong()).toInt()
+        return NotificationCompat.Builder(this, ArtifactDownloader.CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_gbot)
+            .setContentTitle(downloading.name)
+            .setContentText(getString(R.string.download_progress, mbDone, mbTotal))
+            .setProgress(total, done, downloading.bytesTotal <= 0)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setContentIntent(
+                PendingIntent.getActivity(
+                    this,
+                    0,
+                    Intent(this, MainActivity::class.java),
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                )
+            )
+            .build()
     }
 
     private fun startClient(host: String, port: Int) {
@@ -254,6 +283,9 @@ class ConnectionForegroundService : Service() {
         // The hook captures this service — dropping it here keeps a destroyed
         // instance from rendering into a later test's or process's shadows.
         ArtifactDownloader.requestRender = null
+        // 1001 dies with the service; a plain notify() card does not — cancel
+        // it or a mid-download service kill strands the card forever.
+        getSystemService(NotificationManager::class.java).cancel(DOWNLOAD_NOTIFICATION_ID)
         active = false
         // No join, no direct shutdown here: connectBlocking() is an
         // uninterruptible block, so join would pin the main thread until the
@@ -269,7 +301,12 @@ class ConnectionForegroundService : Service() {
         val channel = NotificationChannel(
             CHANNEL_ID,
             getString(R.string.notification_channel_name),
-            NotificationManager.IMPORTANCE_LOW
+            // MIN + FGS_IMMEDIATE keeps the required foreground-service card
+            // out of the shade (it collapses into the system's ongoing area) —
+            // downloads render on their own visible channel instead. Channel
+            // importance is immutable after creation: an in-place upgrade keeps
+            // the old LOW until the app is reinstalled.
+            NotificationManager.IMPORTANCE_MIN
         ).apply {
             description = getString(R.string.notification_channel_description)
         }

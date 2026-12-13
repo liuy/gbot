@@ -32,7 +32,7 @@ class NotificationIconTest {
 	@Test
 	fun statusNotification_usesNotificationBitmap() {
 		val svc = Robolectric.setupService(ConnectionForegroundService::class.java)
-		val n = svc.buildStatusNotification("127.0.0.1", 8765, ArtifactDownloader.DownloadState.Idle)
+		val n = svc.buildStatusNotification("127.0.0.1", 8765)
 		assertThat(resIdOf(n)).isEqualTo(R.drawable.ic_gbot)
 	}
 
@@ -51,7 +51,7 @@ class NotificationIconTest {
 	@Test
 	fun postedNotification_isReachableThroughNotificationManager() {
 		val svc = Robolectric.setupService(ConnectionForegroundService::class.java)
-		val n = svc.buildStatusNotification("127.0.0.1", 8765, ArtifactDownloader.DownloadState.Idle)
+		val n = svc.buildStatusNotification("127.0.0.1", 8765)
 		// buildStatusNotification is the single content source; this pins that
 		// whatever it returns is what actually reaches the tray pipeline.
 		val nm = svc.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager

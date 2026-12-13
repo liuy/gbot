@@ -35,14 +35,14 @@ import java.util.concurrent.atomic.AtomicReference
  * surface as a one-shot notification plus an event-log line.
  *
  * Progress is NOT rendered here: the downloader only publishes lifecycle
- * state ([state]) and the foreground service folds it into its existing
- * notification. The one-shot completion/failure notifications are the
- * downloader's own ids and channel.
+ * state ([state]) and the service renders it as the download card (id 1002
+ * on this channel). The one-shot completion/failure notifications are the
+ * downloader's own ids on the same channel.
  */
 object ArtifactDownloader {
 
     const val CHANNEL_ID = "gbot_download_channel"
-    private const val NOTIFICATION_ID_BASE = 2001 // service's persistent notification is 1001
+    private const val NOTIFICATION_ID_BASE = 2001 // service ids: 1001 FGS card, 1002 download card
     internal const val CONNECT_TIMEOUT_MS = 15_000
     internal const val READ_TIMEOUT_MS = 30_000
     internal const val MAX_ATTEMPTS = 3
@@ -61,11 +61,11 @@ object ArtifactDownloader {
     internal class SinkFailure(reason: String) : Exception(reason)
 
     /**
-     * Download lifecycle the service notification renders. Downloading is
+     * Download lifecycle the service's download card renders. Downloading is
      * replaced (never mutated) so readers of [state] always see a coherent
-     * snapshot; Finished (not Idle) ends every run because the state's only
-     * consumer renders anything-but-Downloading as the plain connection form,
-     * and "a download just ended" stays observable without a second channel.
+     * snapshot; Finished (not Idle) ends every run so the card's cancel and
+     * the one-shot completion notification stay distinguishable from a run
+     * that never started.
      */
     sealed class DownloadState {
         object Idle : DownloadState()
@@ -81,8 +81,8 @@ object ArtifactDownloader {
     /** Current lifecycle state — written by the worker, read by the service renderer. */
     val state = AtomicReference<DownloadState>(DownloadState.Idle)
 
-    // The service owns rendering of its persistent notification exclusively:
-    // it registers this hook at onCreate and the downloader only pokes it
+    // The service owns rendering of the download card exclusively: it
+    // registers this hook at onCreate and the downloader only pokes it
     // (throttled) when [state] changed. Null when no service is running —
     // progress then simply renders nowhere.
     @Volatile internal var requestRender: (() -> Unit)? = null
@@ -152,7 +152,7 @@ object ArtifactDownloader {
             }
         }
         // Terminal state + unconditional re-render must precede the one-shot
-        // notification: id 1001 leaves "downloading" form even if the
+        // notification: the download card (1002) is cancelled even if the
         // completion post below throws. No notify* call sits inside the retry
         // try — one thrown in there would be classified non-retryable, break
         // the loop with saved == null, and post a second notification for a
@@ -339,7 +339,7 @@ object ArtifactDownloader {
         }
     }
 
-    private fun ensureChannel(ctx: Context) {
+    internal fun ensureChannel(ctx: Context) {
         val channel = NotificationChannel(
             CHANNEL_ID,
             ctx.getString(R.string.download_channel_name),
@@ -347,9 +347,9 @@ object ArtifactDownloader {
         ).apply {
             description = ctx.getString(R.string.download_channel_description)
         }
-        // DEFAULT, not the service channel's LOW: with progress riding the
-        // silent service notification, the completion notification is the
-        // only audible signal a download finished.
+        // DEFAULT: the download card rides this channel too — its first post
+        // alerts, re-posts are silenced by setOnlyAlertOnce — and the
+        // completion notification is the audible signal a download finished.
         ctx.getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
     }
 
