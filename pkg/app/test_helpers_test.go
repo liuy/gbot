@@ -1,10 +1,15 @@
 package app
 
 import (
+	"context"
 	"net"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/liuy/gbot/pkg/engine"
+	"github.com/liuy/gbot/pkg/hub"
+	"github.com/liuy/gbot/pkg/types"
 )
 
 // Helpers shared by unix-tagged suites (upgrade_unix_test.go etc.) and
@@ -44,4 +49,41 @@ func waitForAppLogCount(t *testing.T, h *appLogHandler, msg string, n int) []app
 		time.Sleep(10 * time.Millisecond) // REAL-TIME
 	}
 	return h.find(msg)
+}
+
+// queryEndRecorder captures the Error of the first EventQueryEnd after
+// Subscribe. Handle runs inside the engine's query goroutine (Hub.Dispatch is
+// synchronous), so it must never block: the first event fills the 1-buffered
+// channel and the select-default drops any later one.
+type queryEndRecorder struct{ ch chan error }
+
+func (r queryEndRecorder) Handle(event hub.Event) {
+	if event.Type != types.EventQueryEnd {
+		return
+	}
+	select {
+	case r.ch <- event.Error:
+	default:
+	}
+}
+
+// waitForQueryEnd runs eng.Query and blocks until the engine's first
+// EventQueryEnd, returning that event's Error. Subscribes BEFORE Query so an
+// instantly-completing query cannot emit its end event first.
+func waitForQueryEnd(t *testing.T, eng *engine.Engine, ctx context.Context, userMessage, systemPrompt string) error {
+	t.Helper()
+	h, ok := eng.Dispatcher().(*hub.Hub)
+	if !ok || h == nil {
+		t.Fatalf("engine dispatcher = %T, want *hub.Hub", eng.Dispatcher())
+	}
+	rec := queryEndRecorder{ch: make(chan error, 1)}
+	unsub := h.Subscribe(rec)
+	defer unsub()
+	eng.Query(ctx, userMessage, systemPrompt)
+	select {
+	case err := <-rec.ch:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }

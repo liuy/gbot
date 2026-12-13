@@ -735,7 +735,8 @@ func TestDumpAPIRequest_SubagentClaudeMdParity(t *testing.T) {
 
 // TestEngine_RunAgent_SubagentEmitsNoQueryStart pins which query entry point a
 // sub-engine uses. RunForkedQuery installs the assembled messages and emits
-// nothing; QuerySync goes through queryLoopWithContent, which emits
+// nothing; the removed synchronous fallback went through queryLoopWithContent,
+// which emits
 // EventQueryStart. Sub-engine events bubble through the tagged dispatcher into
 // the parent's hub, and connectors treat EventQueryStart as the beginning of a
 // brand-new user query — WeChat resets its thinking/search/file/command/agent
@@ -887,9 +888,10 @@ func TestEngine_RunAgent_EmptyPromptHookContext_UsesForkedQuery(t *testing.T) {
 // empty spawn: prompt:"" and no hook, skill or fork context, so the assembled
 // slice is empty. This is the only input that reaches the routing decision with
 // nothing to install, and the fallback entry point it selects is observable
-// from the parent: QuerySync emits EventQueryStart, which the tagged
-// dispatcher hands to the parent hub and which connectors treat as a new user
-// query. RunForkedQuery installs the (empty) slice and emits nothing.
+// from the parent: the removed synchronous fallback emitted EventQueryStart,
+// which the tagged dispatcher hands to the parent hub and which connectors
+// treat as a new user query. RunForkedQuery installs the (empty) slice and
+// emits nothing.
 func TestEngine_RunAgent_EmptyPromptNoContext_UsesForkedQuery(t *testing.T) {
 	t.Parallel()
 
@@ -948,7 +950,7 @@ func TestEngine_RunAgent_EmptyPromptNoContext_UsesForkedQuery(t *testing.T) {
 		t.Fatalf("sub-engine EventQueryEnd bubbled = %d, want 1; events: %v", queryEnds, bubbled)
 	}
 	if queryStarts != 0 {
-		t.Errorf("sub-engine EventQueryStart bubbled = %d, want 0 — an empty prompt must not fall back to QuerySync, which resets connector stat counters for the parent query; events: %v", queryStarts, bubbled)
+		t.Errorf("sub-engine EventQueryStart bubbled = %d, want 0 — an empty prompt must not fall back to the removed synchronous fallback, which resets connector stat counters for the parent query; events: %v", queryStarts, bubbled)
 	}
 
 	// The CLAUDE.md prepend is flagged meta; a prompt message injected by the

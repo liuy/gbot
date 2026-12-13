@@ -1281,10 +1281,10 @@ func (e *Engine) RunAgent(ctx context.Context, opts agenttool.AgentOpts) (*types
 
 	// Execute. TS has one sub-agent entry point: runAgent.ts:373 builds
 	// initialMessages and runAgent.ts:748 always calls query({messages:
-	// initialMessages}). The QuerySync fallback was Go-only, and it is the only
-	// remaining route by which a sub-engine emits EventQueryStart into the
-	// parent hub — the WeChat connector resets its per-query stat counters on
-	// that event, so a sub-agent spawn blanks the parent's stat line.
+	// initialMessages}). The removed synchronous fallback was Go-only, and it
+	// was the only route by which a sub-engine could emit EventQueryStart into
+	// the parent hub — the WeChat connector resets its per-query stat counters
+	// on that event, so a sub-agent spawn would blank the parent's stat line.
 	result := subEng.RunForkedQuery(ctx, messages, systemPrompt)
 
 	if result.Error != nil {
@@ -1887,8 +1887,8 @@ func (e *Engine) queryLoop(ctx context.Context, userMessage string, systemPrompt
 		[]types.ContentBlock{types.NewTextBlock(userMessage)}, systemPrompt)
 }
 
-// queryLoopWithContent is the shared body of queryLoop / QuerySyncWithContent /
-// QueryWithContent. It assembles a user Message from the given content blocks,
+// queryLoopWithContent is the shared body of queryLoop / QueryWithContent
+// (and the test-only syncQueryWithContent). It assembles a user Message from the given content blocks,
 // appends it, emits EventQueryStart (so subscribers render the assembled
 // message, including any image blocks), and runs the turn loop.
 func (e *Engine) queryLoopWithContent(ctx context.Context, content []types.ContentBlock, systemPrompt string) QueryResult {
@@ -5475,42 +5475,6 @@ func (e *Engine) querySource() string {
 		return "agent:builtin:" + e.agentType
 	}
 	return QuerySourceAgentCustom
-}
-
-// QuerySync executes the agentic loop synchronously (no goroutine, no channels).
-// Used by sub-agents created via AgentTool. EventCh is nil — events are silently discarded.
-// Source: TS sync sub-agents execute runAgent() directly in the caller's context.
-func (e *Engine) QuerySync(ctx context.Context, userMessage string, systemPrompt string) QueryResult {
-	ctx, cancel := context.WithCancel(ctx)
-	token := e.beginQuery(cancel)
-	if token == 0 {
-		cancel()
-		return QueryResult{Error: errors.New("engine: query on closed engine")}
-	}
-	defer e.endQuery(token)
-	defer cancel()
-	result := e.queryLoop(ctx, userMessage, systemPrompt)
-	result.Reply = lastAssistantText(result.Messages)
-	return result
-}
-
-// QuerySyncWithContent is the synchronous counterpart of QueryWithContent,
-// mirroring QuerySync (which is the synchronous counterpart of Query). It runs
-// the agentic loop in the caller's goroutine and returns the result directly —
-// no goroutine, identical contract to QuerySync.
-// Used by tests and sub-agents that assemble content blocks (text + image).
-func (e *Engine) QuerySyncWithContent(ctx context.Context, content []types.ContentBlock, systemPrompt string) QueryResult {
-	ctx, cancel := context.WithCancel(ctx)
-	token := e.beginQuery(cancel)
-	if token == 0 {
-		cancel()
-		return QueryResult{Error: errors.New("engine: query on closed engine")}
-	}
-	defer e.endQuery(token)
-	defer cancel()
-	result := e.queryLoopWithContent(ctx, content, systemPrompt)
-	result.Reply = lastAssistantText(result.Messages)
-	return result
 }
 
 // QueryWithContent runs the agentic loop with the given user content blocks

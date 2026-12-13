@@ -172,10 +172,10 @@ func TestQuery_BashCdPersistsAcrossTurns(t *testing.T) {
 
 	mp.addResponse(toolUseStreamEvents("test", "tu_cd", "Bash", `{"command":"cd sub"}`), nil)
 	mp.addResponse(textStreamEvents("test", "done"), nil)
-	// QuerySync, not Query: the async variant returns before runTurns'
+	// syncQuery, not Query: the async variant returns before runTurns'
 	// deferred funcs read e.messages, so a back-to-back query would race
 	// them under -race. Sync returns only after everything is done.
-	eng.QuerySync(ctx, "cd sub", "")
+	eng.syncQuery(ctx, "cd sub", "")
 	drainUntilQueryEnd()
 
 	if got := eng.getWorkingDir(); got != realSub {
@@ -184,7 +184,7 @@ func TestQuery_BashCdPersistsAcrossTurns(t *testing.T) {
 
 	mp.addResponse(toolUseStreamEvents("test", "tu_pwd", "Bash", `{"command":"pwd"}`), nil)
 	mp.addResponse(textStreamEvents("test", "done"), nil)
-	eng.QuerySync(ctx, "pwd", "")
+	eng.syncQuery(ctx, "pwd", "")
 	pwdOut := drainUntilQueryEnd()
 
 	if !strings.Contains(pwdOut, realSub) {
@@ -260,7 +260,7 @@ func TestQuery_BashCdPersistsWithinSingleResponse(t *testing.T) {
 	}
 	mp.addResponse(twoTools, nil)
 	mp.addResponse(textStreamEvents("test", "done"), nil)
-	eng.QuerySync(ctx, "cd sub and report pwd", "")
+	eng.syncQuery(ctx, "cd sub and report pwd", "")
 
 	var pwdOut string
 	for {
@@ -368,8 +368,8 @@ func TestUserContextFrozenAcrossCWD(t *testing.T) {
 	t.Cleanup(func() { eng.Close() })
 
 	eng.setWorkingDir(dirB) // a bash `cd` after construction
-	if r := eng.QuerySync(context.Background(), "do it", ""); r.Error != nil {
-		t.Fatalf("QuerySync: %v", r.Error)
+	if r := eng.syncQuery(context.Background(), "do it", ""); r.Error != nil {
+		t.Fatalf("syncQuery: %v", r.Error)
 	}
 	if len(reqTexts) == 0 {
 		t.Fatal("no request captured")

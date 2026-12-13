@@ -125,7 +125,7 @@ func TestTurnStart_CarriesCalibratedInputEstimate(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if res := eng.QuerySync(ctx, userText, ""); res.Error != nil {
+	if res := eng.syncQuery(ctx, userText, ""); res.Error != nil {
 		t.Fatalf("query failed: %v", res.Error)
 	}
 

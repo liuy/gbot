@@ -106,11 +106,11 @@ func TestClose_RefusesWorkAfterClose(t *testing.T) {
 		if eng.queryActive.Load() != 0 {
 			t.Error("closed engine accepted a query (queryActive != 0)")
 		}
-		if res := eng.QuerySync(context.Background(), "hi", ""); res.Error == nil {
-			t.Error("QuerySync on a closed engine must return an error, got a result")
+		if res := eng.syncQuery(context.Background(), "hi", ""); res.Error == nil {
+			t.Error("syncQuery on a closed engine must return an error, got a result")
 		}
-		if res := eng.QuerySyncWithContent(context.Background(), []types.ContentBlock{types.NewTextBlock("hi")}, ""); res.Error == nil {
-			t.Error("QuerySyncWithContent on a closed engine must return an error, got a result")
+		if res := eng.syncQueryWithContent(context.Background(), []types.ContentBlock{types.NewTextBlock("hi")}, ""); res.Error == nil {
+			t.Error("syncQueryWithContent on a closed engine must return an error, got a result")
 		}
 		if res := eng.RunForkedQuery(context.Background(), []types.Message{{Role: types.RoleUser, Content: []types.ContentBlock{types.NewTextBlock("hi")}}}, ""); res.Error == nil {
 			t.Error("RunForkedQuery on a closed engine must return an error, got a result")

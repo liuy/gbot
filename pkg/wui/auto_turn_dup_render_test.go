@@ -36,6 +36,62 @@ type dupAutoTurnProvider struct {
 	index     int
 }
 
+// dupLastAssistantText mirrors engine.lastAssistantText: the text blocks of
+// the last assistant message in history, concatenated.
+func dupLastAssistantText(eng *engine.Engine) string {
+	msgs := eng.Messages()
+	for i := len(msgs) - 1; i >= 0; i-- {
+		if msgs[i].Role != types.RoleAssistant {
+			continue
+		}
+		var sb strings.Builder
+		for _, block := range msgs[i].Content {
+			if block.Type == types.ContentTypeText {
+				sb.WriteString(block.Text)
+			}
+		}
+		return sb.String()
+	}
+	return ""
+}
+
+// queryEndRecorder captures the Error of the first EventQueryEnd after
+// Subscribe. Handle runs inside the engine's query goroutine (Hub.Dispatch is
+// synchronous), so it must never block: the first event fills the 1-buffered
+// channel and the select-default drops any later one.
+type queryEndRecorder struct{ ch chan error }
+
+func (r queryEndRecorder) Handle(event hub.Event) {
+	if event.Type != types.EventQueryEnd {
+		return
+	}
+	select {
+	case r.ch <- event.Error:
+	default:
+	}
+}
+
+// waitForQueryEnd runs eng.Query and blocks until the engine's first
+// EventQueryEnd, returning that event's Error. Subscribes BEFORE Query so an
+// instantly-completing query cannot emit its end event first.
+func waitForQueryEnd(t *testing.T, eng *engine.Engine, ctx context.Context, userMessage, systemPrompt string) error {
+	t.Helper()
+	h, ok := eng.Dispatcher().(*hub.Hub)
+	if !ok || h == nil {
+		t.Fatalf("engine dispatcher = %T, want *hub.Hub", eng.Dispatcher())
+	}
+	rec := queryEndRecorder{ch: make(chan error, 1)}
+	unsub := h.Subscribe(rec)
+	defer unsub()
+	eng.Query(ctx, userMessage, systemPrompt)
+	select {
+	case err := <-rec.ch:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
 func (p *dupAutoTurnProvider) Name() string { return "dup-autoturn-mock" }
 
 func (p *dupAutoTurnProvider) Complete(_ context.Context, _ *llm.Request) (*llm.Response, error) {
@@ -291,12 +347,11 @@ func TestTakeover_AutoTurnMidRunAssistantRenderOnce(t *testing.T) {
 	// realistic idle state an auto-turn wakes up in. Without the drain-loop
 	// snapshot, that stale idx truncates history to msgs[:1] and hides both
 	// the prior turn and the reminder row from a fresh client.
-	res := eng.QuerySync(context.Background(), "prior user turn", "test system prompt")
-	if res.Error != nil {
-		t.Fatalf("prior query failed: %v", res.Error)
+	if err := waitForQueryEnd(t, eng, context.Background(), "prior user turn", "test system prompt"); err != nil {
+		t.Fatalf("prior query failed: %v", err)
 	}
-	if res.Reply != "prior turn acknowledged" {
-		t.Fatalf("prior query reply = %q, want scripted reply", res.Reply)
+	if reply := dupLastAssistantText(eng); reply != "prior turn acknowledged" {
+		t.Fatalf("prior query reply = %q, want scripted reply", reply)
 	}
 
 	// Reminder fires while the engine is idle — the auto-turn path:

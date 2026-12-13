@@ -191,7 +191,7 @@ func TestCompactPipeline_OldToolResultsStillAutoCompact(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 
-		result := eng.QuerySync(ctx, "continue", "")
+		result := eng.syncQuery(ctx, "continue", "")
 		if result.Error != nil {
 			t.Fatalf("unexpected error: %v", result.Error)
 		}
@@ -283,7 +283,7 @@ func TestCompactPipeline_IdleGapAloneClearsNothing(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 
-		result := eng.QuerySync(ctx, "test", "")
+		result := eng.syncQuery(ctx, "test", "")
 		if result.Error != nil {
 			t.Fatalf("unexpected error: %v", result.Error)
 		}

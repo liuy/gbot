@@ -886,9 +886,9 @@ func TestQuery_IdleGapDoesNotClearToolResults(t *testing.T) {
 
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		result := eng.QuerySync(ctx, "next", "")
+		result := eng.syncQuery(ctx, "next", "")
 		if result.Error != nil {
-			t.Fatalf("QuerySync error: %v", result.Error)
+			t.Fatalf("syncQuery error: %v", result.Error)
 		}
 
 		intact, cleared := mcCountToolResults(mp.lastRequestMessages())

@@ -1201,7 +1201,7 @@ func TestEngineRequest_ExcludesCodeModeMCPTool(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if r := eng.QuerySync(ctx, "hi", ""); r.Error != nil {
+	if r := eng.syncQuery(ctx, "hi", ""); r.Error != nil {
 		t.Fatalf("unexpected error: %v", r.Error)
 	}
 
@@ -1272,7 +1272,7 @@ func TestEngineHallucinatedCodeTool_Rejected(t *testing.T) {
 
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
-			if r := eng.QuerySync(ctx, "try both tools", ""); r.Error != nil {
+			if r := eng.syncQuery(ctx, "try both tools", ""); r.Error != nil {
 				t.Fatalf("unexpected error: %v", r.Error)
 			}
 

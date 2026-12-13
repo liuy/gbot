@@ -111,8 +111,8 @@ func TestContextRefreshAfterCompact_ReachesRequest(t *testing.T) {
 		// A non-empty prompt: runTurns hands that parameter to callLLM, so this
 		// is what the system-prompt half of the request would stay as if the
 		// refresh failed to re-sync it.
-		if r := eng.QuerySync(ctx, "continue", frozenPrompt); r.Error != nil {
-			t.Fatalf("QuerySync: %v", r.Error)
+		if r := eng.syncQuery(ctx, "continue", frozenPrompt); r.Error != nil {
+			t.Fatalf("syncQuery: %v", r.Error)
 		}
 		if len(reqs) != 1 {
 			t.Fatalf("requests sent = %d, want 1", len(reqs))
@@ -207,8 +207,8 @@ func TestContextRefreshAfterManualCompact_ReachesNextRequest(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if r := eng.QuerySync(ctx, "continue", ""); r.Error != nil {
-		t.Fatalf("QuerySync: %v", r.Error)
+	if r := eng.syncQuery(ctx, "continue", ""); r.Error != nil {
+		t.Fatalf("syncQuery: %v", r.Error)
 	}
 	if len(reqTexts) != 1 {
 		t.Fatalf("requests sent = %d, want 1", len(reqTexts))
@@ -280,8 +280,8 @@ func TestContextRefreshMidQuery_ReachesNextRequest(t *testing.T) {
 
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		if r := eng.QuerySync(ctx, "continue", frozenPrompt); r.Error != nil {
-			t.Fatalf("QuerySync: %v", r.Error)
+		if r := eng.syncQuery(ctx, "continue", frozenPrompt); r.Error != nil {
+			t.Fatalf("syncQuery: %v", r.Error)
 		}
 		if got := mc.CallCount(); got != 1 {
 			t.Fatalf("compactor calls = %d, want 1 (premise: exactly one compaction, from the trigger under test)", got)

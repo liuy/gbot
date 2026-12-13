@@ -88,8 +88,8 @@ func TestEngine_EstimationFallback_MatchesAnchoredAfterResponse(t *testing.T) {
 	eng := New(&Params{Provider: mp, Model: "test-model"})
 	t.Cleanup(func() { eng.Close() })
 
-	if result := eng.QuerySync(context.Background(), "test", ""); result.Error != nil {
-		t.Fatalf("QuerySync: %v", result.Error)
+	if result := eng.syncQuery(context.Background(), "test", ""); result.Error != nil {
+		t.Fatalf("syncQuery: %v", result.Error)
 	}
 	const total = 2500 + 5000 + 100 // 7600 = TotalInput + Output
 	if got := eng.GetContextTokens(); got != total {

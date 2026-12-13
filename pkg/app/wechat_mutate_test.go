@@ -738,7 +738,9 @@ func TestStartWeChatConnector_NoTurnCap(t *testing.T) {
 	if vs == nil || vs.Engine == nil {
 		t.Fatalf("engine missing, manager holds %v", engineIDs(mgr))
 	}
-	vs.Engine.QuerySync(context.Background(), "hi", "")
+	if err := waitForQueryEnd(t, vs.Engine, context.Background(), "hi", ""); err != nil {
+		t.Fatalf("query: %v", err)
+	}
 	if spy.streamCalls == 0 {
 		t.Error("the WeChat engine made no LLM call: MaxTurns caps the loop before the first turn")
 	}

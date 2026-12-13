@@ -53,9 +53,9 @@ func TestEngine_Query_RoutesSendToolBySource(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	result := eng.QuerySync(WithSource(ctx, "test"), "send the file", "")
+	result := eng.syncQuery(WithSource(ctx, "test"), "send the file", "")
 	if result.Error != nil {
-		t.Fatalf("QuerySync error: %v", result.Error)
+		t.Fatalf("syncQuery error: %v", result.Error)
 	}
 
 	if sender.calls != 1 {
@@ -100,9 +100,9 @@ func TestEngine_Query_SendToolNoSourceErrors(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	// Bare ctx: no WithSource → SourceFromContext returns "" → no sender.
-	result := eng.QuerySync(ctx, "send the file", "")
+	result := eng.syncQuery(ctx, "send the file", "")
 	if result.Error != nil {
-		t.Fatalf("QuerySync error: %v", result.Error)
+		t.Fatalf("syncQuery error: %v", result.Error)
 	}
 	if sender.calls != 0 {
 		t.Errorf("fakeFileSender.calls = %d, want 0 (no source → no route)", sender.calls)

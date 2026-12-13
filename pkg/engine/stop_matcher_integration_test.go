@@ -100,9 +100,9 @@ func TestIntegration_StopMatcher_ToolUsed_JsHookRuns(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	result := eng.QuerySync(ctx, "open a tab then finish", "")
+	result := eng.syncQuery(ctx, "open a tab then finish", "")
 	if result.Error != nil {
-		t.Fatalf("QuerySync: %v", result.Error)
+		t.Fatalf("syncQuery: %v", result.Error)
 	}
 
 	state, err := replTool.RunHook(ctx, `() => [globalThis.__stopCount, globalThis.__stopToolNames]`, nil, 5*time.Second)
@@ -191,9 +191,9 @@ func TestIntegration_StopMatcher_ReplInnerCall_Collected(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	result := eng.QuerySync(ctx, "drive the browser from repl", "")
+	result := eng.syncQuery(ctx, "drive the browser from repl", "")
 	if result.Error != nil {
-		t.Fatalf("QuerySync: %v", result.Error)
+		t.Fatalf("syncQuery: %v", result.Error)
 	}
 
 	if !tabsRan {
@@ -238,11 +238,11 @@ func TestIntegration_StopMatcher_NoMatchingTool_JsHookSkipped(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if result := eng.QuerySync(ctx, "text only", ""); result.Error != nil {
-		t.Fatalf("QuerySync(text): %v", result.Error)
+	if result := eng.syncQuery(ctx, "text only", ""); result.Error != nil {
+		t.Fatalf("syncQuery(text): %v", result.Error)
 	}
-	if result := eng.QuerySync(ctx, "use plain tool", ""); result.Error != nil {
-		t.Fatalf("QuerySync(tool): %v", result.Error)
+	if result := eng.syncQuery(ctx, "use plain tool", ""); result.Error != nil {
+		t.Fatalf("syncQuery(tool): %v", result.Error)
 	}
 
 	got := counter.count()
@@ -286,11 +286,11 @@ func TestIntegration_StopMatcher_CollectionResetsPerQuery(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if result := eng.QuerySync(ctx, "use browser", ""); result.Error != nil {
-		t.Fatalf("QuerySync(browser): %v", result.Error)
+	if result := eng.syncQuery(ctx, "use browser", ""); result.Error != nil {
+		t.Fatalf("syncQuery(browser): %v", result.Error)
 	}
-	if result := eng.QuerySync(ctx, "text only follow-up", ""); result.Error != nil {
-		t.Fatalf("QuerySync(text): %v", result.Error)
+	if result := eng.syncQuery(ctx, "text only follow-up", ""); result.Error != nil {
+		t.Fatalf("syncQuery(text): %v", result.Error)
 	}
 
 	if got := counter.count(); got != 1 {
@@ -348,9 +348,9 @@ func TestIntegration_StopMatcher_ParallelTools_CollectionDedup(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	result := eng.QuerySync(ctx, "parallel work", "")
+	result := eng.syncQuery(ctx, "parallel work", "")
 	if result.Error != nil {
-		t.Fatalf("QuerySync: %v", result.Error)
+		t.Fatalf("syncQuery: %v", result.Error)
 	}
 
 	state, err := replTool.RunHook(ctx, `() => globalThis.__stopToolNames`, nil, 5*time.Second)
@@ -402,9 +402,9 @@ func TestIntegration_SubagentStop_FillsOwnCollection(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	result := sub.QuerySync(ctx, "use browser in subagent", "")
+	result := sub.syncQuery(ctx, "use browser in subagent", "")
 	if result.Error != nil {
-		t.Fatalf("QuerySync(sub): %v", result.Error)
+		t.Fatalf("syncQuery(sub): %v", result.Error)
 	}
 
 	if got := counter.count(); got != 1 {
@@ -462,9 +462,9 @@ func TestIntegration_StopMatcher_BlockedToolNotCollected(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	result := eng.QuerySync(ctx, "use the tool", "")
+	result := eng.syncQuery(ctx, "use the tool", "")
 	if result.Error != nil {
-		t.Fatalf("QuerySync: %v", result.Error)
+		t.Fatalf("syncQuery: %v", result.Error)
 	}
 	if toolCalled {
 		t.Fatal("tool ran despite PreToolUse block")

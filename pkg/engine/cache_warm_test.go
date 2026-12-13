@@ -52,7 +52,7 @@ func TestCacheWarmThenHit(t *testing.T) {
 	sysPrompt := "You are a helpful coding assistant with a long system prompt that spans many tokens."
 
 	// Turn 1: cache warm
-	result1 := eng.QuerySync(context.Background(), "你好", sysPrompt)
+	result1 := eng.syncQuery(context.Background(), "你好", sysPrompt)
 	if result1.Error != nil {
 		t.Fatalf("turn 1 error: %v", result1.Error)
 	}
@@ -73,7 +73,7 @@ func TestCacheWarmThenHit(t *testing.T) {
 		result1.TotalUsage.OutputTokens)
 
 	// Turn 2: cache hit
-	result2 := eng.QuerySync(context.Background(), "测试消息", sysPrompt)
+	result2 := eng.syncQuery(context.Background(), "测试消息", sysPrompt)
 	if result2.Error != nil {
 		t.Fatalf("turn 2 error: %v", result2.Error)
 	}
@@ -130,7 +130,7 @@ func TestCacheTokenNoDoubleCount(t *testing.T) {
 	t.Cleanup(func() { eng.Close() })
 
 	sysPrompt := "You are a helpful assistant with a long system prompt."
-	result := eng.QuerySync(context.Background(), "hello", sysPrompt)
+	result := eng.syncQuery(context.Background(), "hello", sysPrompt)
 	if result.Error != nil {
 		t.Fatalf("error: %v", result.Error)
 	}
@@ -160,7 +160,7 @@ func TestCacheTokenNoDoubleCount_Read(t *testing.T) {
 	t.Cleanup(func() { eng.Close() })
 
 	sysPrompt := "You are a helpful assistant."
-	result := eng.QuerySync(context.Background(), "hello", sysPrompt)
+	result := eng.syncQuery(context.Background(), "hello", sysPrompt)
 	if result.Error != nil {
 		t.Fatalf("error: %v", result.Error)
 	}

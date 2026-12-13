@@ -52,9 +52,9 @@ func TestIntegration_Stop_JsHook_ExecutesAndPersistsState(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	result := eng.QuerySync(ctx, "Do something", "")
+	result := eng.syncQuery(ctx, "Do something", "")
 	if result.Error != nil {
-		t.Fatalf("QuerySync: %v", result.Error)
+		t.Fatalf("syncQuery: %v", result.Error)
 	}
 
 	state, err := replTool.RunHook(ctx, `() => [globalThis.__e2eStopCount, globalThis.__e2eStopEvent]`, nil, 5*time.Second)
@@ -141,9 +141,9 @@ func TestIntegration_Stop_JsHook_CallsMcpNamedTool(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	result := eng.QuerySync(ctx, "Do something", "")
+	result := eng.syncQuery(ctx, "Do something", "")
 	if result.Error != nil {
-		t.Fatalf("QuerySync: %v", result.Error)
+		t.Fatalf("syncQuery: %v", result.Error)
 	}
 
 	state, err := replTool.RunHook(ctx, `() => String(globalThis.__hookTabs)`, nil, 5*time.Second)

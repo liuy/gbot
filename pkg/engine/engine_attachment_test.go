@@ -767,7 +767,7 @@ func TestForkAgent_EventsForwarded(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	result := sub.QuerySync(ctx, "do work", `{"role":"system","content":"fork-agent"}`)
+	result := sub.syncQuery(ctx, "do work", `{"role":"system","content":"fork-agent"}`)
 	if result.Error != nil {
 		t.Fatalf("fork query failed: %v", result.Error)
 	}

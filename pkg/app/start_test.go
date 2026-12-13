@@ -28,6 +28,7 @@ import (
 	"github.com/liuy/gbot/pkg/config"
 	"github.com/liuy/gbot/pkg/engine"
 	"github.com/liuy/gbot/pkg/hooks"
+	"github.com/liuy/gbot/pkg/hub"
 	"github.com/liuy/gbot/pkg/llm"
 	"github.com/liuy/gbot/pkg/memory/short"
 	"github.com/liuy/gbot/pkg/tool/repl"
@@ -373,7 +374,7 @@ func TestRestoreEngines_CompactorUsesCorrectModel(t *testing.T) {
 	// Without compactor, compaction never triggers → provider never called.
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	_ = eng.QuerySync(ctx, "continue", "")
+	_ = waitForQueryEnd(t, eng, ctx, "continue", "")
 
 	spy.mu.Lock()
 	defer spy.mu.Unlock()
@@ -1193,12 +1194,12 @@ func TestPinStart_Degraded_QueryErrors(t *testing.T) {
 	if err != nil {
 		t.Fatalf("EngineFactory: %v", err)
 	}
-	result := eng.QuerySync(context.Background(), "hi", eng.SystemPrompt())
-	if result.Error == nil {
+	err = waitForQueryEnd(t, eng, context.Background(), "hi", eng.SystemPrompt())
+	if err == nil {
 		t.Fatal("degraded query succeeded, want ErrNoProvider")
 	}
-	if !errors.Is(result.Error, llm.ErrNoProvider) && !strings.Contains(result.Error.Error(), "no provider configured") {
-		t.Fatalf("query error = %v, want the canonical no-provider error", result.Error)
+	if !errors.Is(err, llm.ErrNoProvider) && !strings.Contains(err.Error(), "no provider configured") {
+		t.Fatalf("query error = %v, want the canonical no-provider error", err)
 	}
 }
 
@@ -2086,6 +2087,7 @@ func TestPinDreamAdapter(t *testing.T) {
 		EngineID:      "dream",
 		Provider:      &pinFailProvider{},
 		ToolsProvider: func() map[string]tool.Tool { return map[string]tool.Tool{} },
+		Dispatcher:    hub.NewHub(),
 	})
 	defer eng.Close()
 	eng.SetStore(pinShortStore(t), t.TempDir())
@@ -2103,6 +2105,107 @@ func TestPinDreamAdapter(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "pin: provider down") {
 		t.Errorf("adapter Query err = %v, want the provider failure verbatim", err)
 	}
+}
+
+// A closed engine makes the adapter return the synchronous rejection error,
+// not hang: Query emits its query_end in the caller's goroutine before the
+// goroutine would spawn.
+func TestPinDreamAdapter_ClosedEngine(t *testing.T) {
+	eng := engine.New(&engine.Params{
+		EngineID:      "dream",
+		Provider:      &pinFailProvider{},
+		ToolsProvider: func() map[string]tool.Tool { return map[string]tool.Tool{} },
+		Dispatcher:    hub.NewHub(),
+	})
+	eng.Close()
+	a := &dreamEngineAdapter{eng: eng}
+	err := a.Query(context.Background(), "hi")
+	if err == nil || !strings.Contains(err.Error(), "closed engine") {
+		t.Errorf("adapter Query on closed engine err = %v, want the closed-engine rejection", err)
+	}
+}
+
+// An engine without a hub dispatcher fails fast in the adapter's guard —
+// before any blocking — instead of hanging on an event that can never arrive.
+func TestPinDreamAdapter_NoHubDispatcher(t *testing.T) {
+	eng := engine.New(&engine.Params{
+		EngineID:      "dream",
+		Provider:      &pinFailProvider{},
+		ToolsProvider: func() map[string]tool.Tool { return map[string]tool.Tool{} },
+	})
+	defer eng.Close()
+	a := &dreamEngineAdapter{eng: eng}
+	err := a.Query(context.Background(), "hi")
+	if err == nil || !strings.Contains(err.Error(), "want *hub.Hub") {
+		t.Errorf("adapter Query without hub dispatcher err = %v, want the dispatcher guard error", err)
+	}
+}
+
+// A typed-nil *hub.Hub dispatcher (assertion succeeds, pointer nil) must also
+// trip the guard: proceeding would panic inside Subscribe's nil dereference.
+func TestPinDreamAdapter_NilHubDispatcher(t *testing.T) {
+	eng := engine.New(&engine.Params{
+		EngineID:      "dream",
+		Provider:      &pinFailProvider{},
+		ToolsProvider: func() map[string]tool.Tool { return map[string]tool.Tool{} },
+		Dispatcher:    (*hub.Hub)(nil),
+	})
+	defer eng.Close()
+	a := &dreamEngineAdapter{eng: eng}
+	err := a.Query(context.Background(), "hi")
+	if err == nil || !strings.Contains(err.Error(), "want *hub.Hub") {
+		t.Errorf("adapter Query on nil hub dispatcher err = %v, want the dispatcher guard error", err)
+	}
+}
+
+// Cancelling the adapter ctx while the provider is parked must unblock the
+// waiter: ctx.Done() is the only exit when no query_end can arrive. The
+// provider ignores ctx (pinBlockProvider parks on release), so the query
+// goroutine itself stays parked until the test closes the block channel for
+// the deferred engine Close join.
+func TestPinDreamAdapter_CtxCancelUnblocksWaiter(t *testing.T) {
+	block := make(chan struct{})
+	eng := engine.New(&engine.Params{
+		EngineID:      "dream",
+		Provider:      &pinBlockProvider{release: block},
+		ToolsProvider: func() map[string]tool.Tool { return map[string]tool.Tool{} },
+		Dispatcher:    hub.NewHub(),
+	})
+	eng.SetStore(pinShortStore(t), t.TempDir())
+	if err := eng.NewSession(t.TempDir(), "Dream"); err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	a := &dreamEngineAdapter{eng: eng}
+	// block must close exactly once: the happy path releases it before the
+	// query goroutine parks forever, and the deferred engine Close needs it
+	// released on the early-exit paths too.
+	var releaseOnce sync.Once
+	releaseBlock := func() { releaseOnce.Do(func() { close(block) }) }
+	defer func() {
+		releaseBlock()
+		eng.Close()
+	}()
+	done := make(chan error, 1)
+	go func() { done <- a.Query(ctx, "hi") }()
+	deadline := time.Now().Add(5 * time.Second) // REAL-TIME: wait for the query to be in flight
+	for !a.IsBusy() {
+		if time.Now().After(deadline) { // REAL-TIME: bounded wait for the query to be in flight
+			t.Fatal("engine never reported busy with a query in flight")
+		}
+		time.Sleep(5 * time.Millisecond) // REAL-TIME: IsBusy flips inside the engine goroutine; no channel exposes it
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("adapter Query after cancel err = %v, want context.Canceled", err)
+		}
+	case <-time.After(5 * time.Second): // REAL-TIME: bounded wait for the ctx-cancel unblock
+		t.Fatal("adapter Query never returned after ctx cancel")
+	}
+	releaseBlock()
 }
 
 // bootSessionStartCtx: an unknown session keeps the ctx bare.
@@ -2633,6 +2736,7 @@ func TestPinDreamAdapter_IsBusyForwardsEngine(t *testing.T) {
 		ToolsProvider: func() map[string]tool.Tool {
 			return map[string]tool.Tool{}
 		},
+		Dispatcher: hub.NewHub(),
 	})
 	defer eng.Close()
 	eng.SetStore(pinShortStore(t), t.TempDir())
@@ -2651,8 +2755,8 @@ func TestPinDreamAdapter_IsBusyForwardsEngine(t *testing.T) {
 		time.Sleep(5 * time.Millisecond) // REAL-TIME: IsBusy flips inside the engine goroutine; no channel exposes it
 	}
 	close(block)
-	if err := <-done; err == nil {
-		t.Log("query completed without error")
+	if err := <-done; err != nil {
+		t.Errorf("query after release errored: %v", err)
 	}
 }
 

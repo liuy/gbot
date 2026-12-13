@@ -94,10 +94,10 @@ func TestCacheIntegration_RequestHasCacheControl(t *testing.T) {
 	})
 	t.Cleanup(func() { eng.Close() })
 
-	result := eng.QuerySync(context.Background(), "hi", "You are a helpful assistant.")
+	result := eng.syncQuery(context.Background(), "hi", "You are a helpful assistant.")
 
 	if result.Error != nil {
-		t.Fatalf("QuerySync error: %v", result.Error)
+		t.Fatalf("syncQuery error: %v", result.Error)
 	}
 
 	req := cp.lastReq
@@ -149,7 +149,7 @@ func TestCacheIntegration_EmptySystemPrompt_NoCache(t *testing.T) {
 	})
 	t.Cleanup(func() { eng.Close() })
 
-	_ = eng.QuerySync(context.Background(), "hi", "")
+	_ = eng.syncQuery(context.Background(), "hi", "")
 
 	req := cp.lastReq
 	if req == nil {
@@ -180,7 +180,7 @@ func TestCacheIntegration_CacheTokensFlowToEvents(t *testing.T) {
 	})
 	t.Cleanup(func() { eng.Close() })
 
-	result := eng.QuerySync(context.Background(), "hi", "")
+	result := eng.syncQuery(context.Background(), "hi", "")
 	if result.Error != nil {
 		t.Fatalf("Query error: %v", result.Error)
 	}
@@ -199,7 +199,7 @@ func TestCacheIntegration_CacheCreationFlow(t *testing.T) {
 	})
 	t.Cleanup(func() { eng.Close() })
 
-	result := eng.QuerySync(context.Background(), "hi", "")
+	result := eng.syncQuery(context.Background(), "hi", "")
 	if result.Error != nil {
 		t.Fatalf("Query error: %v", result.Error)
 	}
@@ -238,10 +238,10 @@ func TestCacheIntegration_SubAgentBuiltIn(t *testing.T) {
 		Tools:     map[string]tool.Tool{},
 	})
 
-	result := sub.QuerySync(context.Background(), "hi", "You are an explorer.")
+	result := sub.syncQuery(context.Background(), "hi", "You are an explorer.")
 
 	if result.Error != nil {
-		t.Fatalf("QuerySync error: %v", result.Error)
+		t.Fatalf("syncQuery error: %v", result.Error)
 	}
 
 	req := cp.lastReq
@@ -287,10 +287,10 @@ func TestCacheIntegration_SubAgentCustom(t *testing.T) {
 		Tools:     map[string]tool.Tool{},
 	})
 
-	result := sub.QuerySync(context.Background(), "hi", "You are a custom agent.")
+	result := sub.syncQuery(context.Background(), "hi", "You are a custom agent.")
 
 	if result.Error != nil {
-		t.Fatalf("QuerySync error: %v", result.Error)
+		t.Fatalf("syncQuery error: %v", result.Error)
 	}
 
 	req := cp.lastReq

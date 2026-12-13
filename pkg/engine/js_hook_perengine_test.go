@@ -92,8 +92,8 @@ func runQuery(t *testing.T, eng *Engine) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if result := eng.QuerySync(ctx, "Do something", ""); result.Error != nil {
-		t.Fatalf("QuerySync: %v", result.Error)
+	if result := eng.syncQuery(ctx, "Do something", ""); result.Error != nil {
+		t.Fatalf("syncQuery: %v", result.Error)
 	}
 }
 
@@ -436,13 +436,13 @@ func TestIntegration_PerEngine_TaskHookReentrantToolCallSkipsInnerJsHook(t *test
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		done <- eng.QuerySync(ctx, "start", "")
+		done <- eng.syncQuery(ctx, "start", "")
 	}()
 
 	select {
 	case result := <-done:
 		if result.Error != nil {
-			t.Fatalf("QuerySync: %v", result.Error)
+			t.Fatalf("syncQuery: %v", result.Error)
 		}
 	case <-time.After(20 * time.Second):
 		t.Fatal("query never completed: the re-entrant TaskCreated dispatch re-entered the hook session")
@@ -535,13 +535,13 @@ func TestIntegration_PerEngine_PermissionRequestFromHookToolNoDeadlock(t *testin
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		done <- eng.QuerySync(ctx, "start", "")
+		done <- eng.syncQuery(ctx, "start", "")
 	}()
 
 	select {
 	case result := <-done:
 		if result.Error != nil {
-			t.Fatalf("QuerySync: %v", result.Error)
+			t.Fatalf("syncQuery: %v", result.Error)
 		}
 	case <-time.After(15 * time.Second):
 		t.Fatal("deadlock: query never completed — PermissionRequest dispatch lost the hook-origin marker and re-entered the hook session mutex")

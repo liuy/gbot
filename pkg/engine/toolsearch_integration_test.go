@@ -20,7 +20,7 @@ import (
 //
 // These tests verify the full call chain:
 //
-//	Engine.QuerySync → queryLoop → runTurns → callLLM → Stream → tool execution
+//	Engine.syncQuery → queryLoop → runTurns → callLLM → Stream → tool execution
 //
 // They test observable behavior (what tools appear in API requests),
 // not internal implementation details.
@@ -153,7 +153,7 @@ func TestToolSearchIntegration_ColdStart_NoDeferred(t *testing.T) {
 	})
 	t.Cleanup(func() { eng.Close() })
 
-	_ = eng.QuerySync(context.Background(), "hi", "")
+	_ = eng.syncQuery(context.Background(), "hi", "")
 
 	req := cp.lastReq
 	if req == nil {
@@ -196,7 +196,7 @@ func TestToolSearchIntegration_Activation_AtThreshold(t *testing.T) {
 	})
 	t.Cleanup(func() { eng.Close() })
 
-	_ = eng.QuerySync(context.Background(), "hi", "")
+	_ = eng.syncQuery(context.Background(), "hi", "")
 
 	req := cp.lastReq
 	if req == nil {
@@ -254,7 +254,7 @@ func TestToolSearchIntegration_Activation_AtThreshold(t *testing.T) {
 //
 // Call chain:
 //
-//	QuerySync → queryLoop → runTurns → callLLM → Stream (tool_use ToolSearch)
+//	syncQuery → queryLoop → runTurns → callLLM → Stream (tool_use ToolSearch)
 //	→ StreamingToolExecutor.AddTool → ExecuteAll → ToolSearch.Execute
 //	→ runTurns scans result → DiscoverTools
 //	→ callLLM → Stream (text, end_turn)
@@ -283,7 +283,7 @@ func TestToolSearchIntegration_DiscoveryFlow(t *testing.T) {
 	})
 	t.Cleanup(func() { eng.Close() })
 
-	_ = eng.QuerySync(context.Background(), "find tasks tool", "")
+	_ = eng.syncQuery(context.Background(), "find tasks tool", "")
 
 	if len(sp.requests) < 2 {
 		t.Fatalf("expected >= 2 API calls (tool_use + text), got %d", len(sp.requests))
@@ -345,7 +345,7 @@ func TestToolSearchIntegration_MultiToolDiscovery(t *testing.T) {
 	})
 	t.Cleanup(func() { eng.Close() })
 
-	_ = eng.QuerySync(context.Background(), "find tasks tools", "")
+	_ = eng.syncQuery(context.Background(), "find tasks tools", "")
 
 	if len(sp.requests) < 2 {
 		t.Fatalf("expected >= 2 API calls, got %d", len(sp.requests))
@@ -392,7 +392,7 @@ func TestToolSearchIntegration_CompactRecovery(t *testing.T) {
 		MaxTurns: 5,
 	})
 	t.Cleanup(func() { eng1.Close() })
-	result := eng1.QuerySync(context.Background(), "find tasks", "")
+	result := eng1.syncQuery(context.Background(), "find tasks", "")
 	if result.Error != nil {
 		t.Fatalf("phase 1 error: %v", result.Error)
 	}
@@ -428,7 +428,7 @@ func TestToolSearchIntegration_CompactRecovery(t *testing.T) {
 	RestoreToolSearchState(compactMessages, eng2.toolSearch)
 	eng2.setMessages(compactMessages)
 
-	_ = eng2.QuerySync(context.Background(), "use tasks", "")
+	_ = eng2.syncQuery(context.Background(), "use tasks", "")
 
 	req2 := cp2.lastReq
 	if req2 == nil {
@@ -496,7 +496,7 @@ func TestToolSearchIntegration_ToolResultRecovery(t *testing.T) {
 	RestoreToolSearchState(transcript, eng.toolSearch)
 	eng.setMessages(transcript)
 
-	_ = eng.QuerySync(context.Background(), "use tasks", "")
+	_ = eng.syncQuery(context.Background(), "use tasks", "")
 
 	req := cp.lastReq
 	if req == nil {

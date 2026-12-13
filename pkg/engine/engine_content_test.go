@@ -10,7 +10,7 @@ import (
 	"github.com/liuy/gbot/pkg/types"
 )
 
-func TestQuerySyncWithContent_TextAndImage(t *testing.T) {
+func TestSyncQueryWithContent_TextAndImage(t *testing.T) {
 	t.Parallel()
 
 	mp := &mockProvider{}
@@ -31,9 +31,9 @@ func TestQuerySyncWithContent_TextAndImage(t *testing.T) {
 		types.NewTextBlock("What is in this image?"),
 		types.NewImageBlock(types.ImageSource{Type: "base64", MediaType: "image/png", Data: "iVBORw0KGgo="}),
 	}
-	result := eng.QuerySyncWithContent(ctx, content, "")
+	result := eng.syncQueryWithContent(ctx, content, "")
 	if result.Error != nil {
-		t.Fatalf("QuerySyncWithContent error: %v", result.Error)
+		t.Fatalf("syncQueryWithContent error: %v", result.Error)
 	}
 
 	// The provider must have received both blocks: a text block and an image
@@ -80,7 +80,7 @@ func TestQuerySyncWithContent_TextAndImage(t *testing.T) {
 	}
 }
 
-func TestQuerySyncWithContent_AppearsInResultMessages(t *testing.T) {
+func TestSyncQueryWithContent_AppearsInResultMessages(t *testing.T) {
 	t.Parallel()
 
 	mp := &mockProvider{}
@@ -100,9 +100,9 @@ func TestQuerySyncWithContent_AppearsInResultMessages(t *testing.T) {
 		types.NewTextBlock("hello"),
 		types.NewImageBlock(types.ImageSource{Type: "base64", MediaType: "image/jpeg", Data: "/9j/4AAQ"}),
 	}
-	result := eng.QuerySyncWithContent(ctx, content, "")
+	result := eng.syncQueryWithContent(ctx, content, "")
 	if result.Error != nil {
-		t.Fatalf("QuerySyncWithContent error: %v", result.Error)
+		t.Fatalf("syncQueryWithContent error: %v", result.Error)
 	}
 
 	// The user message in result.Messages must carry BOTH the text and image
@@ -225,9 +225,9 @@ func TestEngineImageCapableModelRetainsImage(t *testing.T) {
 		types.NewTextBlock("q"),
 		types.NewImageBlock(types.ImageSource{Type: "base64", MediaType: "image/png", Data: "iVBORw0KGgo="}),
 	}
-	result := eng.QuerySyncWithContent(ctx, content, "")
+	result := eng.syncQueryWithContent(ctx, content, "")
 	if result.Error != nil {
-		t.Fatalf("QuerySyncWithContent error: %v", result.Error)
+		t.Fatalf("syncQueryWithContent error: %v", result.Error)
 	}
 
 	msgs := mp.lastRequestMessages()

@@ -59,7 +59,7 @@ func TestManualCompact_NextTurnEstimateReflectsCompactedContext(t *testing.T) {
 		t.Fatalf("ManualCompact: %v", err)
 	}
 
-	if res := eng.QuerySync(context.Background(), "follow up", ""); res.Error != nil {
+	if res := eng.syncQuery(context.Background(), "follow up", ""); res.Error != nil {
 		t.Fatalf("query after compact: %v", res.Error)
 	}
 

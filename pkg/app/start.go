@@ -1114,9 +1114,48 @@ func (a *dreamEngineAdapter) SessionID() string {
 	return a.eng.SessionID()
 }
 
+// dreamQueryEndWaiter captures the Error of the first EventQueryEnd after
+// Subscribe. Handle runs inside the engine's query goroutine (Hub.Dispatch
+// is synchronous), so it must never block: the first event fills the
+// 1-buffered channel and the select-default drops any later one.
+type dreamQueryEndWaiter struct {
+	ch chan error
+}
+
+func (w *dreamQueryEndWaiter) Handle(event hub.Event) {
+	if event.Type != types.EventQueryEnd {
+		return
+	}
+	select {
+	case w.ch <- event.Error:
+	default:
+	}
+}
+
+// Query subscribes BEFORE invoking Query: an instantly-completing query
+// dispatches its query_end from the spawned goroutine, and a waiter
+// registered after that call would miss it. query_end carries the same
+// error the removed synchronous query's QueryResult.Error did on every
+// exit path, including the closed-engine rejection Query emits
+// synchronously. ctx.Done() covers the
+// beginQuery/goRun closing-guard hole (Close flips between them: no goroutine
+// spawns, no event ever arrives), but it arms only where dreamCtx itself is
+// cancelled — signal or upgrade exit, never the TUI-quit Cleanup path.
 func (a *dreamEngineAdapter) Query(ctx context.Context, prompt string) error {
-	result := a.eng.QuerySync(ctx, prompt, a.eng.SystemPrompt())
-	return result.Error
+	h, ok := a.eng.Dispatcher().(*hub.Hub)
+	if !ok || h == nil {
+		return fmt.Errorf("dream: engine dispatcher is %T, want *hub.Hub", a.eng.Dispatcher())
+	}
+	w := &dreamQueryEndWaiter{ch: make(chan error, 1)}
+	unsub := h.Subscribe(w)
+	defer unsub()
+	a.eng.Query(ctx, prompt, a.eng.SystemPrompt())
+	select {
+	case err := <-w.ch:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // resumeDreamSession restores the dream engine's previous session if one

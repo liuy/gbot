@@ -127,7 +127,7 @@ smcompact_integration_test.go — chain tests
 	// Step 2: Set large messages and query → engine should auto-compact using SM-compact
 	// 20 messages × 50 tokens = 1000 tokens > 90% of ContextWindow(500)
 	eng.SetMessages(makeLargeMessages(25, 600))
-	result := eng.QuerySync(ctx, "turn 1", "")
+	result := eng.syncQuery(ctx, "turn 1", "")
 	if result.Error != nil {
 		t.Fatalf("query failed: %v", result.Error)
 	}
@@ -457,7 +457,7 @@ func TestSMCompact_Integration_FallbackToLLM(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	result := eng.QuerySync(ctx, "test", "")
+	result := eng.syncQuery(ctx, "test", "")
 	if result.Error != nil {
 		t.Fatalf("query failed: %v", result.Error)
 	}

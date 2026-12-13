@@ -155,7 +155,7 @@ func TestIntegration_PreToolUse_BlockPreventsExecution(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	result := eng.QuerySync(ctx, "Use the tool", "")
+	result := eng.syncQuery(ctx, "Use the tool", "")
 
 	if result.Error != nil {
 		t.Fatalf("unexpected error: %v", result.Error)
@@ -226,7 +226,7 @@ func TestIntegration_PreToolUse_ApproveAllowsExecution(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	result := eng.QuerySync(ctx, "Use the tool", "")
+	result := eng.syncQuery(ctx, "Use the tool", "")
 
 	if result.Error != nil {
 		t.Fatalf("unexpected error: %v", result.Error)
@@ -288,7 +288,7 @@ func TestIntegration_PostToolUse_FiresAfterSuccess(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	result := eng.QuerySync(ctx, "Use the tool", "")
+	result := eng.syncQuery(ctx, "Use the tool", "")
 
 	if result.Error != nil {
 		t.Fatalf("unexpected error: %v", result.Error)
@@ -353,7 +353,7 @@ func TestIntegration_PostToolUseFailure_FiresOnError(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	result := eng.QuerySync(ctx, "Use the tool", "")
+	result := eng.syncQuery(ctx, "Use the tool", "")
 
 	if result.Error != nil {
 		t.Fatalf("unexpected error: %v", result.Error)
@@ -411,7 +411,7 @@ func TestIntegration_Stop_BlockingGivesAnotherTurn(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	result := eng.QuerySync(ctx, "Do something", "")
+	result := eng.syncQuery(ctx, "Do something", "")
 
 	if result.Error != nil {
 		t.Fatalf("unexpected error: %v", result.Error)
@@ -477,9 +477,9 @@ func stopHookFeedback(t *testing.T, blockResult hooks.HookResult) stopHookFeedba
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	result := eng.QuerySync(ctx, "Do something", "")
+	result := eng.syncQuery(ctx, "Do something", "")
 	if result.Error != nil {
-		t.Fatalf("QuerySync: %v", result.Error)
+		t.Fatalf("syncQuery: %v", result.Error)
 	}
 
 	var feedbacks []types.Message
@@ -618,7 +618,7 @@ func TestIntegration_NoHooks_EngineWorks(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	result := eng.QuerySync(ctx, "Say hello", "")
+	result := eng.syncQuery(ctx, "Say hello", "")
 
 	if result.Error != nil {
 		t.Fatalf("unexpected error: %v", result.Error)

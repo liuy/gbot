@@ -579,7 +579,7 @@ func TestEngine_SyncSubIdentityFallsBackToParent(t *testing.T) {
 	e2.SetSystemPrompt("e2 system prompt")
 	mgr.Add(&EngineViewState{Engine: e2, ID: "e2"})
 
-	res := parent.QuerySync(context.Background(), "spawn a sync sub", "")
+	res := parent.syncQuery(context.Background(), "spawn a sync sub", "")
 	if res.Error != nil {
 		t.Fatalf("parent query: %v", res.Error)
 	}
@@ -625,7 +625,7 @@ func TestEngine_GrandchildSpawnIdentityLine(t *testing.T) {
 	parent.SetSystemPrompt("parent system prompt")
 	mgr.Add(&EngineViewState{Engine: parent, ID: "main"})
 
-	res := parent.QuerySync(context.Background(), "spawn the worker", "")
+	res := parent.syncQuery(context.Background(), "spawn the worker", "")
 	if res.Error != nil {
 		t.Fatalf("parent query: %v", res.Error)
 	}

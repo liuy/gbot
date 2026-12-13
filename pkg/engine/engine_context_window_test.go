@@ -74,7 +74,7 @@ func TestContextWindowExceeded_CompactAndContinue(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	result := eng.QuerySync(ctx, "tell me a story", "")
+	result := eng.syncQuery(ctx, "tell me a story", "")
 	if result.Error != nil {
 		t.Fatalf("expected success, got: %v", result.Error)
 	}
@@ -174,7 +174,7 @@ func TestContextWindowExceeded_RecoveryOnce(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	result := eng.QuerySync(ctx, "test", "")
+	result := eng.syncQuery(ctx, "test", "")
 	if result.Error != nil {
 		t.Fatalf("expected no error, got: %v", result.Error)
 	}
@@ -235,7 +235,7 @@ func TestContextWindowExceeded_SubAgentGuard(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	result := sub.QuerySync(ctx, "test", "")
+	result := sub.syncQuery(ctx, "test", "")
 	if result.Error != nil {
 		t.Fatalf("expected no error, got: %v", result.Error)
 	}
@@ -291,7 +291,7 @@ func TestContextWindowExceeded_CompactFails(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	result := eng.QuerySync(ctx, "test", "")
+	result := eng.syncQuery(ctx, "test", "")
 	if result.Error != nil {
 		t.Fatalf("expected no error, got: %v", result.Error)
 	}
@@ -375,7 +375,7 @@ func TestContextWindowExceeded_WithToolUse(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	result := eng.QuerySync(ctx, "test", "")
+	result := eng.syncQuery(ctx, "test", "")
 	if result.Error != nil {
 		t.Fatalf("expected success, got: %v", result.Error)
 	}
@@ -435,7 +435,7 @@ func TestMaxTokens_ContinueWithoutCompact(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	result := eng.QuerySync(ctx, "tell me a joke", "")
+	result := eng.syncQuery(ctx, "tell me a joke", "")
 	if result.Error != nil {
 		t.Fatalf("expected success, got: %v", result.Error)
 	}
@@ -503,7 +503,7 @@ func TestMaxTokens_RecoveryLimit(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	result := eng.QuerySync(ctx, "test", "")
+	result := eng.syncQuery(ctx, "test", "")
 	if result.Error != nil {
 		t.Fatalf("expected no error, got: %v", result.Error)
 	}

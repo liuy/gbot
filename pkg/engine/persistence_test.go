@@ -800,7 +800,7 @@ func TestPersistNewMessages_JobNotificationStoredInFinalForm(t *testing.T) {
 	defer cancel()
 
 	// 1. Run a normal query to establish the conversation
-	result := eng.QuerySync(ctx, "Run a background task", "")
+	result := eng.syncQuery(ctx, "Run a background task", "")
 	if result.Error != nil {
 		t.Fatalf("first query: %v", result.Error)
 	}
@@ -825,7 +825,7 @@ func TestPersistNewMessages_JobNotificationStoredInFinalForm(t *testing.T) {
 	// 4. Run a third query — verifies nothing was left in an uncommitted
 	//    state (a second row for the notification would mean a re-drain).
 	mp.addResponse(textStreamEvents("test-model", "Got it, thanks for letting me know."), nil)
-	result2 := eng.QuerySync(ctx, "How did the background task go?", "")
+	result2 := eng.syncQuery(ctx, "How did the background task go?", "")
 	if result2.Error != nil {
 		t.Fatalf("third query: %v", result2.Error)
 	}
@@ -1131,7 +1131,7 @@ func TestListSessions_FilteredByEngineID(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 // newPersistTestEngine wires an engine for the three-tier persistence tests:
-// real store, mock provider, mock tools. QuerySync runs the loop in the test
+// real store, mock provider, mock tools. syncQuery runs the loop in the test
 // goroutine, so callFn/post-turn-hook captures are deterministic mid-query
 // observation points.
 func newPersistTestEngine(t *testing.T, store *short.Store, sessionID string, mp *mockProvider, tools map[string]tool.Tool) *Engine {
@@ -1179,7 +1179,7 @@ func TestRunTurns_EntryPersist_UserMessageBeforeFirstTurn(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if result := eng.QuerySync(ctx, "check the build", ""); result.Error != nil {
+	if result := eng.syncQuery(ctx, "check the build", ""); result.Error != nil {
 		t.Fatalf("query: %v", result.Error)
 	}
 	if snapErr != nil {
@@ -1239,7 +1239,7 @@ func TestRunTurns_TurnBoundaryPersist_MidQuery(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if result := eng.QuerySync(ctx, "run the checks", ""); result.Error != nil {
+	if result := eng.syncQuery(ctx, "run the checks", ""); result.Error != nil {
 		t.Fatalf("query: %v", result.Error)
 	}
 	if snapErr != nil {
@@ -1319,7 +1319,7 @@ func TestRunTurns_TerminalTurnPersistedByDefer(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if result := eng.QuerySync(ctx, "meaning of life", ""); result.Error != nil {
+	if result := eng.syncQuery(ctx, "meaning of life", ""); result.Error != nil {
 		t.Fatalf("query: %v", result.Error)
 	}
 	if !hookRan {
@@ -1379,7 +1379,7 @@ func TestRunTurns_SubagentGuardSkipsPersistPoints(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if result := eng.QuerySync(ctx, "sub-agent task", ""); result.Error != nil {
+	if result := eng.syncQuery(ctx, "sub-agent task", ""); result.Error != nil {
 		t.Fatalf("query: %v", result.Error)
 	}
 

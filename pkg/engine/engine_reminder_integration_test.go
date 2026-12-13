@@ -88,7 +88,7 @@ func TestReminder_FullChain_TurnLoopInjection(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	result := eng.QuerySync(ctx, "do 12 rounds", "")
+	result := eng.syncQuery(ctx, "do 12 rounds", "")
 	if result.Error != nil {
 		t.Fatalf("unexpected error: %v", result.Error)
 	}
@@ -153,7 +153,7 @@ func TestReminder_NotPrepended_PreservesCache(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	result := eng.QuerySync(ctx, "test message", "")
+	result := eng.syncQuery(ctx, "test message", "")
 	if result.Error != nil {
 		t.Fatalf("unexpected error: %v", result.Error)
 	}
@@ -221,7 +221,7 @@ func TestReminder_Subagent_NeverFires(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	result := sub.QuerySync(ctx, "subagent work", "")
+	result := sub.syncQuery(ctx, "subagent work", "")
 	if result.Error != nil {
 		t.Fatalf("unexpected error: %v", result.Error)
 	}
@@ -278,7 +278,7 @@ func TestReminder_RecoveryAfterRestart(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	result := eng.QuerySync(ctx, "continue after restart", "")
+	result := eng.syncQuery(ctx, "continue after restart", "")
 	if result.Error != nil {
 		t.Fatalf("unexpected error: %v", result.Error)
 	}
@@ -352,7 +352,7 @@ func TestReminder_TaskToolUse_ResetsCounter(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	result := eng.QuerySync(ctx, "work on tasks", "")
+	result := eng.syncQuery(ctx, "work on tasks", "")
 	if result.Error != nil {
 		t.Fatalf("unexpected error: %v", result.Error)
 	}
@@ -407,7 +407,7 @@ func TestReminder_FiresAgain_AfterSufficientTurns(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
-	result := eng.QuerySync(ctx, "long conversation", "")
+	result := eng.syncQuery(ctx, "long conversation", "")
 	if result.Error != nil {
 		t.Fatalf("unexpected error: %v", result.Error)
 	}
@@ -456,7 +456,7 @@ func TestReminder_NoReminder_WhenNoTasks(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	result := eng.QuerySync(ctx, "no tasks", "")
+	result := eng.syncQuery(ctx, "no tasks", "")
 	if result.Error != nil {
 		t.Fatalf("unexpected error: %v", result.Error)
 	}
@@ -508,7 +508,7 @@ func TestReminder_NoReminder_WhenAllTasksCompleted(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	result := eng.QuerySync(ctx, "all done", "")
+	result := eng.syncQuery(ctx, "all done", "")
 	if result.Error != nil {
 		t.Fatalf("unexpected error: %v", result.Error)
 	}
@@ -547,7 +547,7 @@ func TestReminder_NilTaskList_NoReminder(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	result := eng.QuerySync(ctx, "no task list", "")
+	result := eng.syncQuery(ctx, "no task list", "")
 	if result.Error != nil {
 		t.Fatalf("unexpected error: %v", result.Error)
 	}
@@ -598,7 +598,7 @@ func TestReminder_MessageHasFlagMeta(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	result := eng.QuerySync(ctx, "test flag", "")
+	result := eng.syncQuery(ctx, "test flag", "")
 	if result.Error != nil {
 		t.Fatalf("unexpected error: %v", result.Error)
 	}

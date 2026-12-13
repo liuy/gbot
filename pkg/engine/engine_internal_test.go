@@ -505,7 +505,7 @@ func TestQueryLoop_MaxTurnsReached(t *testing.T) {
 	})
 	t.Cleanup(func() { eng.Close() })
 
-	result := eng.QuerySync(context.Background(), "test", "")
+	result := eng.syncQuery(context.Background(), "test", "")
 	// After 50 turns the for loop exits, hitting line 226-231
 	if result.Error != nil {
 		t.Fatalf("expected success after max turns, got: %v", result.Error)
@@ -546,7 +546,7 @@ func TestCallLLM_ContextCancelledDuringStreaming(t *testing.T) {
 		slowCh <- llm.StreamEvent{Type: "content_block_delta", Index: 0, Delta: &llm.StreamDelta{Type: "text_delta", Text: "x"}}
 	}()
 
-	// Use QuerySync (not Query) to avoid goroutine leaking.
+	// Use syncQuery (not Query) to avoid goroutine leaking.
 	// The test goroutine blocks until completion, so no concurrent access
 	// to e.messages between two goroutines.
 	go func() {
@@ -554,7 +554,7 @@ func TestCallLLM_ContextCancelledDuringStreaming(t *testing.T) {
 		cancel()
 	}()
 
-	result := eng.QuerySync(ctx, "test", "")
+	result := eng.syncQuery(ctx, "test", "")
 	if result.Error == nil {
 		t.Fatal("expected error from cancelled context during streaming")
 	}
@@ -1051,7 +1051,7 @@ func TestCallLLM_DiscardsExecutorOnStreamError(t *testing.T) {
 
 	ctx := t.Context()
 
-	result := eng.QuerySync(ctx, "test", "")
+	result := eng.syncQuery(ctx, "test", "")
 
 	// Non-retryable API error (429) is terminal at engine level — no retry,
 	// so the tool goroutine cleanup below happens exactly once.
@@ -1949,7 +1949,7 @@ func TestNewSubEngineMaxTurns(t *testing.T) {
 	}
 }
 
-func TestQuerySync(t *testing.T) {
+func TestSyncQuery(t *testing.T) {
 	t.Parallel()
 
 	mp := &testProvider{}
@@ -1962,7 +1962,7 @@ func TestQuerySync(t *testing.T) {
 	t.Cleanup(func() { eng.Close() })
 
 	ctx := context.Background()
-	result := eng.QuerySync(ctx, "test query", "")
+	result := eng.syncQuery(ctx, "test query", "")
 
 	if result.Error != nil {
 		t.Fatalf("unexpected error: %v", result.Error)
@@ -1993,7 +1993,7 @@ func TestQuerySync(t *testing.T) {
 	}
 }
 
-func TestQuerySyncCancellation(t *testing.T) {
+func TestSyncQueryCancellation(t *testing.T) {
 	mp := &testProvider{}
 	eng := New(&Params{
 		Provider: mp,
@@ -2004,7 +2004,7 @@ func TestQuerySyncCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel() // cancel immediately
 
-	result := eng.QuerySync(ctx, "test query", "")
+	result := eng.syncQuery(ctx, "test query", "")
 	if result.Error == nil {
 		t.Fatal("expected non-nil error from cancelled context")
 	}
@@ -2065,7 +2065,7 @@ func TestSubEngineBudgetBypass(t *testing.T) {
 	}
 
 	ctx := context.Background()
-	result := sub.QuerySync(ctx, "test query", "")
+	result := sub.syncQuery(ctx, "test query", "")
 
 	// Should complete normally despite heavy token usage (subagent bypasses budget check)
 	if result.Error != nil {
@@ -3149,7 +3149,7 @@ func TestQuery_SubAgent_OversizedContext(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	result := eng.QuerySync(ctx, "do something", "")
+	result := eng.syncQuery(ctx, "do something", "")
 	if result.Error != nil {
 		t.Fatalf("sub-agent should complete with oversized context, got: %v", result.Error)
 	}
@@ -3215,7 +3215,7 @@ func TestQuery_PreTurnCompact_Succeeds_OldFormat(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	result := eng.QuerySync(ctx, "do something", "")
+	result := eng.syncQuery(ctx, "do something", "")
 
 	if !compactCalled {
 		t.Fatal("pre-turn compact should have been called")
@@ -3293,7 +3293,7 @@ func TestQuery_PreTurnCompact_UsesRealAPITokens(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	eng.QuerySync(ctx, "do something", "")
+	eng.syncQuery(ctx, "do something", "")
 
 	for _, ev := range tc.FindEvents(types.EventToolParamDelta) {
 		if ev.PartialInput != nil && strings.Contains(ev.PartialInput.Summary, "compacted") {
@@ -3387,7 +3387,7 @@ func TestQuery_PreTurnCompact_Succeeds(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	result := eng.QuerySync(ctx, "do something", "")
+	result := eng.syncQuery(ctx, "do something", "")
 
 	// Critical assertions:
 	if !compactCalled {
@@ -3457,7 +3457,7 @@ func TestQuery_PreTurnCompact_CompactFails_APIProceeds(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	result := eng.QuerySync(ctx, "do something", "")
+	result := eng.syncQuery(ctx, "do something", "")
 
 	// Compact failed, but the API call should proceed anyway.
 	if result.Error != nil {
@@ -3499,7 +3499,7 @@ func TestQuery_PreTurnCompact_ColdStart_NoCompact(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	result := eng.QuerySync(ctx, "hello", "")
+	result := eng.syncQuery(ctx, "hello", "")
 
 	if compactCalled {
 		t.Error("compact should not be called on cold start with small context")
@@ -3559,7 +3559,7 @@ func TestQuery_PreTurnCompact_StillOverLimit(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	result := eng.QuerySync(ctx, "do something", "")
+	result := eng.syncQuery(ctx, "do something", "")
 
 	if !compactCalled {
 		t.Fatal("pre-turn compact should have been called")
@@ -3617,7 +3617,7 @@ func TestQuery_PreTurnCompact_CircuitBreaker_APIProceeds(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	result := eng.QuerySync(ctx, "do something", "")
+	result := eng.syncQuery(ctx, "do something", "")
 
 	// Circuit breaker tripped, compact skipped, but API call proceeds.
 	if result.Error != nil {
@@ -3674,7 +3674,7 @@ func TestQuery_PreTurnCompact_NoOp_APIProceeds(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	result := eng.QuerySync(ctx, "do something", "")
+	result := eng.syncQuery(ctx, "do something", "")
 
 	// No-op compact doesn't prevent the API call.
 	if result.Error != nil {
@@ -3946,7 +3946,7 @@ func TestRunTurns_LoopTopAbort(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	result := eng.QuerySync(ctx, "test", "")
+	result := eng.syncQuery(ctx, "test", "")
 	if result.Error == nil {
 		t.Fatal("expected error from cancelled context")
 	}
@@ -3998,7 +3998,7 @@ func TestRunTurns_PostStreamingAbort_NoToolUse(t *testing.T) {
 		close(ch)
 	}()
 
-	result := eng.QuerySync(ctx, "test", "")
+	result := eng.syncQuery(ctx, "test", "")
 
 	if result.Error != nil {
 		t.Fatalf("result.Error = %v (%T), want nil: the reply was received and billed, so the turn completes", result.Error, result.Error)
@@ -4060,7 +4060,7 @@ func TestRunTurns_PostStreamingAbort_SyntheticToolResults(t *testing.T) {
 		cancel()
 	}()
 
-	result := eng.QuerySync(ctx, "test", "")
+	result := eng.syncQuery(ctx, "test", "")
 
 	if result.Error == nil {
 		t.Fatal("expected error")
@@ -4144,7 +4144,7 @@ func TestRunTurns_PostToolAbort(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	ctxCancel = cancel
 
-	result := eng.QuerySync(ctx, "test", "")
+	result := eng.syncQuery(ctx, "test", "")
 
 	if result.Error == nil {
 		t.Fatal("expected error after tool execution abort")
@@ -4202,7 +4202,7 @@ func TestCallLLM_PostLoopAbort_ToolUse(t *testing.T) {
 		close(ch)
 	}()
 
-	result := eng.QuerySync(ctx, "test", "")
+	result := eng.syncQuery(ctx, "test", "")
 
 	if result.Error == nil {
 		t.Fatal("expected error from post-loop abort")
@@ -4261,7 +4261,7 @@ func TestCallLLM_PostLoopAbort_NoContent(t *testing.T) {
 		close(ch)
 	}()
 
-	result := eng.QuerySync(ctx, "test", "")
+	result := eng.syncQuery(ctx, "test", "")
 
 	if result.Error == nil {
 		t.Fatal("expected error from post-loop abort")
@@ -4307,7 +4307,7 @@ func TestCallLLM_PostLoopAbort_TextOnly(t *testing.T) {
 		close(ch)
 	}()
 
-	result := eng.QuerySync(ctx, "test", "")
+	result := eng.syncQuery(ctx, "test", "")
 
 	if result.Error == nil {
 		t.Fatal("expected error from post-loop abort")
@@ -4382,7 +4382,7 @@ func TestCallLLM_MidStreamAbort_ToolUseOnly(t *testing.T) {
 		close(ch)
 	}()
 
-	result := eng.QuerySync(ctx, "test", "")
+	result := eng.syncQuery(ctx, "test", "")
 
 	if result.Error == nil {
 		t.Fatal("expected error from abort")
@@ -4462,7 +4462,7 @@ func TestRunTurns_ReactiveCompactAbort(t *testing.T) {
 		close(ch)
 	}()
 
-	result := eng.QuerySync(ctx, "test", "")
+	result := eng.syncQuery(ctx, "test", "")
 
 	if result.Error == nil {
 		t.Fatal("expected error")
@@ -4510,9 +4510,9 @@ func TestEngine_ThinkingSignature_Persisted(t *testing.T) {
 		close(ch)
 	}()
 
-	result := eng.QuerySync(ctx, "test", "")
+	result := eng.syncQuery(ctx, "test", "")
 	if result.Error != nil {
-		t.Fatalf("QuerySync error: %v", result.Error)
+		t.Fatalf("syncQuery error: %v", result.Error)
 	}
 
 	var assistant *types.Message
@@ -4571,9 +4571,9 @@ func TestEngine_PureReasoningTurn_PersistsThinkingText(t *testing.T) {
 		close(ch)
 	}()
 
-	result := eng.QuerySync(ctx, "test", "")
+	result := eng.syncQuery(ctx, "test", "")
 	if result.Error != nil {
-		t.Fatalf("QuerySync error: %v", result.Error)
+		t.Fatalf("syncQuery error: %v", result.Error)
 	}
 
 	if got := len(tc.FindEvents(types.EventThinkingEnd)); got != 1 {
@@ -4628,9 +4628,9 @@ func TestEngine_SignatureDelta_OutOfRangeIndex(t *testing.T) {
 		close(ch)
 	}()
 
-	result := eng.QuerySync(ctx, "test", "")
+	result := eng.syncQuery(ctx, "test", "")
 	if result.Error != nil {
-		t.Fatalf("QuerySync error: %v", result.Error)
+		t.Fatalf("syncQuery error: %v", result.Error)
 	}
 	var assistant *types.Message
 	for i := range result.Messages {
@@ -4692,7 +4692,7 @@ func TestInlineInterrupt_PostStreamingAbort_Text(t *testing.T) {
 		close(ch)
 	}()
 
-	result := eng.QuerySync(ctx, "test", "")
+	result := eng.syncQuery(ctx, "test", "")
 	if result.Error == nil {
 		t.Fatal("expected abort error")
 	}
@@ -4733,7 +4733,7 @@ func TestInlineInterrupt_PostStreamingAbort_ToolUse(t *testing.T) {
 		cancel()
 	}()
 
-	result := eng.QuerySync(ctx, "test", "")
+	result := eng.syncQuery(ctx, "test", "")
 	if result.Error == nil {
 		t.Fatal("expected abort error")
 	}
@@ -4774,7 +4774,7 @@ func TestInlineInterrupt_PostToolAbort(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	ctxCancel = cancel
 
-	result := eng.QuerySync(ctx, "test", "")
+	result := eng.syncQuery(ctx, "test", "")
 	if result.Error == nil {
 		t.Fatal("expected abort error after tool execution")
 	}
@@ -4808,7 +4808,7 @@ func TestInlineInterrupt_ReactiveCompactAbort_NoInterruptMessage(t *testing.T) {
 		close(ch)
 	}()
 
-	result := eng.QuerySync(ctx, "test", "")
+	result := eng.syncQuery(ctx, "test", "")
 	if result.Error == nil {
 		t.Fatal("expected abort error during compact")
 	}
@@ -4828,7 +4828,7 @@ func TestInlineInterrupt_LoopTopAbort_NoInterruptMessage(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	result := eng.QuerySync(ctx, "test", "")
+	result := eng.syncQuery(ctx, "test", "")
 	if result.Error == nil {
 		t.Fatal("expected error from cancelled context")
 	}
@@ -4878,7 +4878,7 @@ func TestAppendInlineInterrupt_EmitsTextEvents(t *testing.T) {
 			cancel()
 		}()
 
-		result := eng.QuerySync(ctx, "test", "")
+		result := eng.syncQuery(ctx, "test", "")
 		if result.Error == nil {
 			t.Fatal("expected abort error")
 		}
@@ -4971,7 +4971,7 @@ func TestAppendInlineInterrupt_PostToolAbort_AppendsToAssistant(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	ctxCancel = cancel
 
-	result := eng.QuerySync(ctx, "test", "")
+	result := eng.syncQuery(ctx, "test", "")
 	if result.Error == nil {
 		t.Fatal("expected abort error after tool execution")
 	}
@@ -5021,7 +5021,7 @@ func TestAppendInlineInterrupt_AutoRewindPath_NoEmit(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	result := eng.QuerySync(ctx, "test", "")
+	result := eng.syncQuery(ctx, "test", "")
 	if result.Error == nil {
 		t.Fatal("expected error from cancelled context")
 	}
@@ -5059,7 +5059,7 @@ func TestAppendInlineInterrupt_ReactiveCompactAbort_NoEmit(t *testing.T) {
 		close(ch)
 	}()
 
-	result := eng.QuerySync(ctx, "test", "")
+	result := eng.syncQuery(ctx, "test", "")
 	if result.Error == nil {
 		t.Fatal("expected abort error during compact")
 	}
@@ -7385,7 +7385,7 @@ func TestQuery_TokenPrune_AfterCompactFails_BlockingAvoided(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	result := eng.QuerySync(ctx, "continue", "")
+	result := eng.syncQuery(ctx, "continue", "")
 
 	if result.Error != nil {
 		t.Fatalf("expected success (token prune should reduce context), got: %v", result.Error)
@@ -7453,7 +7453,7 @@ func TestQuery_TokenPrune_NothingToPrune_APIProceeds(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	result := eng.QuerySync(ctx, "continue", "")
+	result := eng.syncQuery(ctx, "continue", "")
 	// Pruning cleared nothing, but the API call should proceed anyway.
 	if result.Error != nil {
 		t.Fatalf("expected API call to proceed despite nothing to prune, got: %v", result.Error)
@@ -7512,7 +7512,7 @@ func TestQuery_TokenPrune_UnderThreshold(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	result := eng.QuerySync(ctx, "continue", "")
+	result := eng.syncQuery(ctx, "continue", "")
 	if result.Error != nil {
 		t.Fatalf("expected success (context under threshold), got: %v", result.Error)
 	}
@@ -7574,7 +7574,7 @@ func TestQuery_TokenPrune_SubAgentExempt(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	result := eng.QuerySync(ctx, "continue", "")
+	result := eng.syncQuery(ctx, "continue", "")
 	// Sub-agents skip token pruning, so the API call should proceed.
 	if result.Error != nil {
 		t.Fatalf("sub-agent query should succeed, got: %v", result.Error)
@@ -7649,7 +7649,7 @@ func TestExecuteTool_Bash_InteractionDetection(t *testing.T) {
 
 // ---------------------------------------------------------------------------
 // Engine retry tests — red phase (callLLMWithRetry not implemented yet)
-// Tests exercise retry behavior via QuerySync with mock providers.
+// Tests exercise retry behavior via syncQuery with mock providers.
 // ---------------------------------------------------------------------------
 
 // partialTextEvents creates streaming events WITHOUT message_stop.
@@ -7727,7 +7727,7 @@ func TestQuery_RetryStreamTimeout(t *testing.T) {
 	})
 	t.Cleanup(func() { eng.Close() })
 
-	result := eng.QuerySync(context.Background(), "hello", "")
+	result := eng.syncQuery(context.Background(), "hello", "")
 	if result.Error != nil {
 		t.Fatalf("expected success after retry, got: %v", result.Error)
 	}
@@ -7777,7 +7777,7 @@ func TestQuery_RetryStreamEndedNoContent(t *testing.T) {
 	})
 	t.Cleanup(func() { eng.Close() })
 
-	result := eng.QuerySync(context.Background(), "hello", "")
+	result := eng.syncQuery(context.Background(), "hello", "")
 	if result.Error != nil {
 		t.Fatalf("expected success after retry, got: %v", result.Error)
 	}
@@ -7815,7 +7815,7 @@ func TestQuery_RetryExhausted(t *testing.T) {
 		mp.addResponse(partialTextEvents("test", "partial"), nil)
 	}
 
-	result := eng.QuerySync(context.Background(), "hello", "")
+	result := eng.syncQuery(context.Background(), "hello", "")
 	if result.Error == nil {
 		t.Fatal("expected error after all retries exhausted, got nil")
 	}
@@ -7848,7 +7848,7 @@ func TestRetry_ClosesOpenThinking(t *testing.T) {
 	eng := New(&Params{Provider: mp, Model: "test", Dispatcher: tc})
 	eng.retryConfig = &llm.RetryConfig{MaxRetries: 1, BaseBackoff: 1 * time.Millisecond, MaxBackoff: 5 * time.Millisecond}
 	t.Cleanup(func() { eng.Close() })
-	result := eng.QuerySync(context.Background(), "hello", "")
+	result := eng.syncQuery(context.Background(), "hello", "")
 	if result.Error != nil {
 		t.Fatalf("expected success after retry, got: %v", result.Error)
 	}
@@ -7871,7 +7871,7 @@ func TestRetry_ClosesOpenTextBlock(t *testing.T) {
 	eng := New(&Params{Provider: mp, Model: "test", Dispatcher: tc})
 	eng.retryConfig = &llm.RetryConfig{MaxRetries: 1, BaseBackoff: 1 * time.Millisecond, MaxBackoff: 5 * time.Millisecond}
 	t.Cleanup(func() { eng.Close() })
-	result := eng.QuerySync(context.Background(), "hello", "")
+	result := eng.syncQuery(context.Background(), "hello", "")
 	if result.Error != nil {
 		t.Fatalf("expected success after retry, got: %v", result.Error)
 	}
@@ -7894,7 +7894,7 @@ func TestRetry_ClosesOpenToolUse(t *testing.T) {
 	eng := New(&Params{Provider: mp, Model: "test", Dispatcher: tc})
 	eng.retryConfig = &llm.RetryConfig{MaxRetries: 1, BaseBackoff: 1 * time.Millisecond, MaxBackoff: 5 * time.Millisecond}
 	t.Cleanup(func() { eng.Close() })
-	result := eng.QuerySync(context.Background(), "hello", "")
+	result := eng.syncQuery(context.Background(), "hello", "")
 	if result.Error != nil {
 		t.Fatalf("expected success after retry, got: %v", result.Error)
 	}
@@ -8048,7 +8048,7 @@ func TestCallLLM_CtxCancel_ClosesOpenBlocks(t *testing.T) {
 				cancel()
 			}()
 
-			result := eng.QuerySync(ctx, "test", "")
+			result := eng.syncQuery(ctx, "test", "")
 			if result.Error == nil {
 				t.Fatal("expected abort error from cancelled ctx")
 			}
@@ -8083,7 +8083,7 @@ func TestQuery_NonRetryableTerminal(t *testing.T) {
 	})
 	t.Cleanup(func() { eng.Close() })
 
-	result := eng.QuerySync(context.Background(), "hello", "")
+	result := eng.syncQuery(context.Background(), "hello", "")
 	if result.Error == nil {
 		t.Fatal("expected error for 400, got nil")
 	}
@@ -8123,7 +8123,7 @@ func TestQuery_RetryableAPIErrorRetries(t *testing.T) {
 	eng.retryConfig = &llm.RetryConfig{MaxRetries: 1, BaseBackoff: 1 * time.Millisecond, MaxBackoff: 5 * time.Millisecond}
 	t.Cleanup(func() { eng.Close() })
 
-	result := eng.QuerySync(context.Background(), "hello", "")
+	result := eng.syncQuery(context.Background(), "hello", "")
 	if result.Error != nil {
 		t.Fatalf("expected success after retry, got: %v", result.Error)
 	}
@@ -8167,7 +8167,7 @@ func TestQuery_NonRetryableAPIErrorEventTerminal(t *testing.T) {
 	eng := New(&Params{Provider: mp, Model: "test", Dispatcher: tc})
 	t.Cleanup(func() { eng.Close() })
 
-	result := eng.QuerySync(context.Background(), "hello", "")
+	result := eng.syncQuery(context.Background(), "hello", "")
 	if result.Error == nil {
 		t.Fatal("expected terminal error for non-retryable APIError, got nil")
 	}
@@ -8208,7 +8208,7 @@ func TestQuery_RetryableAPIErrorMidContentRetries(t *testing.T) {
 	eng.retryConfig = &llm.RetryConfig{MaxRetries: 1, BaseBackoff: 1 * time.Millisecond, MaxBackoff: 5 * time.Millisecond}
 	t.Cleanup(func() { eng.Close() })
 
-	result := eng.QuerySync(context.Background(), "hello", "")
+	result := eng.syncQuery(context.Background(), "hello", "")
 	if result.Error != nil {
 		t.Fatalf("expected success after mid-content retry, got: %v", result.Error)
 	}
@@ -8270,7 +8270,7 @@ func TestQuery_RetryAbortErrorNoRetry(t *testing.T) {
 		cancel()
 	}()
 
-	result := eng.QuerySync(ctx, "hello", "")
+	result := eng.syncQuery(ctx, "hello", "")
 	if result.Error == nil {
 		t.Fatal("expected AbortError, got nil")
 	}
@@ -8317,7 +8317,7 @@ func TestQuery_RetryContextCancellation(t *testing.T) {
 	// Cancel context during backoff wait (5s backoff, cancel at 100ms)
 	time.AfterFunc(100*time.Millisecond, cancel)
 
-	result := eng.QuerySync(ctx, "hello", "")
+	result := eng.syncQuery(ctx, "hello", "")
 	if result.Error == nil {
 		t.Fatal("expected error from ctx cancellation, got nil")
 	}
@@ -8366,7 +8366,7 @@ func TestQuery_SubagentRetriesStreamError(t *testing.T) {
 	tc := newEventCollector()
 	sub.dispatcher = tc
 
-	result := sub.QuerySync(context.Background(), "explore", "")
+	result := sub.syncQuery(context.Background(), "explore", "")
 	if result.Error != nil {
 		t.Fatalf("expected success after retry, got: %v", result.Error)
 	}
@@ -8474,7 +8474,7 @@ func TestQuery_RetryBackoffSequence(t *testing.T) {
 	t.Cleanup(func() { eng.Close() })
 	eng.retryConfig = cfg
 
-	result := eng.QuerySync(context.Background(), "hello", "")
+	result := eng.syncQuery(context.Background(), "hello", "")
 	if result.Error == nil {
 		t.Fatal("expected error after all retries exhausted, got nil")
 	}
@@ -8549,7 +8549,7 @@ func TestQuery_MultiTurnRetryReset(t *testing.T) {
 		MaxBackoff:  20 * time.Millisecond,
 	}
 
-	result := eng.QuerySync(context.Background(), "hello", "")
+	result := eng.syncQuery(context.Background(), "hello", "")
 	if result.Error != nil {
 		t.Fatalf("expected success after multi-turn retry, got: %v", result.Error)
 	}
@@ -9303,7 +9303,7 @@ func TestExtractFilePathFromInput_InvalidJSON(t *testing.T) {
 //    its coalesce buffers and dispatches them only when a later non-delta
 //    event arrives, which never happens for a block left deliberately open.
 //
-// 2. Abort the engine before cancelling the test context. QuerySync wraps
+// 2. Abort the engine before cancelling the test context. syncQuery wraps
 //    the test context in a child context and registers the child's cancel
 //    as the engine's active cancel; that child is the one callLLM inspects
 //    after the stream ends. Go closes the parent's done channel before it
@@ -9373,7 +9373,7 @@ func TestNormalize_MalformedToolUseInput_FromStoppedBlock(t *testing.T) {
 	eng := New(&Params{Provider: mp, Model: "test", Dispatcher: tc})
 	t.Cleanup(func() { eng.Close() })
 
-	result := eng.QuerySync(context.Background(), "test", "")
+	result := eng.syncQuery(context.Background(), "test", "")
 	if result.Error != nil {
 		t.Fatalf("expected a clean two-turn query, got %v", result.Error)
 	}
@@ -9415,7 +9415,7 @@ func TestStreamInterrupt_PartialToolInput_InLoopSelect(t *testing.T) {
 		cancel()
 	}()
 
-	result := eng.QuerySync(ctx, "test", "")
+	result := eng.syncQuery(ctx, "test", "")
 	if !blockOpen.Load() {
 		t.Fatal("timed out waiting for tool_start before cancelling the stream")
 	}
@@ -9462,7 +9462,7 @@ func TestStreamInterrupt_PartialToolInput_PostLoop(t *testing.T) {
 		cancel()
 	}()
 
-	result := eng.QuerySync(ctx, "test", "")
+	result := eng.syncQuery(ctx, "test", "")
 	if !blockOpen.Load() {
 		t.Fatal("timed out waiting for tool_start before cancelling the stream")
 	}
@@ -9514,7 +9514,7 @@ func TestStreamInterrupt_MixedToolUseBlocks(t *testing.T) {
 		cancel()
 	}()
 
-	result := eng.QuerySync(ctx, "test", "")
+	result := eng.syncQuery(ctx, "test", "")
 	if !blocksPrepared.Load() {
 		t.Fatal("timed out waiting for tool_run and tool_start before cancelling the stream")
 	}
@@ -9563,7 +9563,7 @@ func TestStreamInterrupt_ValidToolInput_NotModified(t *testing.T) {
 		cancel()
 	}()
 
-	result := eng.QuerySync(ctx, "test", "")
+	result := eng.syncQuery(ctx, "test", "")
 	if !toolRunSeen.Load() {
 		t.Fatal("timed out waiting for tool_run before cancelling the stream")
 	}
@@ -9609,7 +9609,7 @@ func TestStreamInterrupt_TextOnly_NoPanic(t *testing.T) {
 		cancel()
 	}()
 
-	result := eng.QuerySync(ctx, "test", "")
+	result := eng.syncQuery(ctx, "test", "")
 	if !blockOpen.Load() {
 		t.Fatal("timed out waiting for text_start before cancelling the stream")
 	}
@@ -9656,7 +9656,7 @@ func TestStreamInterrupt_EmptyContent_NoPanic(t *testing.T) {
 		cancel()
 	}()
 
-	eng.QuerySync(ctx, "test", "")
+	eng.syncQuery(ctx, "test", "")
 	// Should not panic; messages may or may not be appended depending on timing.
 }
 
@@ -9679,7 +9679,7 @@ func TestEngine_GetContextTokens_Zero(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// queryActive guard for RunForkedQuery / QuerySync
+// queryActive guard for RunForkedQuery / syncQuery
 // ---------------------------------------------------------------------------
 
 // TestRunForkedQuery_BlocksConcurrentProcessAttachments verifies that while
@@ -9767,9 +9767,9 @@ func TestRunForkedQuery_BlocksConcurrentProcessAttachments(t *testing.T) {
 	}
 }
 
-// TestQuerySync_BlocksConcurrentProcessAttachments is the same guard check
-// for QuerySync.
-func TestQuerySync_BlocksConcurrentProcessAttachments(t *testing.T) {
+// TestSyncQuery_BlocksConcurrentProcessAttachments is the same guard check
+// for syncQuery.
+func TestSyncQuery_BlocksConcurrentProcessAttachments(t *testing.T) {
 	streamCh := make(chan llm.StreamEvent, 16)
 	started := make(chan struct{})
 
@@ -9793,18 +9793,18 @@ func TestQuerySync_BlocksConcurrentProcessAttachments(t *testing.T) {
 
 	done := make(chan QueryResult, 1)
 	go func() {
-		result := eng.QuerySync(ctx, "hello", eng.systemPrompt)
+		result := eng.syncQuery(ctx, "hello", eng.systemPrompt)
 		done <- result
 	}()
 
 	select {
 	case <-started:
 	case <-ctx.Done():
-		t.Fatal("timed out waiting for QuerySync to start")
+		t.Fatal("timed out waiting for syncQuery to start")
 	}
 
 	if v := eng.queryActive.Load(); v != 1 {
-		t.Fatalf("queryActive = %d during QuerySync, want 1", v)
+		t.Fatalf("queryActive = %d during syncQuery, want 1", v)
 	}
 
 	eng.attachments.Enqueue(types.QueuedItem{
@@ -9829,7 +9829,7 @@ func TestQuerySync_BlocksConcurrentProcessAttachments(t *testing.T) {
 	select {
 	case <-done:
 	case <-ctx.Done():
-		t.Fatal("timed out waiting for QuerySync to finish")
+		t.Fatal("timed out waiting for syncQuery to finish")
 	}
 }
 
@@ -9999,7 +9999,7 @@ func TestStreamErrorGeneratesSyntheticToolResults(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	result := eng.QuerySync(ctx, "read a file", "")
+	result := eng.syncQuery(ctx, "read a file", "")
 	if result.Error == nil {
 		t.Fatal("expected error from stream error event, got nil")
 	}

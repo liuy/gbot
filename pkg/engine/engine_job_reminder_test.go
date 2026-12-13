@@ -1032,7 +1032,7 @@ func TestJobReminder_NoReInjectionAfterRestart(t *testing.T) {
 	mp.addResponse(textStreamEvents("test-model", "fresh turn answer"), nil)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if res := eng2.QuerySync(ctx, "next question", ""); res.Error != nil {
+	if res := eng2.syncQuery(ctx, "next question", ""); res.Error != nil {
 		t.Fatalf("post-restart query: %v", res.Error)
 	}
 
@@ -1482,7 +1482,7 @@ func TestQueuedFinalContent_NotificationVerbatim(t *testing.T) {
 // buildHistory's msgs[:idx+1] boundary marks the last user-side row (the
 // envelope) and excludes the in-flight assistant row the snapshot streams.
 // Snapshotting after the drain pointed the boundary at that assistant row and
-// a fresh WUI client rendered it twice. The prior QuerySync plants a stale
+// a fresh WUI client rendered it twice. The prior syncQuery plants a stale
 // index — without the pre-drain snapshot the boundary stays at the prior
 // query's user row and this test fails.
 func TestJobReminder_AutoTurnQueryStartMarksDrainedEnvelope(t *testing.T) {
@@ -1523,7 +1523,7 @@ func TestJobReminder_AutoTurnQueryStartMarksDrainedEnvelope(t *testing.T) {
 
 	// A completed prior query plants a stale queryStartMsgIdx (its user row
 	// at index 0) — the realistic idle state an auto-turn wakes up in.
-	res := eng.QuerySync(context.Background(), "prior user turn", "")
+	res := eng.syncQuery(context.Background(), "prior user turn", "")
 	if res.Error != nil {
 		t.Fatalf("prior query error: %v", res.Error)
 	}

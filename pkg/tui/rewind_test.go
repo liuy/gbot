@@ -14,6 +14,7 @@ import (
 
 	"github.com/liuy/gbot/pkg/engine"
 	"github.com/liuy/gbot/pkg/filehistory"
+	"github.com/liuy/gbot/pkg/hub"
 	"github.com/liuy/gbot/pkg/llm"
 	"github.com/liuy/gbot/pkg/memory/short"
 	"github.com/liuy/gbot/pkg/types"
@@ -36,6 +37,43 @@ func pinLocalCST(t *testing.T) {
 	orig := time.Local
 	time.Local = time.FixedZone("CST-TEST", 8*3600)
 	t.Cleanup(func() { time.Local = orig })
+}
+
+// queryEndRecorder captures the Error of the first EventQueryEnd after
+// Subscribe. Handle runs inside the engine's query goroutine (Hub.Dispatch is
+// synchronous), so it must never block: the first event fills the 1-buffered
+// channel and the select-default drops any later one.
+type queryEndRecorder struct{ ch chan error }
+
+func (r queryEndRecorder) Handle(event hub.Event) {
+	if event.Type != types.EventQueryEnd {
+		return
+	}
+	select {
+	case r.ch <- event.Error:
+	default:
+	}
+}
+
+// waitForQueryEnd runs eng.Query and blocks until the engine's first
+// EventQueryEnd, returning that event's Error. Subscribes BEFORE Query so an
+// instantly-completing query cannot emit its end event first.
+func waitForQueryEnd(t *testing.T, eng *engine.Engine, ctx context.Context, userMessage, systemPrompt string) error {
+	t.Helper()
+	h, ok := eng.Dispatcher().(*hub.Hub)
+	if !ok || h == nil {
+		t.Fatalf("engine dispatcher = %T, want *hub.Hub", eng.Dispatcher())
+	}
+	rec := queryEndRecorder{ch: make(chan error, 1)}
+	unsub := h.Subscribe(rec)
+	defer unsub()
+	eng.Query(ctx, userMessage, systemPrompt)
+	select {
+	case err := <-rec.ch:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 func TestHandleRewind_LabelLocalWallClock(t *testing.T) {
@@ -1255,8 +1293,8 @@ func TestExecuteRewind_StatusBarShowsEngineContextTokens(t *testing.T) {
 		{Role: types.RoleUser, Content: []types.ContentBlock{types.NewTextBlock("question")}, Timestamp: testTime},
 	})
 
-	if res := app.engine.QuerySync(context.Background(), "and again", ""); res.Error != nil {
-		t.Fatalf("QuerySync: %v", res.Error)
+	if err := waitForQueryEnd(t, app.engine, context.Background(), "and again", ""); err != nil {
+		t.Fatalf("query: %v", err)
 	}
 
 	// Rewind past the answering assistant: the surviving transcript has no usage
