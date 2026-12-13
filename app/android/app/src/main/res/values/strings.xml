@@ -2,14 +2,10 @@
 <resources>
     <string name="app_name">GBot</string>
     <string name="accessibility_service_description">GBot uses accessibility features to provide AI-powered device automation. This service allows remote control of your device through the MCP protocol for testing and automation purposes.</string>
-    <string name="notification_channel_name">GBot Client</string>
-    <string name="notification_channel_description">Shows when GBot is connected to the gbot server</string>
-    <string name="notification_title">GBot is running</string>
-    <string name="notification_text">Connected to gbot on port %d</string>
-    <string name="notification_text_origin">Connected to gbot at %s</string>
     <string name="download_progress">%1$d/%2$d MB</string>
     <!-- Artifact download notifications -->
     <string name="download_channel_name">Downloads</string>
+    <string name="download_progress_channel_name">Download progress</string>
     <string name="download_channel_description">Artifact files downloaded by GBot</string>
     <string name="download_done_title">Download complete</string>
     <string name="download_done_saved">Saved to %s</string>

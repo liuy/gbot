@@ -3,7 +3,6 @@ package com.gbot.android
 import android.content.Intent
 import android.os.Bundle
 import androidx.appcompat.app.AppCompatActivity
-import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -27,11 +26,10 @@ class MainActivity : AppCompatActivity() {
             }
         }.start()
 
-        // Foreground importance: the OS must neither freeze the app's cgroup
-        // (cached-apps freezer stops the daemon) nor reap the daemon as a
-        // phantom child process once the UI goes to the background.
-        ContextCompat.startForegroundService(
-            this,
+        // Plain started service (2026-12-13 user call: no persistent background
+        // need) — it owns the in-process WS loop and dies with the process; a
+        // fresh app open re-dials, so no foreground card is posted.
+        startService(
             Intent(this, ConnectionForegroundService::class.java)
                 .putExtra(ConnectionForegroundService.EXTRA_HOST, ConnectionForegroundService.DEFAULT_HOST)
                 .putExtra(ConnectionForegroundService.EXTRA_PORT, ConnectionForegroundService.DEFAULT_PORT),

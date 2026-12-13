@@ -28,7 +28,7 @@ import java.util.concurrent.Executors
 /**
  * GbotWebSocketClient is the device-side WebSocket CLIENT: it dials the gbot
  * daemon (ws://host:8765/ws) and stays connected for the lifetime of the
- * foreground service. The reconnect loop lives in ConnectionForegroundService;
+ * started service. The reconnect loop lives in ConnectionForegroundService;
  * this class only owns one connection's command/response protocol.
  *
  * The on-wire protocol is identical to the old server: gbot sends a
@@ -63,7 +63,7 @@ class GbotWebSocketClient(
     private val gson = Gson()
     private val executor = Executors.newFixedThreadPool(4)
 
-    // MediaStore writes need an application context; the foreground service
+    // MediaStore writes need an application context; the started service
     // sets this before connect. Throw clearly if unset — the service always
     // sets it, so a null here is a programmer error, not a runtime condition.
     private var appContext: Context? = null

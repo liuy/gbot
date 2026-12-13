@@ -19,11 +19,11 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import java.util.concurrent.atomic.AtomicReference
 /**
- * Download progress renders on its own card (id 1002, the downloader's
- * channel, notify-demo style: title = filename, "done/total MB", progress
- * bar) — the minimized FGS card (id 1001) carries connection text only and is
- * never clobbered by progress. These tests drive the real downloader against
- * a real loopback server with the real service registered as renderer.
+ * Download progress renders on the service's own card (id 1002, the
+ * downloader's channel, notify-demo style: title = filename, "done/total MB",
+ * progress bar) — the service is a plain started service and posts nothing
+ * else, so id 1001 must never reappear. These tests drive the real downloader
+ * against a real loopback server with the real service registered as renderer.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33])
@@ -100,16 +100,21 @@ class ConnectionForegroundServiceDownloadRenderTest {
 			assertThat(extras.getInt(Notification.EXTRA_PROGRESS))
 				.isEqualTo(snapshot.bytesDone.toInt())
 			assertThat(extras.getBoolean(Notification.EXTRA_PROGRESS_INDETERMINATE)).isFalse()
-			// The minimized FGS card keeps its connection form — progress never
-			// clobbers it.
-			val status = shadowOf(nm).getNotification(ConnectionForegroundService.NOTIFICATION_ID)
-			assertThat(status!!.extras.getString(Notification.EXTRA_TITLE)).isEqualTo("GBot is running")
+			// Silent progress channel: the card must not vibrate on first post
+			// — only the completion one-shot on the DEFAULT channel alerts.
+			assertThat(notification.channelId).isEqualTo(ArtifactDownloader.PROGRESS_CHANNEL_ID)
+			assertThat(nm.getNotificationChannel(ArtifactDownloader.PROGRESS_CHANNEL_ID)!!.importance)
+				.isEqualTo(android.app.NotificationManager.IMPORTANCE_LOW)
+			// The service is a plain started service: nothing may ever post id
+			// 1001 — a reintroduced foreground card lands here and turns this
+			// red.
+			assertThat(shadowOf(nm).getNotification(1001)).isNull()
 		} finally {
 			server.stop()
 		}
 	}
 	@Test
-	fun finishedState_cancelsTheDownloadCardAndKeepsTheConnectionCard() {
+	fun finishedState_cancelsTheDownloadCard() {
 		val port = freeUnusedPort()
 		startServiceOn(port)
 		val server = startServer(ByteArray(64))
@@ -122,15 +127,8 @@ class ConnectionForegroundServiceDownloadRenderTest {
 			// The download card is cancelled once no bytes are moving.
 			assertThat(shadowOf(nm).getNotification(ConnectionForegroundService.DOWNLOAD_NOTIFICATION_ID))
 				.isNull()
-			val notification = shadowOf(nm).getNotification(ConnectionForegroundService.NOTIFICATION_ID)
-			assertThat(notification).isNotNull()
-			assertThat(notification!!.extras.getString(Notification.EXTRA_TITLE))
-				.isEqualTo("GBot is running")
-			assertThat(notification.extras.getString(Notification.EXTRA_TEXT))
-				.isEqualTo("Connected to gbot on port $port")
-			// No progress bar survives the download.
-			assertThat(notification.extras.getInt(Notification.EXTRA_PROGRESS)).isEqualTo(0)
-			assertThat(notification.extras.getInt(Notification.EXTRA_PROGRESS_MAX)).isEqualTo(0)
+			// No status card exists to keep — id 1001 stays dead after the run.
+			assertThat(shadowOf(nm).getNotification(1001)).isNull()
 		} finally {
 			server.stop()
 		}
@@ -151,22 +149,6 @@ class ConnectionForegroundServiceDownloadRenderTest {
 	fun buildDownloadNotification_idleAndFinishedReturnNull() {
 		assertThat(service.buildDownloadNotification(ArtifactDownloader.DownloadState.Idle)).isNull()
 		assertThat(service.buildDownloadNotification(ArtifactDownloader.DownloadState.Finished)).isNull()
-	}
-	@Test
-	fun buildStatusNotification_idleAndFinishedRenderTheConnectionForm() {
-		val idle = service.buildStatusNotification("127.0.0.1", 8765)
-		assertThat(idle.extras.getString(Notification.EXTRA_TITLE)).isEqualTo("GBot is running")
-		assertThat(idle.extras.getString(Notification.EXTRA_TEXT))
-			.isEqualTo("Connected to gbot on port 8765")
-		assertThat(idle.extras.getInt(Notification.EXTRA_PROGRESS_MAX)).isEqualTo(0)
-	}
-	@Test
-	fun buildStatusNotification_originHostRendersTheDialedOrigin() {
-		// A scheme authority without its own port dials the entered port — the
-		// status text names that real origin (targetLabel's merged form).
-		val idle = service.buildStatusNotification("https://machine.ts.net", 8765)
-		assertThat(idle.extras.getString(Notification.EXTRA_TEXT))
-			.isEqualTo("Connected to gbot at https://machine.ts.net:8765")
 	}
 	private fun freeUnusedPort(): Int =
 		java.net.ServerSocket(0).use { it.localPort }

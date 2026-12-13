@@ -43,18 +43,7 @@ class ConnectionForegroundServiceTest {
 	}
 
 	@Test
-	fun onCreate_createsNotificationChannel() {
-		val nm = ApplicationProvider.getApplicationContext<android.content.Context>()
-			.getSystemService(NotificationManager::class.java)
-		val channel = nm.getNotificationChannel(ConnectionForegroundService.CHANNEL_ID)
-
-		assertThat(channel).isNotNull()
-		assertThat(channel!!.id).isEqualTo("gbot_server_channel")
-		assertThat(channel.importance).isEqualTo(android.app.NotificationManager.IMPORTANCE_MIN)
-	}
-
-	@Test
-	fun onStartCommand_startsForegroundWithHostAndPort_returnsSticky() {
+	fun onStartCommand_returnsStickyWithoutPostingAnyNotification() {
 		val intent = Intent(ApplicationProvider.getApplicationContext(), ConnectionForegroundService::class.java)
 			.putExtra(ConnectionForegroundService.EXTRA_HOST, "192.168.1.5")
 			.putExtra(ConnectionForegroundService.EXTRA_PORT, 9999)
@@ -62,12 +51,11 @@ class ConnectionForegroundServiceTest {
 		val result = service.onStartCommand(intent, 0, 0)
 
 		assertThat(result).isEqualTo(android.app.Service.START_STICKY)
+		// Plain started service: the demotion must not quietly grow back a
+		// foreground card on start.
 		val nm = ApplicationProvider.getApplicationContext<android.content.Context>()
 			.getSystemService(NotificationManager::class.java)
-		val notification = shadowOf(nm).getNotification(ConnectionForegroundService.NOTIFICATION_ID)
-		assertThat(notification).isNotNull()
-		assertThat(notification!!.extras.getString(android.app.Notification.EXTRA_TITLE))
-			.isEqualTo("GBot is running")
+		assertThat(shadowOf(nm).allNotifications).isEmpty()
 	}
 
 	@Test

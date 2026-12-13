@@ -1,7 +1,6 @@
 package com.gbot.android.service
 
 import android.app.Notification
-import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
@@ -29,8 +28,9 @@ import kotlin.math.min
 /**
  * ConnectionForegroundService owns the persistent outbound WebSocket to gbot.
  * It dials ws://host:port/ws on start, stays connected for the service
- * lifetime, and reconnects with exponential backoff (1→60s) on any drop. The
- * foreground notification keeps Android from killing the connection; the
+ * lifetime, and reconnects with exponential backoff (1→60s) on any drop. It
+ * is a plain started service (2026-12-13 user call: no persistent background
+ * need) — no foreground card, the loop runs while the process lives; the
  * actual command/response protocol lives in GbotWebSocketClient.
  *
  * Replaces the old SSH reverse tunnel: the persistence role the tunnel played
@@ -39,8 +39,6 @@ import kotlin.math.min
 class ConnectionForegroundService : Service() {
 
     companion object {
-        const val CHANNEL_ID = "gbot_server_channel"
-        const val NOTIFICATION_ID = 1001
         const val DOWNLOAD_NOTIFICATION_ID = 1002
         const val EXTRA_HOST = "extra_host" // gbot server host (was: SSH server host)
         const val EXTRA_PORT = "extra_port" // gbot server port, default 8765
@@ -105,17 +103,11 @@ class ConnectionForegroundService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     @Volatile private var active = false
     private var loopJob: Job? = null
-    // Last target the connection loop was started against — the "Connected to
-    // gbot on port %d" content is synthesized from this, so the download
-    // progress renderer can rebuild the idle form without new plumbing.
-    @Volatile private var targetHost = DEFAULT_HOST
-    @Volatile private var targetPort = DEFAULT_PORT
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
-        createNotificationChannel()
         // The downloader pokes this (throttled) whenever its state changed;
         // rendering stays service-owned: the content is re-synthesized here
         // from the downloader state alone, so two writers can never fight
@@ -125,51 +117,8 @@ class ConnectionForegroundService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val (host, port) = resolveTarget(intent)
-        targetHost = host
-        targetPort = port
-
-        startForeground(NOTIFICATION_ID, buildStatusNotification(host, port))
         startClient(host, port)
         return START_STICKY
-    }
-
-    // THE single source of id-1001 content. The FGS card is minimized below
-    // the shade (FOREGROUND_SERVICE_IMMEDIATE + IMPORTANCE_MIN) — it exists
-    // only because a foreground service must; downloads render on their own
-    // id 1002 instead of riding it (2026-12-13 user call: no visible ongoing
-    // notification, download card in the notify-demo style).
-    internal fun buildStatusNotification(host: String, port: Int): Notification {
-        // Small icon = full-color white-tile bitmap in drawable-nodpi, NOT a
-        // mipmap id: on API 26+ R.mipmap.ic_launcher resolves to the adaptive
-        // XML, which SystemUI cannot render as a small icon (falls back to the
-        // OEM default). AOSP would tint any small icon to a monochrome
-        // silhouette — the opaque tile becomes a blob there — but this app
-        // ships sideload-only to OEM ROMs (MagicOS/MIUI) that render it as-is
-        // in color (2026-12-12, device-verified on Honor).
-        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_gbot)
-            .setOngoing(true)
-            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
-            .setContentIntent(
-                PendingIntent.getActivity(
-                    this,
-                    0,
-                    Intent(this, MainActivity::class.java),
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-                )
-            )
-        // Bare hosts append the port. A scheme host whose authority lacks its
-        // own port dials the entered port (see buildEventsUri) — the
-        // notification then names the real origin, port included, via
-        // targetLabel's merged form.
-        val contentText = if (host.contains("://")) {
-            getString(R.string.notification_text_origin, targetLabel(host, port))
-        } else {
-            getString(R.string.notification_text, port)
-        }
-        builder.setContentTitle(getString(R.string.notification_title))
-        builder.setContentText(contentText)
-        return builder.build()
     }
 
     // internal: the render tests drive the service's real update path.
@@ -198,7 +147,7 @@ class ConnectionForegroundService : Service() {
         // clamps to 0 — the bar then renders indeterminate, not negative.
         val total = downloading.bytesTotal.coerceIn(0, Int.MAX_VALUE.toLong()).toInt()
         val done = downloading.bytesDone.coerceIn(0, Int.MAX_VALUE.toLong()).toInt()
-        return NotificationCompat.Builder(this, ArtifactDownloader.CHANNEL_ID)
+        return NotificationCompat.Builder(this, ArtifactDownloader.PROGRESS_CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_gbot)
             .setContentTitle(downloading.name)
             .setContentText(getString(R.string.download_progress, mbDone, mbTotal))
@@ -283,8 +232,8 @@ class ConnectionForegroundService : Service() {
         // The hook captures this service — dropping it here keeps a destroyed
         // instance from rendering into a later test's or process's shadows.
         ArtifactDownloader.requestRender = null
-        // 1001 dies with the service; a plain notify() card does not — cancel
-        // it or a mid-download service kill strands the card forever.
+        // A plain notify() card does not die with the service — cancel it or
+        // a mid-download service kill strands the card forever.
         getSystemService(NotificationManager::class.java).cancel(DOWNLOAD_NOTIFICATION_ID)
         active = false
         // No join, no direct shutdown here: connectBlocking() is an
@@ -295,22 +244,5 @@ class ConnectionForegroundService : Service() {
         loopJob?.cancel()
         scope.cancel()
         super.onDestroy()
-    }
-
-    private fun createNotificationChannel() {
-        val channel = NotificationChannel(
-            CHANNEL_ID,
-            getString(R.string.notification_channel_name),
-            // MIN + FGS_IMMEDIATE keeps the required foreground-service card
-            // out of the shade (it collapses into the system's ongoing area) —
-            // downloads render on their own visible channel instead. Channel
-            // importance is immutable after creation: an in-place upgrade keeps
-            // the old LOW until the app is reinstalled.
-            NotificationManager.IMPORTANCE_MIN
-        ).apply {
-            description = getString(R.string.notification_channel_description)
-        }
-        val notificationManager = getSystemService(NotificationManager::class.java)
-        notificationManager.createNotificationChannel(channel)
     }
 }

@@ -36,13 +36,18 @@ import java.util.concurrent.atomic.AtomicReference
  *
  * Progress is NOT rendered here: the downloader only publishes lifecycle
  * state ([state]) and the service renders it as the download card (id 1002
- * on this channel). The one-shot completion/failure notifications are the
- * downloader's own ids on the same channel.
+ * on the silent [PROGRESS_CHANNEL_ID]). The one-shot completion/failure
+ * notifications are the downloader's own ids on [CHANNEL_ID] — the only
+ * audible signal a download ended.
  */
 object ArtifactDownloader {
 
     const val CHANNEL_ID = "gbot_download_channel"
-    private const val NOTIFICATION_ID_BASE = 2001 // service ids: 1001 FGS card, 1002 download card
+    // LOW (silent): the progress card must not vibrate on its first post —
+    // only the completion/failure one-shots on CHANNEL_ID alert (2026-12-13
+    // user ruling: vibrate once at the END, not at start+end).
+    const val PROGRESS_CHANNEL_ID = "gbot_download_progress_channel"
+    private const val NOTIFICATION_ID_BASE = 2001 // service id: 1002 download card
     internal const val CONNECT_TIMEOUT_MS = 15_000
     internal const val READ_TIMEOUT_MS = 30_000
     internal const val MAX_ATTEMPTS = 3
@@ -347,10 +352,17 @@ object ArtifactDownloader {
         ).apply {
             description = ctx.getString(R.string.download_channel_description)
         }
-        // DEFAULT: the download card rides this channel too — its first post
-        // alerts, re-posts are silenced by setOnlyAlertOnce — and the
-        // completion notification is the audible signal a download finished.
         ctx.getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
+        val progress = NotificationChannel(
+            PROGRESS_CHANNEL_ID,
+            ctx.getString(R.string.download_progress_channel_name),
+            NotificationManager.IMPORTANCE_LOW,
+        ).apply {
+            description = ctx.getString(R.string.download_channel_description)
+        }
+        // The progress card rides the silent channel; completion/failure
+        // one-shots on CHANNEL_ID (DEFAULT) are the only audible signal.
+        ctx.getSystemService(NotificationManager::class.java).createNotificationChannel(progress)
     }
 
     private fun notifyDone(ctx: Context, name: String, saved: Saved) {
@@ -386,7 +398,7 @@ object ArtifactDownloader {
     }
 
     private fun post(ctx: Context, id: Int, title: String, text: String, intent: PendingIntent?) {
-        // Colored G mark as the single small icon (see buildStatusNotification).
+        // Colored G mark as the single small icon (see NotificationIconTest).
         val builder = NotificationCompat.Builder(ctx, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_gbot)
             .setContentTitle(title)

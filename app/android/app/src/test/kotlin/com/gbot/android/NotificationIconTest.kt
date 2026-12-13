@@ -30,10 +30,13 @@ class NotificationIconTest {
 	}
 
 	@Test
-	fun statusNotification_usesNotificationBitmap() {
+	fun downloadNotification_usesNotificationBitmap() {
 		val svc = Robolectric.setupService(ConnectionForegroundService::class.java)
-		val n = svc.buildStatusNotification("127.0.0.1", 8765)
-		assertThat(resIdOf(n)).isEqualTo(R.drawable.ic_gbot)
+		val n = svc.buildDownloadNotification(
+			ArtifactDownloader.DownloadState.Downloading("icon-pin.bin", 1, 1024, 0L)
+		)
+		assertThat(n).isNotNull()
+		assertThat(resIdOf(n!!)).isEqualTo(R.drawable.ic_gbot)
 	}
 
 	@Test
@@ -51,11 +54,15 @@ class NotificationIconTest {
 	@Test
 	fun postedNotification_isReachableThroughNotificationManager() {
 		val svc = Robolectric.setupService(ConnectionForegroundService::class.java)
-		val n = svc.buildStatusNotification("127.0.0.1", 8765)
-		// buildStatusNotification is the single content source; this pins that
-		// whatever it returns is what actually reaches the tray pipeline.
+		val n = svc.buildDownloadNotification(
+			ArtifactDownloader.DownloadState.Downloading("icon-pin.bin", 1, 1024, 0L)
+		)
+		// buildDownloadNotification is the download card's single content
+		// source; this pins that whatever it returns is what actually reaches
+		// the tray pipeline.
+		assertThat(n).isNotNull()
 		val nm = svc.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-		nm.notify(1001, n)
+		nm.notify(ConnectionForegroundService.DOWNLOAD_NOTIFICATION_ID, n!!)
 		val all = org.robolectric.Shadows.shadowOf(nm).allNotifications
 		assertThat(all).hasSize(1)
 		assertThat(resIdOf(all[0])).isEqualTo(R.drawable.ic_gbot)
