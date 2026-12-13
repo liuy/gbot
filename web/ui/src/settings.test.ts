@@ -1247,25 +1247,9 @@ describe('createSettingsPage', () => {
     expect(hdr.className).not.toContain('+14px)')
     // The back/title row stays flat: no wrapper row between them.
     const roles = Array.from(hdr.children).map((c) =>
-      c.hasAttribute('data-back')
-        ? 'back'
-        : c.hasAttribute('data-title')
-          ? 'title'
-          : c.hasAttribute('data-settings-dot')
-            ? 'dot'
-            : 'other',
+      c.hasAttribute('data-back') ? 'back' : c.hasAttribute('data-title') ? 'title' : 'other',
     )
-    expect(roles).toEqual(['back', 'title', 'dot'])
-  })
-
-  it('the header carries a neutral status dot — uniform pane-header presence, no state', async () => {
-    const page = await openPage(makeFetchHandler({ payload: PAYLOAD }))
-    const dot = page.root.querySelector('[data-settings-dot]') as HTMLElement
-    expect(dot).not.toBeNull()
-    expect(dot.className).toBe('h-[4px] w-[4px] shrink-0 rounded-full bg-t3')
-    // Neutral: no state ever paints over the gray class, no tooltip lies.
-    expect(dot.style.background).toBe('')
-    expect(dot.title).toBe('')
+    expect(roles).toEqual(['back', 'title'])
   })
 
   it('renders the page in Chinese when localStorage pins zh', async () => {

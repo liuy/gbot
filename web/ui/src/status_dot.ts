@@ -1,7 +1,7 @@
 import { createNode } from './dom'
 
 // The pane headers' shared 4px status dot — the plugin bar's span
-// (plugin_host.ts) mirrored byte for byte so the four surfaces cannot drift
+// (plugin_host.ts) mirrored byte for byte so the surfaces cannot drift
 // apart. The gray is the bg-t3 class; a stateful surface paints over it with
 // an inline background (the terminal module's precedent:
 // var(--color-green)/var(--color-red) + a title). The state itself is the

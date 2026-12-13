@@ -3,7 +3,6 @@ import type { ArtifactListItem } from './types'
 import { createElement } from './dom'
 import { renderIcon } from './icons'
 import { loadModelViewer } from './model_viewer_loader'
-import { createStatusDot } from './status_dot'
 import { t } from './i18n'
 import { isImeKeyEvent } from './utils'
 
@@ -187,18 +186,6 @@ export function createArtifactSheet(opts: { onSelfClose?: () => void } = {}): Ar
   // policy (allow-scripts allow-same-origin). An attribute-level sandbox
   // without allow-same-origin would re-opaque the origin and kill
   // localStorage despite the header.
-  // The load-state dot: gray until the frame's load event, then green —
-  // English titles, the terminal module's dot precedent (the bar's name and
-  // meta are not localized either).
-  const barDot = createStatusDot('data-artifact-dot')
-  frame.addEventListener('load', () => {
-    // about:blank is the glTF path's frame-clearing step, not content: its
-    // load must not green the dot while model-viewer is still bundling. The
-    // glTF dot stays gray until real content loads in the frame again.
-    if (frame.src.endsWith('about:blank')) return
-    barDot.style.background = 'var(--color-green)'
-    barDot.title = 'Loaded'
-  })
   const handle = createElement('div', 'sheet-handle')
   const modelHost = createElement('div', 'gltf-host')
   modelHost.style.display = 'none'
@@ -453,7 +440,7 @@ export function createArtifactSheet(opts: { onSelfClose?: () => void } = {}): Ar
   barMeta.setAttribute('data-artifact-meta', '')
   const barActions = createElement('span', 'flex shrink-0 items-center gap-1')
   barActions.setAttribute('data-artifact-actions', '')
-  bar.append(barBack, barIcon, barName, barDot, barMeta, barActions)
+  bar.append(barBack, barIcon, barName, barMeta, barActions)
   // One home for the four controls on every surface: spinner/hint in the
   // meta slot, download/walk in actions — no re-stacking on re-host.
   barMeta.append(walkSpinner, walkHint)
@@ -472,10 +459,6 @@ export function createArtifactSheet(opts: { onSelfClose?: () => void } = {}): Ar
     barName.textContent = name
     downloadName = name
     opened = true
-    // Every open reloads content somewhere (the frame or the viewer), so the
-    // dot restarts at loading until the frame's load event re-greens it.
-    barDot.style.background = ''
-    barDot.title = 'Loading'
     root.classList.remove('dragging')
     setHeight(SHEET_DEFAULT_H)
     if (isGLTFArtifactName(name)) {

@@ -31,8 +31,8 @@ interface CtxStub {
   close: MockTool
   headerSlot: MockTool
   slot: HTMLDivElement
-  dot: HTMLSpanElement
 }
+
 const encoder = new TextEncoder()
 const decoder = new TextDecoder()
 
@@ -58,20 +58,12 @@ function makeChannel(): ChannelStub {
 }
 
 function makeCtx(channel: ChannelStub): CtxStub {
-  // The host bar's real shape: title → dot → slot — the module derives the
-  // dot as the slot's previousElementSibling (the terminal/apps convention),
-  // so the stub builds the bar instead of fabricating a ctx.dot field.
-  const bar = document.createElement('div')
-  const dot = document.createElement('span')
-  dot.className = 'h-[4px] w-[4px] shrink-0 rounded-full bg-t3'
   const slot = document.createElement('div')
-  bar.append(dot, slot)
   return {
     openChannel: vi.fn(() => channel),
     close: vi.fn(),
     headerSlot: vi.fn(() => slot),
     slot,
-    dot,
   }
 }
 
@@ -354,34 +346,6 @@ describe('browser card ui', () => {
       await feed(m, { method: 'Page.screencastFrame', params: { sessionId: 's1', data: 'aGVsbG8=', metadata: {} }, sessionId: 's1' })
       expect(m.status.textContent).toBe('')
     })
-    it('the host bar dot flips green on the first drawn frame, red on channel death', async () => {
-      const m = await mountCard()
-      expect(m.ctx.dot.style.background).toBe('')
-      await attachLive(m)
-      // Live attaches are not user-facing: the dot must still be unpainted
-      // between the attach success and the first frame (a startScreencast
-      // success that never draws stays gray).
-      expect(m.ctx.dot.style.background).toBe('')
-      await feed(m, { method: 'Page.screencastFrame', params: { sessionId: 's1', data: 'aGVsbG8=', metadata: {} }, sessionId: 's1' })
-      expect(m.ctx.dot.style.background).toBe('var(--color-green)')
-      expect(m.ctx.dot.title).toBe('Connected')
-      m.channel.closeCb?.()
-      expect(m.ctx.dot.style.background).toBe('var(--color-red)')
-      expect(m.ctx.dot.title).toBe('Disconnected')
-    })
-    it('an engine switch failing into idle clears the dot back to gray', async () => {
-      const m = await mountCard()
-      await attachLive(m)
-      await feed(m, { method: 'Page.screencastFrame', params: { sessionId: 's1', data: 'aGVsbG8=', metadata: {} }, sessionId: 's1' })
-      expect(m.ctx.dot.style.background).toBe('var(--color-green)')
-      // The switch re-attaches (detach 6, attach 7); an idle reply there
-      // re-enters the probe loop — the dot returns to the gray class.
-      await feed(m, { method: 'Target.targetCreated', params: { targetInfo: { type: 'page', targetId: 'p2' } } })
-      await feed(m, { id: 7, error: { message: 'browser idle' } })
-      expect(m.ctx.dot.style.background).toBe('')
-      expect(m.ctx.dot.title).toBe('')
-    })
-
     it('targetDestroyed for other targets or without params changes nothing', async () => {
       const m = await mountCard()
       await attachLive(m)

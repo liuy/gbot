@@ -19,7 +19,6 @@ import { notifyCapsule } from './capsule'
 import { markUpgrading, failUpgrade } from './ws'
 import { createTargetStore, isLoopbackHost } from './target_store'
 import { pluginUiUpdates } from './plugin_host'
-import { createStatusDot } from './status_dot'
 
 // Settings page — provider CRUD against /api/settings/*. The page is a
 // full-screen overlay (z above sidebar and artifact sheet) opened from the
@@ -582,13 +581,8 @@ export function createSettingsPage(
     attrs: { 'data-back': '', role: 'button', 'aria-label': t('closeSettings') },
   })
   backBtn.append(renderIcon('chevron-left'))
-  // No flex-1 on the title: the dot hugs it and the header row stays flat
-  // (no wrapper between back/title/dot — the pinned header structure).
-  const titleEl = createNode('div', { className: 'text-base font-semibold', ...L('settingsTitle', { 'data-title': '' }) })
-  // The pane headers' uniform status dot, neutral here: settings has no link
-  // or load state, so the dot stays the gray class with nothing painted over.
-  const statusDot = createStatusDot('data-settings-dot')
-  hdr.append(backBtn, titleEl, statusDot)
+  const titleEl = createNode('div', { className: 'text-base font-semibold flex-1', ...L('settingsTitle', { 'data-title': '' }) })
+  hdr.append(backBtn, titleEl)
 
   // ------------------------------------------------------------------ home
   const homeScreen = createElement('div', 'pt-3')
