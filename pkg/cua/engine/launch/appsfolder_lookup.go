@@ -223,8 +223,11 @@ func runAppsFolderLookup[T any](gate *singleFlight, timeout time.Duration, work 
 	}
 	ch := make(chan outcome, 1)
 	go func() {
-		// Registered first so it runs last: the gate stays closed until
-		// work has fully returned.
+		// Registered first so it runs last: the gate stays closed until work
+		// has fully returned. On the success path the caller has usually
+		// already released, and this is an idempotent busy=false (same
+		// generation); on the timeout path this is the release that starts
+		// the cooldown when the uncancellable call finally returns.
 		defer permit.release()
 		defer func() {
 			if r := recover(); r != nil {
@@ -241,6 +244,14 @@ func runAppsFolderLookup[T any](gate *singleFlight, timeout time.Duration, work 
 	defer timer.Stop()
 	select {
 	case out := <-ch:
+		// The caller releases the gate itself: the worker's deferred release
+		// only runs when the worker is next scheduled, and under load that
+		// quantum can arrive arbitrarily late — every back-to-back lookup in
+		// the gap was refused Busy. The outcome proves work() has fully
+		// returned (the worker sends it last), so reopening now cannot let a
+		// second worker overlap the first. release validates generation
+		// ownership, so the worker's deferred release stays harmless.
+		permit.release()
 		if out.panicked != nil {
 			slog.Warn("shell:AppsFolder lookup worker failed", "error", out.panicked)
 			return zero, appsFolderUnavailable
@@ -268,6 +279,7 @@ type singleFlight struct {
 	timedOut bool      // the worker's caller gave up on it (it still holds the gate)
 	cooling  time.Time // a timed-out worker returned: refused until this time (zero = open)
 	cooldown time.Duration
+	gen      uint64 // admission generation: only the current permit's release reopens the gate
 }
 
 func newSingleFlight(cooldown time.Duration) *singleFlight {
@@ -277,6 +289,7 @@ func newSingleFlight(cooldown time.Duration) *singleFlight {
 // sfPermit owns the gate for one worker; release reopens it.
 type sfPermit struct {
 	gate     *singleFlight
+	gen      uint64
 	timedOut *atomic.Bool
 }
 
@@ -294,8 +307,9 @@ func (g *singleFlight) tryAcquire() *sfPermit {
 	if g.busy || time.Now().Before(g.cooling) {
 		return nil
 	}
+	g.gen++
 	g.busy, g.timedOut = true, false
-	return &sfPermit{gate: g, timedOut: new(atomic.Bool)}
+	return &sfPermit{gate: g, gen: g.gen, timedOut: new(atomic.Bool)}
 }
 
 // isInFlight reports whether a worker currently holds the gate.
@@ -320,11 +334,25 @@ func (p *sfPermit) deadline() sfDeadline {
 func (p *sfPermit) didTimeOut() bool { return p.timedOut.Load() }
 
 // release reopens the gate, or starts the cooldown when the caller's
-// deadline expired before the worker returned.
+// deadline expired before the worker returned. Ownership is validated
+// against the gate's admission generation, which is what makes the
+// success-path double release safe: the caller releases as soon as it holds
+// the outcome, and the worker's deferred release follows — both are the
+// same permit, so both see the same generation and the second busy=false is
+// an idempotent no-op. A stale permit's release (a new worker was admitted
+// in between) no-ops instead of clobbering the new worker's gate. The
+// generation check also keeps the caller's release unconditionally
+// effective: a once-flag here would let the worker's in-flight deferred
+// release claim the release while it is still parked on a contended mutex,
+// leaving the gate closed past the caller's return — the same late-release
+// window this caller-release fixes, under a different disguise.
 func (p *sfPermit) release() {
 	g := p.gate
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	if g.gen != p.gen {
+		return
+	}
 	if g.timedOut {
 		g.busy, g.timedOut, g.cooling = false, false, g.afterTimeout()
 		return

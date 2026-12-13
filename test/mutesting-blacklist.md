@@ -156,3 +156,13 @@ cmd/gbot/main.go:40-41 (six checksums): no in-process test executes main()
 if body are unobservable there; os.Args[0:] is equivalent outright since the
 superset still contains the token. printVersion and the line format are
 covered by cmd/gbot/version_test.go (22/22 mutants there killed).
+
+## 11. Load-only timing and SDK-contract guards (run-flakes, 2026-12-13)
+
+Fix/load-flakes diff pass (msi 96.55%, 4 escapes after the anchor tests went
+in). Two classes, neither assertable in a quiescent no-race mutate run:
+
+| checksums | site | why |
+|---|---|---|
+| 6e2c6a39 | appsfolder_lookup.go:254 | the caller's permit.release on the success path: its only observable difference from the worker's deferred release is WHEN busy clears (same scheduling quantum vs after it). The gate-reopen test kills it ~79%/run under -race (the flake's own loaded interleaving, reproduced with churn + GOMAXPROCS=2), but mutate runs single-package without -race, where the worker's defer always wins the race — the load-flake shape by definition. Post-fix behavior is pinned deterministically (caller releases before returning). |
+| 8e4f4fcc / ba175093 / 59208be5 | discovery.go:282/:174/:348 | the `result == nil || len(...) == 0` empty-result guards in the three force fetches: the SDK never returns a nil result with a nil error (the nil arm is a contract-violation guard), and the len==0 arm falls through to an identical empty conversion. Equivalent for every producible input. |

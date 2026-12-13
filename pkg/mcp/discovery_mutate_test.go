@@ -247,6 +247,9 @@ func TestFetchCommandsForServer_PromptsCapabilityNilSkipsList(t *testing.T) {
 	if commands == nil || len(commands) != 0 {
 		t.Errorf("commands = %v, want non-nil empty when Prompts capability is absent (TS: [])", commands)
 	}
+	if _, ok := cache.Get(conn.Name); ok {
+		t.Error("capability-less fetch must not populate the command cache")
+	}
 }
 
 func TestFetchCommandsForServer_NilSessionWithPromptsCapability(t *testing.T) {

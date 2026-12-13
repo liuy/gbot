@@ -8,6 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	mcp "github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -289,6 +290,11 @@ func TestFetchResourcesForServer_NoCapabilities(t *testing.T) {
 	// TS client.ts:2005-2007: missing capabilities returns [].
 	if resources == nil || len(resources) != 0 {
 		t.Errorf("expected non-nil empty slice, got %#v", resources)
+	}
+	// No RPC was issued, so nothing may be cached (the TS memoize path only
+	// runs for issued RPCs).
+	if _, ok := cache.Get(conn.Name); ok {
+		t.Error("capability-less fetch must not populate the resource cache")
 	}
 }
 
@@ -762,10 +768,11 @@ func TestOnToolsChanged_ReFetch(t *testing.T) {
 	)
 	defer cleanup()
 
-	cache := mustLRU[string, []DiscoveredTool](10)
+	r := NewRegistry(nil, ChangeCallbacks{})
+	defer r.Close()
 
 	// Initial fetch to populate cache
-	tools1, err := FetchToolsForServer(context.Background(), conn, cache)
+	tools1, err := FetchToolsForServer(context.Background(), conn, r.toolCache)
 	if err != nil {
 		t.Fatalf("initial fetch: %v", err)
 	}
@@ -774,7 +781,7 @@ func TestOnToolsChanged_ReFetch(t *testing.T) {
 	}
 
 	// Invalidate + re-fetch
-	tools2, err := OnToolsChanged(context.Background(), conn, cache)
+	tools2, err := r.OnToolsChanged(context.Background(), conn)
 	if err != nil {
 		t.Fatalf("OnToolsChanged: %v", err)
 	}
@@ -783,39 +790,262 @@ func TestOnToolsChanged_ReFetch(t *testing.T) {
 	}
 
 	// Cache should have the new entry
-	cached, ok := cache.Get("test-server")
+	cached, ok := r.toolCache.Get("test-server")
 	if !ok {
 		t.Fatal("expected cache entry after OnToolsChanged")
 	}
 	if len(cached) != 1 {
 		t.Errorf("cached tools = %d, want 1", len(cached))
 	}
+
+	// A sessionless connection (with the capability present, so only the
+	// session guard can stop the RPC) has nothing to fetch: a non-nil empty
+	// result, and the populated cache entry stays untouched.
+	if tools, err := r.OnToolsChanged(context.Background(), &ConnectedServer{
+		Name:         "test-server",
+		Capabilities: &mcp.ServerCapabilities{Tools: &mcp.ToolCapabilities{}},
+	}); err != nil || tools == nil || len(tools) != 0 {
+		t.Fatalf("sessionless refresh = (%#v, %v), want (non-nil empty, nil)", tools, err)
+	}
+	if cached, ok := r.toolCache.Get("test-server"); !ok || len(cached) != 1 {
+		t.Fatalf("cache after sessionless refresh = %v (found=%v), want the populated entry untouched", cached, ok)
+	}
 }
 
 func TestOnResourcesChanged_ReFetch(t *testing.T) {
-	cache := mustLRU[string, []ServerResource](10)
-	conn := &ConnectedServer{Name: "test-server"}
+	// Live session: a fresh resource list swaps the stale cache entry and
+	// the aggregate, and the fetch result is returned to the caller.
+	tr := registeredInMemoryTransport(t, func(srv *mcp.Server) {
+		srv.AddResource(&mcp.Resource{URI: "res://fresh", Name: "fresh", MIMEType: "text/plain"}, noopResourceHandler)
+	})
+	client := mcp.NewClient(&mcp.Implementation{Name: "res-client", Version: "1.0"}, nil)
+	session, err := client.Connect(context.Background(), tr, nil)
+	if err != nil {
+		t.Fatalf("client connect: %v", err)
+	}
+	t.Cleanup(func() { _ = session.Close() })
+	conn := &ConnectedServer{
+		Name:         "srv",
+		Session:      session,
+		Config:       ScopedMcpServerConfig{Config: &StdioConfig{Command: "test"}, Scope: ScopeUser},
+		Capabilities: &mcp.ServerCapabilities{Resources: &mcp.ResourceCapabilities{}},
+	}
+	r := NewRegistry(nil, ChangeCallbacks{})
+	t.Cleanup(func() { _ = r.Close() })
 
-	resources, err := OnResourcesChanged(context.Background(), conn, cache)
+	r.mu.Lock()
+	r.resourceCache.Add("srv", []ServerResource{{URI: "res://stale", Server: "srv"}})
+	r.rebuildAggregatesLocked()
+	r.mu.Unlock()
+
+	resources, err := r.OnResourcesChanged(context.Background(), conn)
 	if err != nil {
 		t.Fatalf("OnResourcesChanged: %v", err)
 	}
-	// TS fetchResourcesForClient returns [] on every non-error path.
-	if resources == nil || len(resources) != 0 {
-		t.Errorf("expected non-nil empty slice, got %#v", resources)
+	if len(resources) != 1 || resources[0].URI != "res://fresh" {
+		t.Fatalf("refreshed resources = %v, want [res://fresh]", resources)
+	}
+	if cached, ok := r.resourceCache.Get("srv"); !ok || len(cached) != 1 || cached[0].URI != "res://fresh" {
+		t.Fatalf("cache after refresh = %v (found=%v), want [res://fresh] replacing the stale entry", cached, ok)
+	}
+	if got := r.GetResources(); len(got) != 1 || got[0].URI != "res://fresh" {
+		t.Fatalf("aggregate after refresh = %v, want [res://fresh]", got)
+	}
+
+	// A sessionless connection (with the capability present, so only the
+	// session guard can stop the RPC) has nothing to fetch: a non-nil empty
+	// result, and the populated cache entry stays untouched.
+	if got, err := r.OnResourcesChanged(context.Background(), &ConnectedServer{
+		Name:         "srv",
+		Capabilities: &mcp.ServerCapabilities{Resources: &mcp.ResourceCapabilities{}},
+	}); err != nil || got == nil || len(got) != 0 {
+		t.Fatalf("sessionless refresh = (%#v, %v), want (non-nil empty, nil)", got, err)
+	}
+	if cached, ok := r.resourceCache.Get("srv"); !ok || len(cached) != 1 || cached[0].URI != "res://fresh" {
+		t.Fatalf("cache after sessionless refresh = %v (found=%v), want the populated entry untouched", cached, ok)
 	}
 }
 
 func TestOnCommandsChanged_ReFetch(t *testing.T) {
-	cache := mustLRU[string, []MCPCommand](10)
-	conn := &ConnectedServer{Name: "test-server"}
+	// Live session: a fresh prompt list swaps the stale cache entry and
+	// the aggregate, and the fetch result is returned to the caller.
+	tr := registeredInMemoryTransport(t, func(srv *mcp.Server) {
+		srv.AddPrompt(&mcp.Prompt{Name: "fresh"}, noopPromptHandler)
+	})
+	client := mcp.NewClient(&mcp.Implementation{Name: "cmd-client", Version: "1.0"}, nil)
+	session, err := client.Connect(context.Background(), tr, nil)
+	if err != nil {
+		t.Fatalf("client connect: %v", err)
+	}
+	t.Cleanup(func() { _ = session.Close() })
+	conn := &ConnectedServer{
+		Name:         "srv",
+		Session:      session,
+		Config:       ScopedMcpServerConfig{Config: &StdioConfig{Command: "test"}, Scope: ScopeUser},
+		Capabilities: &mcp.ServerCapabilities{Prompts: &mcp.PromptCapabilities{}},
+	}
+	r := NewRegistry(nil, ChangeCallbacks{})
+	t.Cleanup(func() { _ = r.Close() })
 
-	commands, err := OnCommandsChanged(context.Background(), conn, cache)
+	r.mu.Lock()
+	r.commandCache.Add("srv", []MCPCommand{{Name: "mcp__srv__stale", ServerName: "srv"}})
+	r.rebuildAggregatesLocked()
+	r.mu.Unlock()
+
+	commands, err := r.OnCommandsChanged(context.Background(), conn)
 	if err != nil {
 		t.Fatalf("OnCommandsChanged: %v", err)
 	}
-	if commands == nil || len(commands) != 0 {
-		t.Errorf("expected non-nil empty commands, got %v", commands)
+	if len(commands) != 1 || commands[0].Name != "mcp__srv__fresh" {
+		t.Fatalf("refreshed commands = %v, want [mcp__srv__fresh]", commands)
+	}
+	if cached, ok := r.commandCache.Get("srv"); !ok || len(cached) != 1 || cached[0].Name != "mcp__srv__fresh" {
+		t.Fatalf("cache after refresh = %v (found=%v), want [mcp__srv__fresh] replacing the stale entry", cached, ok)
+	}
+	if got := r.GetCommands(); len(got) != 1 || got[0].Name != "mcp__srv__fresh" {
+		t.Fatalf("aggregate after refresh = %v, want [mcp__srv__fresh]", got)
+	}
+
+	// A sessionless connection (with the capability present, so only the
+	// session guard can stop the RPC) has nothing to fetch: a non-nil empty
+	// result, and the populated cache entry stays untouched.
+	if got, err := r.OnCommandsChanged(context.Background(), &ConnectedServer{
+		Name:         "srv",
+		Capabilities: &mcp.ServerCapabilities{Prompts: &mcp.PromptCapabilities{}},
+	}); err != nil || got == nil || len(got) != 0 {
+		t.Fatalf("sessionless refresh = (%#v, %v), want (non-nil empty, nil)", got, err)
+	}
+	if cached, ok := r.commandCache.Get("srv"); !ok || len(cached) != 1 || cached[0].Name != "mcp__srv__fresh" {
+		t.Fatalf("cache after sessionless refresh = %v (found=%v), want the populated entry untouched", cached, ok)
+	}
+}
+
+// TestOnToolsChangedAtomicSwap pins the swap semantics the registry's
+// list_changed path needs: a successful refresh lands in the cache and the
+// aggregates together, and a failed one leaves both exactly as they were,
+// so the aggregate never loses a server whose refresh failed mid-I/O.
+func TestOnToolsChangedAtomicSwap(t *testing.T) {
+	_, tr, closeSrv := closableInMemoryServer(t, func(srv *mcp.Server) {
+		mcp.AddTool(srv, &mcp.Tool{Name: "search", Description: "Search tool"}, noopToolHandler)
+	})
+	client := mcp.NewClient(&mcp.Implementation{Name: "swap-client", Version: "1.0"}, nil)
+	session, err := client.Connect(context.Background(), tr, nil)
+	if err != nil {
+		t.Fatalf("client connect: %v", err)
+	}
+	t.Cleanup(func() { _ = session.Close() })
+	conn := &ConnectedServer{
+		Name:         "srv",
+		Session:      session,
+		Config:       ScopedMcpServerConfig{Config: &StdioConfig{Command: "test"}, Scope: ScopeUser},
+		Capabilities: &mcp.ServerCapabilities{Tools: &mcp.ToolCapabilities{}},
+	}
+	r := NewRegistry(nil, ChangeCallbacks{})
+	t.Cleanup(func() { _ = r.Close() })
+
+	// Stale state: the cache and the aggregate list a tool the server no
+	// longer reports.
+	r.mu.Lock()
+	r.toolCache.Add("srv", []DiscoveredTool{{Name: "mcp__srv__stale", OriginalName: "stale", ServerName: "srv"}})
+	r.rebuildAggregatesLocked()
+	r.mu.Unlock()
+	if got := r.GetTools(); len(got) != 1 || got[0].OriginalName != "stale" {
+		t.Fatalf("fixture aggregate = %v, want the stale entry", got)
+	}
+
+	// Success: the fresh list replaces the stale cache entry and, in the
+	// same lock section, the aggregate.
+	tools, err := r.OnToolsChanged(context.Background(), conn)
+	if err != nil {
+		t.Fatalf("OnToolsChanged: %v", err)
+	}
+	if len(tools) != 1 || tools[0].OriginalName != "search" {
+		t.Fatalf("refreshed tools = %v, want [search]", tools)
+	}
+	if cached, ok := r.toolCache.Get("srv"); !ok || len(cached) != 1 || cached[0].OriginalName != "search" {
+		t.Fatalf("cache after refresh = %v (found=%v), want [search] replacing the stale entry", cached, ok)
+	}
+	if got := r.GetTools(); len(got) != 1 || got[0].OriginalName != "search" {
+		t.Fatalf("aggregate after refresh = %v, want [search]", got)
+	}
+
+	// Failure: the closed server's fetch must leave cache and aggregate
+	// alone, so the next rebuild still lists the retained tools.
+	closeSrv()
+	if _, err := r.OnToolsChanged(context.Background(), conn); err == nil {
+		t.Fatal("expected the closed server's refetch to fail")
+	}
+	if cached, ok := r.toolCache.Get("srv"); !ok || len(cached) != 1 || cached[0].OriginalName != "search" {
+		t.Fatalf("cache after failed refresh = %v (found=%v), want the previous [search] retained", cached, ok)
+	}
+	r.mu.Lock()
+	r.rebuildAggregatesLocked()
+	r.mu.Unlock()
+	if got := r.GetTools(); len(got) != 1 || got[0].OriginalName != "search" {
+		t.Fatalf("aggregate after failed refresh = %v, want the retained [search]", got)
+	}
+}
+
+// TestOnToolsChangedFetchWindowNeverTearsAggregate reproduces the load
+// flake's interleaving deterministically: a refresh parked inside its
+// tools/list round-trip (the relay drops the request) while a concurrent
+// rebuild lands in the window. The rebuild must still see the server's
+// tools, resources and commands listed; the aggregate is rebuilt from
+// complete cache entries at every instant.
+func TestOnToolsChangedFetchWindowNeverTearsAggregate(t *testing.T) {
+	relay := newMutateRelay(t, "tools/list")
+	conn := &ConnectedServer{
+		Name:         "hang",
+		Session:      relay.session,
+		Config:       mutateStdioScoped(),
+		Capabilities: mutateToolsCap(),
+	}
+	r := NewRegistry(nil, ChangeCallbacks{})
+	t.Cleanup(func() { _ = r.Close() })
+
+	// The registry lists the server across all three aggregates.
+	r.mu.Lock()
+	r.toolCache.Add("hang", []DiscoveredTool{{Name: "mcp__hang__relay_tool", OriginalName: "relay_tool", ServerName: "hang"}})
+	r.resourceCache.Add("hang", []ServerResource{{URI: "res://1", Server: "hang"}})
+	r.commandCache.Add("hang", []MCPCommand{{Name: "mcp__hang__relay_tool", ServerName: "hang"}})
+	r.rebuildAggregatesLocked()
+	r.mu.Unlock()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := r.OnToolsChanged(ctx, conn)
+		done <- err
+	}()
+	// The refresh is now parked inside its tools/list round-trip.
+	<-relay.firstDrop
+
+	// A rebuild landing inside the fetch window (another list_changed
+	// handler, a detached boot batch) must not lose the server's tools.
+	r.mu.Lock()
+	r.rebuildAggregatesLocked()
+	r.mu.Unlock()
+	if got := r.GetTools(); len(got) != 1 || got[0].Name != "mcp__hang__relay_tool" {
+		t.Fatalf("rebuild inside the fetch window saw %v tools, want the server's tool intact", got)
+	}
+	if got := r.GetResources(); len(got) != 1 || got[0].Server != "hang" {
+		t.Fatalf("rebuild inside the fetch window saw %v resources, want the server's resource intact", got)
+	}
+	if got := r.GetCommands(); len(got) != 1 || got[0].ServerName != "hang" {
+		t.Fatalf("rebuild inside the fetch window saw %v commands, want the server's command intact", got)
+	}
+
+	if err := <-done; err == nil {
+		t.Fatal("the dropped tools/list must fail the refresh")
+	}
+	// The failed refresh leaves the caches as they were, so the next rebuild
+	// still lists the server.
+	r.mu.Lock()
+	r.rebuildAggregatesLocked()
+	r.mu.Unlock()
+	if got := r.GetTools(); len(got) != 1 || got[0].Name != "mcp__hang__relay_tool" {
+		t.Fatalf("rebuild after the failed refresh saw %v tools, want the retained tool", got)
 	}
 }
 

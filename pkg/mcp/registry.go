@@ -434,18 +434,30 @@ func (r *Registry) Reconnect(ctx context.Context, serverName string) (ServerConn
 
 	// Re-fetch discovery data
 	if cs, ok := conn.(*ConnectedServer); ok {
-		// Force fresh discovery only on the success path (the fetches below
-		// return cached entries when present).
-		r.mu.Lock()
-		r.toolCache.Remove(serverName)
-		r.resourceCache.Remove(serverName)
-		r.commandCache.Remove(serverName)
-		r.mu.Unlock()
-		tools, _ := FetchToolsForServer(ctx, cs, r.toolCache)
-		resources, _ := FetchResourcesForServer(ctx, cs, r.resourceCache)
-		commands, _ := FetchCommandsForServer(ctx, cs, r.commandCache)
+		// Fresh discovery for the new session, swapped in atomically: the
+		// force-fetches leave the caches alone while the I/O runs, then one
+		// lock section adds the three results and rebuilds, so a concurrent
+		// rebuild can no longer observe the server half-removed (the
+		// Remove→I/O→Add window that dropped tools under load). A failed
+		// fetch keeps that cache's previous entry: the last-known list stays
+		// listed, and the not-found call retries this path instead of losing
+		// the entries entirely. Skipped fetches (the new session lacks the
+		// capability) swap the empty result in: the fresh session's state
+		// replaces the old one wholesale.
+		tools, _, toolsErr := fetchToolsForServerForce(ctx, cs)
+		resources, _, resourcesErr := fetchResourcesForServerForce(ctx, cs)
+		commands, _, commandsErr := fetchCommandsForServerForce(ctx, cs)
 
 		r.mu.Lock()
+		if toolsErr == nil {
+			r.toolCache.Add(serverName, tools)
+		}
+		if resourcesErr == nil {
+			r.resourceCache.Add(serverName, resources)
+		}
+		if commandsErr == nil {
+			r.commandCache.Add(serverName, commands)
+		}
 		r.rebuildAggregatesLocked()
 		r.mu.Unlock()
 
@@ -1117,13 +1129,10 @@ func (r *Registry) handleResourceNotification(serverName string) {
 	if !ok {
 		return
 	}
-	resources, err := OnResourcesChanged(r.ctx, cs, r.resourceCache)
+	resources, err := r.OnResourcesChanged(r.ctx, cs)
 	if err != nil {
 		return
 	}
-	r.mu.Lock()
-	r.rebuildAggregatesLocked()
-	r.mu.Unlock()
 	if cb := r.snapshotCallbacks().OnResourcesChanged; cb != nil {
 		cb(serverName, resources)
 	}
@@ -1141,13 +1150,10 @@ func (r *Registry) handleToolNotification(serverName string) {
 	if !ok {
 		return
 	}
-	tools, err := OnToolsChanged(r.ctx, cs, r.toolCache)
+	tools, err := r.OnToolsChanged(r.ctx, cs)
 	if err != nil {
 		return
 	}
-	r.mu.Lock()
-	r.rebuildAggregatesLocked()
-	r.mu.Unlock()
 	if cb := r.snapshotCallbacks().OnToolsChanged; cb != nil {
 		cb(serverName, tools)
 	}
@@ -1165,13 +1171,10 @@ func (r *Registry) handleCommandNotification(serverName string) {
 	if !ok {
 		return
 	}
-	commands, err := OnCommandsChanged(r.ctx, cs, r.commandCache)
+	commands, err := r.OnCommandsChanged(r.ctx, cs)
 	if err != nil {
 		return
 	}
-	r.mu.Lock()
-	r.rebuildAggregatesLocked()
-	r.mu.Unlock()
 	if cb := r.snapshotCallbacks().OnCommandsChanged; cb != nil {
 		cb(serverName, commands)
 	}

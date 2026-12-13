@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -298,6 +299,37 @@ func TestSingleFlight_InTimeReturnReopensAtOnce(t *testing.T) {
 	})
 }
 
+// TestSingleFlight_StalePermitReleaseCannotReopenTheGate pins the
+// generation guard behind release: the success path has the caller and the
+// worker both releasing the same permit, and the worker's deferred release
+// can land after the next worker was already admitted. A stale permit's
+// release must be a no-op there, or it would clobber the new worker's
+// single-flight.
+func TestSingleFlight_StalePermitReleaseCannotReopenTheGate(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		gate := newSingleFlight(time.Hour)
+		first := gate.tryAcquire()
+		if first == nil {
+			t.Fatal("an open gate admits a worker")
+		}
+		first.release()
+		second := gate.tryAcquire()
+		if second == nil {
+			t.Fatal("the released gate must admit the next worker")
+		}
+		// The first worker's deferred release arrives now, one admission
+		// later: a stale permit, no longer the gate's owner.
+		first.release()
+		if !gate.isInFlight() {
+			t.Fatal("a stale permit's release must not reopen the gate while the new worker holds it")
+		}
+		second.release()
+		if gate.isInFlight() {
+			t.Fatal("the current worker's release must reopen the gate")
+		}
+	})
+}
+
 func TestSingleFlight_TimedOutWorkerKeepsGateThenCoolsDown(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		gate := newSingleFlight(50 * time.Millisecond)
@@ -476,6 +508,53 @@ func TestRunAppsFolderLookup_AnswersInTimeAndOnPanic(t *testing.T) {
 			t.Fatal("a worker dying without a result must warn with its failure")
 		}
 	})
+}
+
+// TestRunAppsFolderLookup_GateReopensOnSuccess pins the release the caller
+// owes on the success path: the worker's deferred release only runs when the
+// worker is next scheduled, so under load a back-to-back lookup found the
+// gate still busy and was refused (the production flake: two launch_app
+// calls in a row, the second "temporarily unavailable"). Work has fully
+// returned by the time the caller holds the outcome, so the gate must admit
+// again the moment runAppsFolderLookup returns.
+//
+// The churn goroutine polls the gate's mutex in bursts so the worker's
+// deferred release parks on a contended lock while the just-woken caller
+// can barge-steal it with its immediate tryAcquire, which is what a loaded
+// machine's scheduling did to the two-in-a-row lookups; GOMAXPROCS=2 widens
+// the woken-worker limbo the same way real load does. 25 iterations give the
+// pre-fix interleaving many chances while the fixed caller-release makes
+// every iteration pass without any scheduling luck.
+func TestRunAppsFolderLookup_GateReopensOnSuccess(t *testing.T) {
+	prev := runtime.GOMAXPROCS(2)
+	defer runtime.GOMAXPROCS(prev)
+	gate := newSingleFlight(time.Hour)
+	stop := make(chan struct{})
+	churnDone := make(chan struct{})
+	go func() {
+		defer close(churnDone)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			gate.isInFlight()
+			runtime.Gosched()
+		}
+	}()
+	defer func() { close(stop); <-churnDone }()
+	for range 25 {
+		got, err := runAppsFolderLookup(gate, time.Second, func() string { return "ok" })
+		if got != "ok" || err != nil {
+			t.Fatalf("lookup = (%q, %v), want (\"ok\", nil)", got, err)
+		}
+		next := gate.tryAcquire()
+		if next == nil {
+			t.Fatal("the gate must admit again immediately after a successful lookup; the worker's deferred release runs a scheduling quantum later")
+		}
+		next.release()
+	}
 }
 
 // TestResolveAppsFolderTargetBoundedRefusesWithDiagnostics runs the bounded

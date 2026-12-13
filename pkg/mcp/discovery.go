@@ -131,25 +131,47 @@ func FetchToolsForServer(ctx context.Context, conn *ConnectedServer, cache *lru.
 		return cached, nil
 	}
 
+	tools, skipped, err := fetchToolsForServerForce(ctx, conn)
+	if err != nil {
+		return nil, err
+	}
+	if skipped {
+		return tools, nil
+	}
+
+	cache.Add(conn.Name, tools)
+	return tools, nil
+}
+
+// fetchToolsForServerForce is FetchToolsForServer's cache-free core: the
+// tools/list round-trip and conversion, with no cache read or write. The
+// list_changed and reconnect paths use it to swap a fresh list in atomically
+// (cache.Add + aggregate rebuild in one registry-lock section) instead of the
+// old Remove→fetch→Add, whose I/O window let a concurrent rebuild see the
+// server present in the resource/command caches while its tool-cache entry
+// was missing and silently drop its tools from the aggregate.
+//
+// skipped reports that no RPC was issued (no session or no tools
+// capability): Fetch leaves those uncached like the TS memoize path, and the
+// registry's OnToolsChanged leaves the previous cache entry in place.
+func fetchToolsForServerForce(ctx context.Context, conn *ConnectedServer) ([]DiscoveredTool, bool, error) {
 	if conn.Session == nil {
-		return []DiscoveredTool{}, nil
+		return []DiscoveredTool{}, true, nil
 	}
 
 	// Source: client.ts:1748-1750 — check capabilities
 	if conn.Capabilities == nil || conn.Capabilities.Tools == nil {
-		return []DiscoveredTool{}, nil
+		return []DiscoveredTool{}, true, nil
 	}
 
 	// Source: client.ts:1752-1755 — call tools/list
 	result, err := conn.Session.ListTools(ctx, nil)
 	if err != nil {
-		return nil, fmt.Errorf("mcp: tools/list for %q: %w", conn.Name, err)
+		return nil, false, fmt.Errorf("mcp: tools/list for %q: %w", conn.Name, err)
 	}
 
 	if result == nil || len(result.Tools) == 0 {
-		empty := []DiscoveredTool{}
-		cache.Add(conn.Name, empty)
-		return empty, nil
+		return []DiscoveredTool{}, false, nil
 	}
 
 	// Source: client.ts:1766-1990 — convert SDK tools to DiscoveredTool
@@ -204,8 +226,7 @@ func FetchToolsForServer(ctx context.Context, conn *ConnectedServer, cache *lru.
 		})
 	}
 
-	cache.Add(conn.Name, tools)
-	return tools, nil
+	return tools, false, nil
 }
 
 // ---------------------------------------------------------------------------
@@ -227,19 +248,38 @@ func FetchResourcesForServer(ctx context.Context, conn *ConnectedServer, cache *
 		return cached, nil
 	}
 
+	resources, skipped, err := fetchResourcesForServerForce(ctx, conn)
+	if err != nil {
+		return nil, err
+	}
+	if skipped {
+		return resources, nil
+	}
+
+	cache.Add(conn.Name, resources)
+	return resources, nil
+}
+
+// fetchResourcesForServerForce is FetchResourcesForServer's cache-free core;
+// see fetchToolsForServerForce for why the list_changed and reconnect paths
+// fetch force-style and swap the result in under the registry lock. skipped
+// reports that no RPC was issued (no session or no resources capability).
+func fetchResourcesForServerForce(ctx context.Context, conn *ConnectedServer) ([]ServerResource, bool, error) {
+	if conn.Session == nil {
+		return []ServerResource{}, true, nil
+	}
+
 	if conn.Capabilities == nil || conn.Capabilities.Resources == nil {
-		return []ServerResource{}, nil
+		return []ServerResource{}, true, nil
 	}
 
 	result, err := conn.Session.ListResources(ctx, nil)
 	if err != nil {
-		return nil, fmt.Errorf("mcp: resources/list for %q: %w", conn.Name, err)
+		return nil, false, fmt.Errorf("mcp: resources/list for %q: %w", conn.Name, err)
 	}
 
 	if result == nil || len(result.Resources) == 0 {
-		empty := []ServerResource{}
-		cache.Add(conn.Name, empty)
-		return empty, nil
+		return []ServerResource{}, false, nil
 	}
 
 	// Source: client.ts:2017-2020 — add server name to each resource
@@ -254,8 +294,7 @@ func FetchResourcesForServer(ctx context.Context, conn *ConnectedServer, cache *
 		})
 	}
 
-	cache.Add(conn.Name, resources)
-	return resources, nil
+	return resources, false, nil
 }
 
 // ---------------------------------------------------------------------------
@@ -275,19 +314,38 @@ func FetchCommandsForServer(ctx context.Context, conn *ConnectedServer, cache *l
 		return cached, nil
 	}
 
+	commands, skipped, err := fetchCommandsForServerForce(ctx, conn)
+	if err != nil {
+		return nil, err
+	}
+	if skipped {
+		return commands, nil
+	}
+
+	cache.Add(conn.Name, commands)
+	return commands, nil
+}
+
+// fetchCommandsForServerForce is FetchCommandsForServer's cache-free core;
+// see fetchToolsForServerForce for why the list_changed and reconnect paths
+// fetch force-style and swap the result in under the registry lock. skipped
+// reports that no RPC was issued (no session or no prompts capability).
+func fetchCommandsForServerForce(ctx context.Context, conn *ConnectedServer) ([]MCPCommand, bool, error) {
+	if conn.Session == nil {
+		return []MCPCommand{}, true, nil
+	}
+
 	if conn.Capabilities == nil || conn.Capabilities.Prompts == nil {
-		return []MCPCommand{}, nil
+		return []MCPCommand{}, true, nil
 	}
 
 	result, err := conn.Session.ListPrompts(ctx, nil)
 	if err != nil {
-		return nil, fmt.Errorf("mcp: prompts/list for %q: %w", conn.Name, err)
+		return nil, false, fmt.Errorf("mcp: prompts/list for %q: %w", conn.Name, err)
 	}
 
 	if result == nil || len(result.Prompts) == 0 {
-		empty := []MCPCommand{}
-		cache.Add(conn.Name, empty)
-		return empty, nil
+		return []MCPCommand{}, false, nil
 	}
 
 	commands := make([]MCPCommand, 0, len(result.Prompts))
@@ -308,8 +366,7 @@ func FetchCommandsForServer(ctx context.Context, conn *ConnectedServer, cache *l
 		commands = append(commands, cmd)
 	}
 
-	cache.Add(conn.Name, commands)
-	return commands, nil
+	return commands, false, nil
 }
 
 // ---------------------------------------------------------------------------
@@ -407,25 +464,69 @@ func discoverForServer(ctx context.Context, conn *ConnectedServer,
 // Source: useManageMCPConnections.ts:618-752
 // ---------------------------------------------------------------------------
 
-// OnToolsChanged invalidates the tool cache for a server and re-fetches.
+// OnToolsChanged force-refetches a server's tool list and swaps it into the
+// tool cache and the aggregates atomically: the force-fetch runs without
+// touching the cache, then cache.Add and rebuildAggregatesLocked land inside
+// one registry-lock section. The old Remove→fetch→Add sequence held an I/O
+// window in which a concurrent rebuild (another list_changed handler, a
+// detached boot batch, a reconnect) saw the server present in the
+// resource/command caches while its tool-cache entry was missing and
+// silently dropped its tools from the aggregate. A failed fetch leaves the
+// cache and the aggregates as they were: the last-known tools stay listed,
+// so the next call retries the not-found → Reconnect path instead of losing
+// the tools entirely.
 // Source: useManageMCPConnections.ts:618-664 — ToolListChangedNotification handler
-func OnToolsChanged(ctx context.Context, conn *ConnectedServer, cache *lru.Cache[string, []DiscoveredTool]) ([]DiscoveredTool, error) {
-	cache.Remove(conn.Name)
-	return FetchToolsForServer(ctx, conn, cache)
+func (r *Registry) OnToolsChanged(ctx context.Context, cs *ConnectedServer) ([]DiscoveredTool, error) {
+	tools, skipped, err := fetchToolsForServerForce(ctx, cs)
+	if err != nil {
+		return nil, err
+	}
+	if skipped {
+		return tools, nil
+	}
+	r.mu.Lock()
+	r.toolCache.Add(cs.Name, tools)
+	r.rebuildAggregatesLocked()
+	r.mu.Unlock()
+	return tools, nil
 }
 
-// OnResourcesChanged invalidates the resource cache for a server and re-fetches.
+// OnResourcesChanged force-refetches a server's resource list and swaps it
+// into the resource cache and the aggregates atomically; see OnToolsChanged
+// for the window the force-then-swap sequence closes.
 // Source: useManageMCPConnections.ts:705-751 — ResourceListChangedNotification handler
-func OnResourcesChanged(ctx context.Context, conn *ConnectedServer, cache *lru.Cache[string, []ServerResource]) ([]ServerResource, error) {
-	cache.Remove(conn.Name)
-	return FetchResourcesForServer(ctx, conn, cache)
+func (r *Registry) OnResourcesChanged(ctx context.Context, cs *ConnectedServer) ([]ServerResource, error) {
+	resources, skipped, err := fetchResourcesForServerForce(ctx, cs)
+	if err != nil {
+		return nil, err
+	}
+	if skipped {
+		return resources, nil
+	}
+	r.mu.Lock()
+	r.resourceCache.Add(cs.Name, resources)
+	r.rebuildAggregatesLocked()
+	r.mu.Unlock()
+	return resources, nil
 }
 
-// OnCommandsChanged invalidates the command cache for a server and re-fetches.
+// OnCommandsChanged force-refetches a server's command list and swaps it
+// into the command cache and the aggregates atomically; see OnToolsChanged
+// for the window the force-then-swap sequence closes.
 // Source: useManageMCPConnections.ts:667-703 — PromptListChangedNotification handler
-func OnCommandsChanged(ctx context.Context, conn *ConnectedServer, cache *lru.Cache[string, []MCPCommand]) ([]MCPCommand, error) {
-	cache.Remove(conn.Name)
-	return FetchCommandsForServer(ctx, conn, cache)
+func (r *Registry) OnCommandsChanged(ctx context.Context, cs *ConnectedServer) ([]MCPCommand, error) {
+	commands, skipped, err := fetchCommandsForServerForce(ctx, cs)
+	if err != nil {
+		return nil, err
+	}
+	if skipped {
+		return commands, nil
+	}
+	r.mu.Lock()
+	r.commandCache.Add(cs.Name, commands)
+	r.rebuildAggregatesLocked()
+	r.mu.Unlock()
+	return commands, nil
 }
 
 // ---------------------------------------------------------------------------
