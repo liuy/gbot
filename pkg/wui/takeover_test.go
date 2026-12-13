@@ -845,12 +845,12 @@ func TestTakeover_SnapshotIncludesPreAttachmentBlocks(t *testing.T) {
 }
 
 // TestTakeover_AutoTurnDrainEchoedInSnapshot pins the auto-turn half of the
-// two-region contract: processAttachments→runTurns emits turn_start but never
-// query_start, so the query-liveness gate must read turn_start. A mid-run
-// drain under a query_start-only gate looks idle and its echo is dropped;
-// buildHistory truncates everything past queryStartMsgIdx (snapshotted before
-// runTurns), so without the echo the drained message vanishes from every
-// takeover snapshot.
+// two-region contract: the drain now opens with query_start, but the
+// query-liveness gate still reads turn_start (updateStreamState has no
+// query_start case). A mid-run drain under a query_start-only gate looks
+// idle and its echo is dropped; buildHistory truncates everything past
+// queryStartMsgIdx (snapshotted before runTurns), so without the echo the
+// drained message vanishes from every takeover snapshot.
 func TestTakeover_AutoTurnDrainEchoedInSnapshot(t *testing.T) {
 	c := newTestConnector(t)
 
@@ -860,8 +860,7 @@ func TestTakeover_AutoTurnDrainEchoedInSnapshot(t *testing.T) {
 	// Empty history — all content comes from streaming.
 	c.mock().SetMessagesFn(func() []types.Message { return nil })
 
-	// Auto-turn already streaming: runTurns' turn_start, no query_start
-	// (the processAttachments path emits none).
+	// Auto-turn already streaming: runTurns' turn_start.
 	c.Handle(types.QueryEvent{Type: types.EventTurnStart})
 	c.Handle(types.QueryEvent{Type: types.EventTextDelta, Text: "working"})
 
@@ -922,15 +921,17 @@ func TestTakeover_AutoTurnDrainEchoedInSnapshot(t *testing.T) {
 }
 
 // TestTakeover_DrainRunWithInlineSubagentCarriesQueryStartMs 复现实拍场景：
-// 马拉松由排水进入（turn_start，无 query_start），内联子代理事件流穿插其中。
-// 接管后 metadata.stats.queryStartMs 必须锚定在排水首 turn_start；带标签的
-// 子代理 query_start/query_end 既不重锚也不清零。
+// 马拉松由排水进入（query_start → turn_start 开场，processAttachments 先发
+// query_start），内联子代理事件流穿插其中。接管后 metadata.stats.queryStartMs
+// 必须锚定在排水的 query_start；带标签的子代理 query_start/query_end 既不
+// 重锚也不清零。
 func TestTakeover_DrainRunWithInlineSubagentCarriesQueryStartMs(t *testing.T) {
 	c := newTestConnector(t)
 	ws1 := dialAndStore(t, c)
 	t.Cleanup(func() { _ = ws1.Close() })
 	c.mock().SetQueryStartMsgIdxFn(func() int { return 3 }) // busy=true
-	// 排水形状：turn_start 直接开场，无 query_start。
+	// 排水形状：query_start → turn_start 开场。
+	c.Handle(types.QueryEvent{Type: types.EventQueryStart})
 	c.Handle(types.QueryEvent{Type: types.EventTurnStart})
 	c.Handle(types.QueryEvent{Type: types.EventToolStart,
 		ToolUse: &types.ToolUseEvent{ID: "t1", Name: "Bash"}})
@@ -963,7 +964,7 @@ func TestTakeover_DrainRunWithInlineSubagentCarriesQueryStartMs(t *testing.T) {
 		t.Errorf("stats.toolCount = %d, want 3 (t1+s1+t2; job-less sub tools count, tagged query_* don't)", stats.ToolCount)
 	}
 	if stats.QueryStartMs == 0 {
-		t.Fatal("queryStartMs = 0, want non-zero — a drain-entered run (turn_start, no query_start) must anchor at its first top-level turn_start; tagged sub query_start/query_end must neither anchor nor reset")
+		t.Fatal("queryStartMs = 0, want non-zero — a drain-entered run must anchor at its top-level query_start; tagged sub query_start/query_end must neither anchor nor reset")
 	}
 }
 
@@ -994,8 +995,9 @@ func TestTakeover_DrainRunWithoutQueryStartIdxReportsIdle(t *testing.T) {
 
 // TestTakeover_SnapshotQueryEndAttachmentPath verifies the idle-region half
 // of the two-region contract when a queued attachment is drained AFTER
-// query_end (processAttachments path — the auto-turn emits attachment events
-// with NO query_start of its own). The drained row is appended before
+// query_end (processAttachments path — the idle drain now opens with
+// query_start, but query_start does not open the echo region: the idle
+// first batch's rows are history-owned). The drained row is appended before
 // processAttachments' snapshotQueryStart, so history owns it; the snapshot
 // must carry only the auto-turn's live streaming, with no user-block echo
 // that would double-render the history row. The first query's content is

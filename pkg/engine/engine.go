@@ -1468,6 +1468,7 @@ func (e *Engine) startProcessAttachmentsIfIdle() {
 // beginQuery when this run registered a cancel (the startProcessAttachmentsIfIdle
 // path); 0 for the public entry, which registers no cancel and therefore owns
 // neither the cancel handle nor its cleanup — only the busy flag.
+// Emits EventQueryStart (gated !isSubagent) before the drain frames.
 func (e *Engine) processAttachments(ctx context.Context, token uint64, systemPrompt string) {
 	if token == 0 {
 		e.queryActive.Store(1)
@@ -1501,6 +1502,16 @@ func (e *Engine) processAttachments(ctx context.Context, token uint64, systemPro
 	// snapshot. This also refreshes the stale prior-query idx before
 	// runTurns, keeping committed turns in buildHistory.
 	e.snapshotQueryStart()
+	// The drain batch is one logical query — post-query-end triggers are new
+	// queries, matching TS idle input re-entering query() — so the run opens
+	// with query_start before any drain frame. Message stays nil: the drained
+	// rows already reach consumers via their EventAttachment frames and no
+	// consumer renders the payload. Sub-engines are excluded because WeChat's
+	// query_start reset is not Agent-filtered — a tagged start would blank the
+	// parent query's stat line.
+	if !e.isSubagent {
+		e.emitEvent(types.QueryEvent{Type: types.EventQueryStart, Model: e.model})
+	}
 	for i := range pendingItems {
 		// nil return = reminder item (job/message) or cron-origin prompt
 		// (envelope-persisted): the event already fired inside the append* helper.

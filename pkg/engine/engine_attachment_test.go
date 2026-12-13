@@ -533,6 +533,114 @@ func TestPromptAttachment_MultiMergeChain(t *testing.T) {
 // End-to-end: sub-engine attachment → taggedDispatcher → AgentMeta
 // ---------------------------------------------------------------------------
 
+// TestProcessAttachments_EmitsQueryStartForIdleDrain pins the idle drain's
+// query lifecycle: post-query-end triggers re-enter the loop as a new logical
+// query (TS parity — useQueueProcessor's idle input calls query() again), so
+// the run opens with EventQueryStart before any attachment frame and closes
+// with its runTurns-exit query_end. Message stays nil: the drained rows
+// already reach consumers fully rendered via their own EventAttachment
+// frames, and no consumer renders this event's payload.
+func TestProcessAttachments_EmitsQueryStartForIdleDrain(t *testing.T) {
+	mp := &mockProvider{}
+	mp.addResponse(textStreamEvents("test-model", "job acknowledged"), nil)
+	ec := newEventCollector()
+	eng := New(&Params{
+		Provider:   mp,
+		Dispatcher: ec,
+		Model:      "test-model",
+	})
+	t.Cleanup(func() { eng.Close() })
+	// The idle drain refuses to start without a system prompt.
+	eng.SetSystemPrompt("sys")
+
+	eng.EnqueueAttachment(types.QueuedItem{
+		Value:     `<job-notification><job-id>bg-2</job-id><status>completed</status><summary>done</summary></job-notification>`,
+		Mode:      types.ItemModeJob,
+		IsMeta:    true,
+		Origin:    &types.MessageOrigin{Kind: types.OriginJob},
+		Timestamp: time.Date(2026, 12, 13, 2, 0, 0, 0, time.UTC),
+	})
+
+	if !ec.WaitForEventCount(types.EventQueryEnd, 1, 5*time.Second) {
+		t.Fatalf("idle drain never ran a query. Total events: %d", len(ec.Events()))
+	}
+
+	events := ec.Events()
+	starts := ec.FindEvents(types.EventQueryStart)
+	if len(starts) != 1 {
+		t.Fatalf("%d EventQueryStart events for the idle drain, want exactly 1", len(starts))
+	}
+	if starts[0].Agent != nil {
+		t.Errorf("query_start Agent = %+v, want nil", starts[0].Agent)
+	}
+	if starts[0].Message != nil {
+		t.Errorf("query_start Message = %+v, want nil (drained rows reach consumers via attachment frames)", starts[0].Message)
+	}
+	if starts[0].Model != "test-model" {
+		t.Errorf("query_start Model = %q, want %q", starts[0].Model, "test-model")
+	}
+
+	idxOf := func(typ types.QueryEventType) int {
+		for i, ev := range events {
+			if ev.Type == typ {
+				return i
+			}
+		}
+		return -1
+	}
+	// First occurrences must ascend in the run's frame order.
+	lastIdx := -1
+	for _, typ := range []types.QueryEventType{
+		types.EventQueryStart, types.EventAttachment, types.EventTurnStart, types.EventQueryEnd,
+	} {
+		idx := idxOf(typ)
+		if idx < 0 {
+			t.Fatalf("event %v missing from the idle drain run", typ)
+		}
+		if idx <= lastIdx {
+			t.Fatalf("event %v @%d breaks the order query_start < attachment < turn_start < query_end (previous frame @%d)",
+				typ, idx, lastIdx)
+		}
+		lastIdx = idx
+	}
+}
+
+// TestSubEngine_AttachmentDrain_EmitsNoQueryStart guards the subagent gate
+// on the drain's query_start: sub-engines really run processAttachments for
+// their own job notifications, but WeChat's query_start stat reset is not
+// Agent-filtered — a tagged start would blank the parent query's stat line
+// mid-run, so sub-agent event streams must never carry a query_start.
+func TestSubEngine_AttachmentDrain_EmitsNoQueryStart(t *testing.T) {
+	collector := newEventCollector()
+	parent := New(&Params{
+		Provider:   &testProvider{},
+		Model:      "test",
+		Dispatcher: collector,
+	})
+	t.Cleanup(func() { parent.Close() })
+
+	sub := parent.NewSubEngine(SubEngineOptions{
+		SystemPrompt:    `{"role":"system","content":"sub-agent"}`,
+		ParentToolUseID: "call_agent_456",
+		AgentType:       "General",
+	})
+
+	sub.EnqueueAttachment(types.QueuedItem{
+		Value:     `<job-notification><job-id>bg-3</job-id><status>completed</status><summary>done</summary></job-notification>`,
+		Mode:      types.ItemModeJob,
+		IsMeta:    true,
+		Origin:    &types.MessageOrigin{Kind: types.OriginJob},
+		Timestamp: time.Date(2026, 12, 13, 2, 0, 0, 0, time.UTC),
+	})
+
+	if !collector.WaitForEventCount(types.EventTurnStart, 1, 5*time.Second) {
+		t.Fatalf("timed out waiting for the sub-engine drain's EventTurnStart. Total events: %d", len(collector.Events()))
+	}
+	if starts := collector.FindEvents(types.EventQueryStart); len(starts) != 0 {
+		t.Fatalf("%d EventQueryStart events from the sub-engine drain (any Agent tag), want 0", len(starts))
+	}
+}
+
 // TestSubEngine_AttachmentEmit_WithAgentMeta verifies the full chain:
 // sub-engine EnqueueAttachment → processAttachments → taggedDispatcher.Dispatch
 // → emitted EventAttachment carries AgentMeta from the sub-engine.

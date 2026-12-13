@@ -267,8 +267,9 @@ func (a *engineAdapter) JobSummaries() []*job.JobInfo {
 // are written by onEngineEvent (hub goroutine) and read by switchEngine/
 // sendMetadata (readLoop goroutine) without a lock. Reset on any
 // runTurns-exit EventQueryEnd (mainline query or attachment drain); startMs
-// is anchored by EventQueryStart or the first top-level EventTurnStart of
-// the run (drains emit no query_start).
+// is anchored by EventQueryStart (every runTurns entry point emits it first:
+// mainline query, skill, attachment drain; ManualCompact emits start
+// without turns).
 type queryStats struct {
 	inputTokens              atomic.Int64
 	outputTokens             atomic.Int64
@@ -1124,15 +1125,6 @@ func accumulateStats(qs *queryStats, event hub.Event) {
 	if event.Type == types.EventQueryStart && event.Agent == nil {
 		qs.startMs.Store(time.Now().UnixMilli())
 	}
-	// Drain-entered runs (processAttachments→runTurns) emit no EventQueryStart;
-	// the first top-level turn_start is their only start marker. Anchor once
-	// per stats epoch: query_start wins when both fire (mainline queries),
-	// later turn_starts never re-anchor, and the next runTurns-exit query_end
-	// resets — so the epoch spans exactly one run, matching how toolCount and
-	// usage reset on the same event.
-	if event.Type == types.EventTurnStart && event.Agent == nil && qs.startMs.Load() == 0 {
-		qs.startMs.Store(time.Now().UnixMilli())
-	}
 	if event.Type == types.EventToolStart && event.ToolUse != nil &&
 		(event.Agent == nil || event.Agent.JobID == "") {
 		qs.toolCount.Add(1)
@@ -1240,11 +1232,12 @@ func updateStreamState(ss *streamState, event hub.Event) {
 	case types.EventTurnStart:
 		// Top-level turn_start opens the streaming region for
 		// drained-message echoes. turn_start rather than query_start:
-		// auto-turns (processAttachments→runTurns) emit no query_start,
-		// and buildHistory truncates their mid-run drains past
-		// queryStartMsgIdx — without the echo a takeover renders nothing
-		// of them. The idle first batch drains before the first
-		// turn_start, so those rows stay history-owned.
+		// the idle first batch's rows are history-owned (buildHistory
+		// admits them via queryStartMsgIdx), so opening at query_start
+		// would double-render them on takeover; mid-run drains past
+		// queryStartMsgIdx are truncated out of history and need the
+		// open region — without the echo a takeover renders nothing
+		// of them.
 		if event.Agent == nil {
 			ss.queryActive = true
 		}

@@ -1880,28 +1880,32 @@ func TestAccumulateStatsThinkingEnd(t *testing.T) {
 	}
 }
 
-// TestAccumulateStats_TurnStartAnchorsEpoch pins the turn_start anchoring
-// matrix for drain-entered runs (processAttachments→runTurns emits no
-// query_start, so the run's first top-level turn_start is its only start
-// marker): anchor once per stats epoch, query_start wins when both fire,
-// and tagged sub-agent events never touch startMs.
-func TestAccumulateStats_TurnStartAnchorsEpoch(t *testing.T) {
+// TestAccumulateStats_TurnStartDoesNotAnchor pins the post-fix anchoring
+// matrix: every production runTurns entry that emits untagged turn_start is
+// preceded by an untagged query_start in the same stats epoch, so
+// accumulateStats never anchors on turn_start — a turn_start fallback would
+// only ever mask a missed query_start (startMs=0 → duration 0 is the
+// visible symptom of the miss). query_start owns the anchor; tagged
+// sub-agent events never touch startMs.
+func TestAccumulateStats_TurnStartDoesNotAnchor(t *testing.T) {
 	inBubble(t, func(t *testing.T) {
-		// Empty stats + top-level turn_start anchors at the captured reading.
-		before := time.Now().UnixMilli()
+		// Fresh stats + top-level turn_start must NOT anchor: the query_start
+		// of the same epoch owns the anchor, and this assertion is what stays
+		// red if the fallback ever returns.
 		qsFresh := &queryStats{}
 		accumulateStats(qsFresh, types.QueryEvent{Type: types.EventTurnStart})
-		if got := qsFresh.startMs.Load(); got != before {
-			t.Errorf("drain turn_start: startMs = %d, want the captured reading %d", got, before)
+		if got, want := qsFresh.startMs.Load(), int64(0); got != want {
+			t.Errorf("top-level turn_start: startMs = %d, want %d (anchor is query_start's job)", got, want)
 		}
 
-		// A later top-level turn_start must not re-anchor — the preset 13
-		// vs any bubble-now equality is what kills an unconditional Store.
-		qsRe := &queryStats{}
-		qsRe.startMs.Store(13)
-		accumulateStats(qsRe, types.QueryEvent{Type: types.EventTurnStart})
-		if got, want := qsRe.startMs.Load(), int64(13); got != want {
-			t.Errorf("second turn_start: startMs = %d, want %d", got, want)
+		// query_start already anchored (mainline query or attachment drain):
+		// the turn that follows keeps the query_start value.
+		beforeQs := time.Now().UnixMilli()
+		qsMain := &queryStats{}
+		accumulateStats(qsMain, types.QueryEvent{Type: types.EventQueryStart})
+		accumulateStats(qsMain, types.QueryEvent{Type: types.EventTurnStart})
+		if got := qsMain.startMs.Load(); got != beforeQs {
+			t.Errorf("query_start then turn_start: startMs = %d, want the query_start value %d", got, beforeQs)
 		}
 
 		// Tagged sub-agent turn_start must not anchor.
@@ -1909,16 +1913,6 @@ func TestAccumulateStats_TurnStartAnchorsEpoch(t *testing.T) {
 		accumulateStats(qsAgent, types.QueryEvent{Type: types.EventTurnStart, Agent: &types.AgentMeta{ParentToolUseID: "p"}})
 		if got, want := qsAgent.startMs.Load(), int64(0); got != want {
 			t.Errorf("tagged turn_start: startMs = %d, want %d", got, want)
-		}
-
-		// query_start already anchored (mainline query): the turn that
-		// follows keeps the query_start value — no re-anchor.
-		beforeQs := time.Now().UnixMilli()
-		qsMain := &queryStats{}
-		accumulateStats(qsMain, types.QueryEvent{Type: types.EventQueryStart})
-		accumulateStats(qsMain, types.QueryEvent{Type: types.EventTurnStart})
-		if got := qsMain.startMs.Load(); got != beforeQs {
-			t.Errorf("query_start then turn_start: startMs = %d, want the query_start value %d", got, beforeQs)
 		}
 
 		// Tagged sub-agent query_start must not overwrite a preset epoch.

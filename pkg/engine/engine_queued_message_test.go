@@ -1369,4 +1369,9 @@ func TestQueuedMessage_AbortLeavesQueueForIdleRun(t *testing.T) {
 	if !ec.WaitForEventCount(types.EventQueryEnd, 2, 5*time.Second) {
 		t.Fatal("idle path never ran a second query")
 	}
+	// The idle run is its own logical query: the aborted query's query_start
+	// plus the drain's query_start.
+	if !ec.WaitForEventCount(types.EventQueryStart, 2, 5*time.Second) {
+		t.Fatal("idle path never emitted its own query_start")
+	}
 }

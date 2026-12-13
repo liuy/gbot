@@ -317,6 +317,76 @@ func dupRenderedCount(t *testing.T, pageJSON, needle string) int {
 	return count
 }
 
+// dupFreshClientMetadataFrame dials a fresh ws client and returns the
+// parsed metadata frame — dupFreshClientMetadata discards the frame (it
+// returns the history page), so stats assertions need this variant.
+func dupFreshClientMetadataFrame(t *testing.T, c *WUIConnector) struct {
+	Connect    json.RawMessage
+	Config     json.RawMessage
+	Engines    json.RawMessage
+	Tasks      json.RawMessage
+	History    json.RawMessage
+	Snapshot   json.RawMessage
+	Rev        *string
+	Busy       *bool
+	QueuedMsgs json.RawMessage
+	Stats      json.RawMessage
+} {
+	t.Helper()
+	mux := http.NewServeMux()
+	RegisterChatWS(mux, c)
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	ws := dialChatWS(t, "ws"+strings.TrimPrefix(srv.URL, "http")+"/ws/chat")
+	return readMetadata(t, ws)
+}
+
+// TestTakeover_AutoTurnStatsAnchoredByQueryStart proves the production chain
+// end to end: the idle drain's query_start (engine → hub → engineHubShim →
+// onEngineEvent → accumulateStats) anchors slot.queryStats.startMs, so a
+// client taking over mid-run reads a metadata stats frame whose queryStartMs
+// is bounded near the enqueue time — the safety net for retiring the
+// turn_start anchor fallback.
+func TestTakeover_AutoTurnStatsAnchoredByQueryStart(t *testing.T) {
+	park := &dupParkTool{startCh: make(chan struct{}), releaseCh: make(chan struct{})}
+	prov := &dupAutoTurnProvider{responses: [][]llm.StreamEvent{
+		dupThinkTextToolUseEvents("stats anchor park", "toolu_stats1"),
+		dupTextEvents("notification acknowledged"),
+	}}
+	eng, c := wireDupAutoTurnEngine(t, prov, park)
+	var releaseOnce sync.Once
+	defer releaseOnce.Do(func() { close(park.releaseCh) })
+
+	beforeMs := time.Now().UnixMilli() // REAL-TIME
+	eng.EnqueueAttachment(dupJobReminderItem("job-stats-1", "bg-1"))
+
+	select {
+	case <-park.startCh:
+	case <-time.After(10 * time.Second):
+		t.Fatal("auto-turn tool never started")
+	}
+	// Mid-run takeover reading: the query is parked in its tool, so the stats
+	// epoch is the drain's own — a query_end here would have reset it.
+	if !eng.IsBusy() {
+		t.Fatal("engine must still be running when the fresh client dials")
+	}
+
+	meta := dupFreshClientMetadataFrame(t, c)
+	var stats struct {
+		QueryStartMs int64 `json:"queryStartMs"`
+	}
+	if err := json.Unmarshal(meta.Stats, &stats); err != nil {
+		t.Fatalf("unmarshal stats: %v\nraw: %s", err, meta.Stats)
+	}
+	if stats.QueryStartMs == 0 {
+		t.Fatalf("queryStartMs = 0, want non-zero — the idle drain's query_start must anchor the stats epoch")
+	}
+	delta := stats.QueryStartMs - beforeMs
+	if delta < -10000 || delta > 10000 {
+		t.Errorf("queryStartMs = %d, beforeMs = %d, delta = %dms; want within ±10s", stats.QueryStartMs, beforeMs, delta)
+	}
+}
+
 // TestTakeover_AutoTurnMidRunAssistantRenderOnce pins the two-region handover
 // for the reminder auto-turn: after the turn's first assistant message is in
 // engine history but the query is still running (its tool call parked), a
@@ -356,7 +426,7 @@ func TestTakeover_AutoTurnMidRunAssistantRenderOnce(t *testing.T) {
 
 	// Reminder fires while the engine is idle — the auto-turn path:
 	// EnqueueAttachment → startProcessAttachmentsIfIdle → processAttachments
-	// → runTurns (turn_start but no query_start).
+	// (query_start, drain) → runTurns (turn_start).
 	eng.EnqueueAttachment(dupJobReminderItem("job-dup-1", "bg-1"))
 
 	// Park mid-tool with the assistant message already in history: the tool
