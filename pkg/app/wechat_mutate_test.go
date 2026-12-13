@@ -209,6 +209,12 @@ func TestStartWeChatConnector_DaemonModePinsMemoryDir(t *testing.T) {
 		t.Fatalf("engine missing, manager holds %v", engineIDs(mgr))
 	}
 	wantDir := filepath.Join(d.projectDir, "memory", "wechat-acct1")
+	// The canonical prompt no longer bakes memory in; the daemon wiring is
+	// observable through the refresh path — the refresher's build resolves
+	// the per-engine override and the refresh injects it.
+	if !vs.Engine.RefreshContext() {
+		t.Fatal("daemon-mode engine has no refresher wired")
+	}
 	if !strings.Contains(vs.Engine.SystemPrompt(), wantDir) {
 		t.Errorf("daemon-mode system prompt must carry the per-engine memory dir %q", wantDir)
 	}
@@ -231,6 +237,52 @@ func TestStartWeChatConnector_DaemonModePinsMemoryDir(t *testing.T) {
 		if ms != nil {
 			ms.Close()
 		}
+	}
+}
+
+// The daemon refresher's inputs must carry the connector's workingDir: the
+// refreshed runtime block names the workspace the engine actually runs in —
+// a dropped WorkingDir builds from "" and the refreshed prompt silently
+// loses the workspace line (the paired canonical installed at wiring time
+// still has it, so only the refresh path catches the drop).
+func TestStartWeChatConnector_DaemonRefreshCarriesWorkspace(t *testing.T) {
+	projectDir := t.TempDir()
+	store, err := short.NewStore(filepath.Join(projectDir, "test.db"))
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	mgr := engine.NewEngineManager()
+	d, mediaStores := wechatDeps(t, mgr, store, true)
+	t.Cleanup(func() {
+		for _, ms := range *mediaStores {
+			if ms != nil {
+				ms.Close()
+			}
+		}
+	})
+	const marker = "WECHAT-DAEMON-WS-CLAUDE-MD"
+	if err := os.WriteFile(filepath.Join(d.workingDir, "CLAUDE.md"), []byte(marker), 0o644); err != nil {
+		t.Fatalf("write CLAUDE.md: %v", err)
+	}
+	if err := startWeChatConnector(d); err != nil {
+		t.Fatalf("startWeChatConnector (daemon): %v", err)
+	}
+	vs := mgr.Get("wechat-acct1")
+	if vs == nil || vs.Engine == nil {
+		t.Fatalf("engine missing, manager holds %v", engineIDs(mgr))
+	}
+	if !vs.Engine.RefreshContext() {
+		t.Fatal("daemon-mode engine has no refresher wired")
+	}
+	if sp := vs.Engine.SystemPrompt(); !strings.Contains(sp, "workspace="+d.workingDir) {
+		t.Errorf("refreshed prompt lacks workspace=%s — the refresh inputs dropped the connector's working dir:\n%.200s", d.workingDir, sp)
+	}
+	// The user-context half still reads the connector's dir, so the refresh
+	// is proven live by the marker, not vacuously green.
+	if !strings.Contains(dumpText(vs.Engine.DumpAPIRequest()), marker) {
+		t.Error("the refresh dropped the user-context half: CLAUDE.md no longer reaches the request")
 	}
 }
 

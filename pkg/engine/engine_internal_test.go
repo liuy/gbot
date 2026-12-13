@@ -7004,7 +7004,7 @@ func TestAbort_CancelsProcessAttachmentsAfterQueryEnds(t *testing.T) {
 		Mode:     types.ItemModeJob,
 		Priority: types.PriorityLater,
 	})
-	eng.systemPrompt = "test"
+	eng.SetSystemPrompt("test")
 
 	// Start a query — will complete, then startProcessAttachmentsIfIdle fires
 	ctx := context.Background()
@@ -7136,7 +7136,7 @@ func TestAbort_DuringTool_QueuedMessageSurvivesInHistory(t *testing.T) {
 		Dispatcher: dispatcher,
 	})
 	defer eng.Close()
-	eng.systemPrompt = "test"
+	eng.SetSystemPrompt("test")
 
 	ctx := context.Background()
 	eng.Query(ctx, "run bash", "test")
@@ -9707,7 +9707,7 @@ func TestRunForkedQuery_BlocksConcurrentProcessAttachments(t *testing.T) {
 		Dispatcher: md,
 	})
 	t.Cleanup(func() { eng.Close() })
-	eng.systemPrompt = `{"role":"system","content":"test"}`
+	eng.SetSystemPrompt(`{"role":"system","content":"test"}`)
 
 	// Pre-fill the stream with a complete response so the turn loop finishes
 	// cleanly after we unblock. The goroutine will block on reading from streamCh
@@ -9722,7 +9722,7 @@ func TestRunForkedQuery_BlocksConcurrentProcessAttachments(t *testing.T) {
 		{ID: "msg1", Role: types.RoleUser, Content: []types.ContentBlock{types.NewTextBlock("do it")}},
 	}
 	go func() {
-		result := eng.RunForkedQuery(ctx, msgs, eng.systemPrompt)
+		result := eng.RunForkedQuery(ctx, msgs, eng.SystemPrompt())
 		done <- result
 	}()
 
@@ -9786,14 +9786,14 @@ func TestSyncQuery_BlocksConcurrentProcessAttachments(t *testing.T) {
 		Dispatcher: md,
 	})
 	t.Cleanup(func() { eng.Close() })
-	eng.systemPrompt = `{"role":"system","content":"test"}`
+	eng.SetSystemPrompt(`{"role":"system","content":"test"}`)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
 	done := make(chan QueryResult, 1)
 	go func() {
-		result := eng.syncQuery(ctx, "hello", eng.systemPrompt)
+		result := eng.syncQuery(ctx, "hello", eng.SystemPrompt())
 		done <- result
 	}()
 

@@ -172,15 +172,37 @@ func startWeChatConnector(d startWeChatDeps) error {
 		memDir := filepath.Join(d.projectDir, "memory", engineID)
 		wcEng.SetMemoryDir(memDir)
 		env := d.env.Load()
-		wcEng.SetSystemPrompt(ctxbuild.BuildSystemPrompt(d.workingDir, d.projectDir, env.ToolPrompts, env.SkillListing, memDir))
+		wcEng.SetSystemPromptSpec(ctxbuild.BuildSystemPromptSpec(d.workingDir, d.projectDir, env.ToolPrompts, env.SkillListing, memDir))
 		// The refresher must match the prompt it is paired with (memoryDir
 		// override) and must read the holder at call time, so a config
-		// reload's env swap lands on the next compaction refresh.
-		wcEng.SetContextRefresher(func() (string, map[string]string) {
-			e := d.env.Load()
-			return ctxbuild.BuildSystemPrompt(d.workingDir, d.projectDir, e.ToolPrompts, e.SkillListing, memDir),
-				ctxbuild.LoadContextFiles(d.workingDir)
-		})
+		// reload's env swap lands on the next compaction refresh. The memo
+		// skips the rebuild when the collected inputs are unchanged; memDir
+		// rides as a closure constant (RefreshInputs.MemoryDir, out of the
+		// signature) and reaches the built spec through FromInputs, so the
+		// cold-start promotion re-reads the same dir. No voice block — the
+		// wechat spec stays voiceless, matching the paired canonical above.
+		refreshMemo := ctxbuild.NewRefreshMemo(
+			func() ctxbuild.RefreshInputs {
+				e := d.env.Load()
+				g, p := ctxbuild.ContextFiles(d.workingDir)
+				return ctxbuild.RefreshInputs{
+					WorkingDir:   d.workingDir,
+					ProjectDir:   d.projectDir,
+					SkillListing: e.SkillListing,
+					MemoryDir:    memDir,
+					Runtime:      ctxbuild.CollectRuntimeInfo(d.workingDir),
+					Global:       g,
+					Project:      p,
+				}
+			},
+			func(in ctxbuild.RefreshInputs) (*ctxbuild.SystemPrompt, map[string]string) {
+				return ctxbuild.BuildSystemPromptSpecFromInputs(in), ctxbuild.LoadContextFilesFrom(in.Global, in.Project)
+			},
+		)
+		wcEng.SetContextRefresher(refreshMemo.Refresh)
+		// Daemon boot is cache-cold: promote fresh memory onto the paired
+		// canonical so the account's first message carries its own index.
+		wcEng.PromoteTurnPrompt()
 	}
 	// Capture the media cache for shutdown teardown (the cache owns its
 	// cleanup goroutine; main must Close() it to stop that goroutine).

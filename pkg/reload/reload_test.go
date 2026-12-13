@@ -546,9 +546,9 @@ func newReloadEngine(t *testing.T, env *reloadTestEnv) *engine.Engine {
 		WorkingDir: env.work,
 	})
 	holder := env.holder
-	eng.SetContextRefresher(func() (string, map[string]string) {
+	eng.SetContextRefresher(func() (*ctxbuild.SystemPrompt, map[string]string) {
 		e := holder.Load()
-		return ctxbuild.BuildSystemPrompt(env.work, env.work, e.ToolPrompts, e.SkillListing, ""),
+		return ctxbuild.BuildSystemPromptSpec(env.work, env.work, e.ToolPrompts, e.SkillListing, ""),
 			ctxbuild.LoadContextFiles(env.work)
 	})
 	return eng
@@ -597,6 +597,39 @@ func TestReload_RefreshesEngineContext(t *testing.T) {
 	}
 	if strings.Contains(ctxText.String(), sentinelA) {
 		t.Errorf("engine context after reload must drop pre-reload sentinel %s; got %.300s", sentinelA, ctxText.String())
+	}
+}
+
+// The prompt row is the mid-session freshness signal: engines re-read memory
+// only at cache-cold moments, so a MEMORY.md-only edit must flip the
+// "MEMORY.md · CLAUDE.md" row (and PromptChanged) — it is the row's whole
+// job to tell the user the reload button is the way to pick the edit up.
+func TestReload_MemoryOnlyEditFlipsPromptRow(t *testing.T) {
+	env := newReloadTestEnv(t, settingsA)
+	memDir := ctxbuild.MemoryDirFor(nil, env.work)
+	memoryMd := filepath.Join(memDir, "MEMORY.md")
+	writeFileT(t, memoryMd, "# Memory\n\n- [A](a.md) — RELOAD-MEM-V1-49d6\n")
+	eng := newReloadEngine(t, env)
+	env.engineMgr.Add(&engine.EngineViewState{Engine: eng, ID: "main", Name: "Main"})
+	o := env.orchestrator()
+	writeFileT(t, memoryMd, "# Memory\n\n- [A](a.md) — RELOAD-MEM-V2-50e7\n")
+	rep := o.Reload(context.Background())
+	if !rep.Applied {
+		t.Fatalf("reload must apply: %q", rep.Err)
+	}
+	if !rep.PromptChanged {
+		t.Error("PromptChanged must be true after a MEMORY.md-only edit — the row is the mid-session freshness signal")
+	}
+	if row := promptRow(t, rep); row.Status != StatusReloaded {
+		t.Errorf("prompt row status = %q, want reloaded on a MEMORY.md-only edit", row.Status)
+	}
+	// The reload itself is what carries the edit: Phase 4's RefreshContext
+	// re-inserts the fresh index into the live engine.
+	if rep.EnginesRefreshed != 1 {
+		t.Errorf("EnginesRefreshed = %d, want 1", rep.EnginesRefreshed)
+	}
+	if sp := eng.SystemPrompt(); !strings.Contains(sp, "RELOAD-MEM-V2-50e7") {
+		t.Errorf("engine prompt after reload lacks the edited memory index — the refresh must re-insert it; got %.300s", sp)
 	}
 }
 

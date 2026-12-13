@@ -2456,8 +2456,8 @@ func TestEngine_EnqueueAttachment_Concurrent(t *testing.T) {
 	wg.Wait()
 
 	// Now set systemPrompt and trigger processing deterministically.
-	eng.systemPrompt = "{}"
-	eng.ProcessAttachments(context.Background(), eng.systemPrompt)
+	eng.SetSystemPrompt("{}")
+	eng.ProcessAttachments(context.Background(), eng.SystemPrompt())
 
 	// Wait for auto-processing to complete.
 	select {
@@ -2504,7 +2504,7 @@ func TestEnqueueAttachment_AutoProcess_FullChain(t *testing.T) {
 		Dispatcher: ec,
 	})
 	t.Cleanup(func() { eng.Close() })
-	eng.systemPrompt = "you are helpful"
+	eng.SetSystemPrompt("you are helpful")
 
 	// Enqueue while idle - auto-process goroutine fires immediately
 	eng.EnqueueAttachment(types.QueuedItem{
@@ -2575,7 +2575,7 @@ func TestEnqueueAttachment_AutoProcess_NoFireDuringQuery(t *testing.T) {
 		Dispatcher: ec,
 	})
 	t.Cleanup(func() { eng.Close() })
-	eng.systemPrompt = "{}"
+	eng.SetSystemPrompt("{}")
 
 	// Must use Query() (goroutine), not syncQuery — the enqueue below must
 	// race a LIVE query, and syncQuery runs inline in the test goroutine.
@@ -2634,7 +2634,7 @@ func TestEnqueueAttachment_DeferCatchAfterQuery(t *testing.T) {
 	})
 
 	// Set systemPrompt so the defer will spawn processAttachments
-	eng.systemPrompt = "{}"
+	eng.SetSystemPrompt("{}")
 
 	// Run a text-only query (no tool use -> no turn boundary DrainByPriority).
 	// Attachment stays in queue during the entire query.
@@ -2679,7 +2679,7 @@ func TestEnqueueAttachment_DuringProcessAttachments(t *testing.T) {
 	t.Cleanup(func() { eng.Close() })
 
 	// Set systemPrompt before any enqueue so auto-process can trigger
-	eng.systemPrompt = "{}"
+	eng.SetSystemPrompt("{}")
 
 	// Enqueue first attachment - triggers auto-process
 	eng.EnqueueAttachment(types.QueuedItem{
@@ -2745,7 +2745,7 @@ func TestEnqueueAttachment_AutoProcess_PanicRecovery(t *testing.T) {
 		Dispatcher: ec,
 	})
 	t.Cleanup(func() { eng.Close() })
-	eng.systemPrompt = "{}"
+	eng.SetSystemPrompt("{}")
 
 	// First enqueue - triggers auto-process
 	eng.EnqueueAttachment(types.QueuedItem{
@@ -6357,7 +6357,7 @@ func TestTurnBoundaryPromptLandsBeforeNotification(t *testing.T) {
 		Dispatcher: ec,
 	})
 	t.Cleanup(func() { eng.Close() })
-	eng.systemPrompt = "{}"
+	eng.SetSystemPrompt("{}")
 
 	eng.Query(context.Background(), "test", "")
 

@@ -464,15 +464,44 @@ func Start(opts Options) (*Instance, error) {
 	// on the first voice turn of a long session, landing on the voice
 	// first-response latency. The block keys off the per-message [voice]
 	// marker prefix instead, so presence is behaviorally free.
-	buildSystemPrompt := func() string {
-		return ctxbuild.AppendVoiceBlock(ctxbuild.BuildSystemPrompt(workingDir, projectDir, toolPrompts, skillListing, ""))
+	buildSystemPrompt := func() *ctxbuild.SystemPrompt {
+		return ctxbuild.BuildSystemPromptSpec(workingDir, projectDir, toolPrompts, skillListing, "").WithVoiceBlock()
 	}
-	refreshContext := func() (string, map[string]string) {
-		env := holder.Load()
-		return ctxbuild.AppendVoiceBlock(ctxbuild.BuildSystemPrompt(workingDir, projectDir, env.ToolPrompts, env.SkillListing, "")),
-			ctxbuild.LoadContextFiles(workingDir)
-	}
+	// The signature-gated rebuild: the memo collects the rebuild's real
+	// inputs (env skill listing, runtime snapshot, context files), skips the
+	// build when the serialized inputs are unchanged, and serializes
+	// concurrent refreshes. toolPrompts never enter — they are never
+	// rendered. MemoryDir stays "" (no TUI override): the built spec resolves
+	// the workingDir-derived default, the same dir the cold-moment promotions
+	// re-read.
+	refreshMemo := ctxbuild.NewRefreshMemo(
+		func() ctxbuild.RefreshInputs {
+			env := holder.Load()
+			g, p := ctxbuild.ContextFiles(workingDir)
+			return ctxbuild.RefreshInputs{
+				WorkingDir:   workingDir,
+				ProjectDir:   projectDir,
+				SkillListing: env.SkillListing,
+				MemoryDir:    "",
+				Runtime:      ctxbuild.CollectRuntimeInfo(workingDir),
+				Global:       g,
+				Project:      p,
+			}
+		},
+		func(in ctxbuild.RefreshInputs) (*ctxbuild.SystemPrompt, map[string]string) {
+			return ctxbuild.BuildSystemPromptSpecFromInputs(in).WithVoiceBlock(),
+				ctxbuild.LoadContextFilesFrom(in.Global, in.Project)
+		},
+	)
+	refreshContext := refreshMemo.Refresh
 	systemPrompt := buildSystemPrompt()
+	// This pre-read mirrors the engine's real boot install: the factory below
+	// promotes fresh memory onto the canonical at creation (boot is
+	// cache-cold), and the same bytes land here to seed the TUI meter — the
+	// primary engine may not exist yet, so the value is built directly.
+	if inj, ok := ctxbuild.ReadMemoryInjection(ctxbuild.MemoryDirFor(systemPrompt, workingDir)); ok {
+		systemPrompt = systemPrompt.WithMemoryBlock(inj)
+	}
 
 	engineFactory := func(id, name, providerName, modelArg string) (*engine.Engine, *tui.TUIHandler, error) {
 		env := holder.Load()
@@ -571,12 +600,18 @@ func Start(opts Options) (*Instance, error) {
 		// connector's engines ("wechat-<account>") are text channels — the
 		// daemon-mode bare reset in wechat.go never runs under TUI, so the
 		// wrap itself must skip them here.
-		if base := ctxbuild.BuildSystemPrompt(workingDir, projectDir, env.ToolPrompts, env.SkillListing, ""); strings.HasPrefix(id, "wechat-") {
-			newEng.SetSystemPrompt(base)
+		baseSpec := ctxbuild.BuildSystemPromptSpec(workingDir, projectDir, env.ToolPrompts, env.SkillListing, "")
+		if strings.HasPrefix(id, "wechat-") {
+			newEng.SetSystemPromptSpec(baseSpec)
 		} else {
-			newEng.SetSystemPrompt(ctxbuild.AppendVoiceBlock(base))
+			newEng.SetSystemPromptSpec(baseSpec.WithVoiceBlock())
 		}
 		newEng.SetContextRefresher(refreshContext)
+		// Boot is cache-cold: the canonical installed above carries no memory
+		// block, and with no per-query re-read the first request would send a
+		// memoryless prompt until a compaction or reload. Promote once here so
+		// the effective prompt matches the meter baseline built above.
+		newEng.PromoteTurnPrompt()
 		newEng.SetSkillListing(env.SkillListing)
 		newEng.SetAgentDefs(agent.ListAgentDefinitions())
 		newEng.SetSharedDeps(&deps)
@@ -933,7 +968,7 @@ func Start(opts Options) (*Instance, error) {
 		Provider:           provider,
 		Model:              model,
 		PrimaryProviderCfg: primaryProviderCfg,
-		SystemPrompt:       systemPrompt,
+		SystemPrompt:       systemPrompt.Flatten(),
 		SkillListing:       skillListing,
 		ToolPrompts:        toolPrompts,
 		MainRefs:           &mainRefs,

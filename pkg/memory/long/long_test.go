@@ -529,6 +529,33 @@ func TestBuildMemoryPrompt_Disabled(t *testing.T) {
 	if prompt != "" {
 		t.Errorf("expected empty prompt when disabled, got %q", prompt)
 	}
+	if dirPrompt := BuildMemoryPromptDir(t.TempDir()); dirPrompt != "" {
+		t.Errorf("expected empty dir prompt when disabled, got %q", dirPrompt)
+	}
+}
+
+// The dir-scoped form must be the resolving wrapper's assembly body: same
+// bytes for the override dir, and same bytes through the workingDir-derived
+// default when no override is carried.
+func TestBuildMemoryPromptDir_EqualsBuildMemoryPrompt(t *testing.T) {
+	t.Setenv("GBOT_AUTO_MEMORY_ENABLED", "1")
+	setTempHome(t)
+	workingDir := t.TempDir()
+	override := t.TempDir()
+	if err := os.MkdirAll(override, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(override, EntrypointName), []byte("# Memory\n\n- [A](a.md) — hook\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if got, want := BuildMemoryPrompt(workingDir, override), BuildMemoryPromptDir(override); got != want {
+		t.Errorf("override dir: BuildMemoryPrompt = %d bytes, BuildMemoryPromptDir = %d bytes, want identical", len(got), len(want))
+	}
+	defDir := GetMemoryPath(workingDir)
+	if got, want := BuildMemoryPrompt(workingDir, ""), BuildMemoryPromptDir(defDir); got != want {
+		t.Errorf("default dir: BuildMemoryPrompt = %d bytes, BuildMemoryPromptDir = %d bytes, want identical", len(got), len(want))
+	}
 }
 
 func TestBuildMemoryPrompt_EmptyDir(t *testing.T) {

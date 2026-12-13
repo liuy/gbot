@@ -11,14 +11,12 @@ import (
 	"encoding/json"
 	"maps"
 	"math"
-	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
 
 	"github.com/liuy/gbot/pkg/context"
 	"github.com/liuy/gbot/pkg/mcp"
-	"github.com/liuy/gbot/pkg/memory/long"
 	"github.com/liuy/gbot/pkg/tool"
 	agenttool "github.com/liuy/gbot/pkg/tool/agent"
 	"github.com/liuy/gbot/pkg/types"
@@ -205,11 +203,12 @@ func (e *Engine) ContextBreakdown() *ContextBreakdown {
 	// Read the field directly: this function already holds e.mu.RLock and
 	// Go's RWMutex forbids recursive RLock (a queued writer between the two
 	// acquisitions would deadlock).
-	workingDir := e.workingDir
-	memoryDir := e.memoryDir
 	skillListing := e.skillListing
 	agentDefs := agentDefsClone(e.agentDefs)
-	systemPromptRaw := e.systemPrompt
+	// The spec is immutable: the pointer read under the lock stays a valid
+	// snapshot after release — a concurrent swap installs a different spec,
+	// never rewrites this one.
+	spec := e.systemPrompt
 	mcpReg := e.mcpRegistry
 	model := e.model
 	modalities := e.inputModalities
@@ -232,54 +231,26 @@ func (e *Engine) ContextBreakdown() *ContextBreakdown {
 	freeTokens := contextWindow - totalExact
 	reserved := min(computeReservedTokens(contextWindow, maxTokens), max(freeTokens, 0))
 
-	// Compute expensive data once, shared by estimates and details. The
-	// typed-memory section is extracted from the raw prompt itself — the
-	// bytes Build actually wrote — so the strip and the MemoryFiles bucket
-	// are consistent by construction even after mid-session MEMORY.md edits.
-	// Recomputing from disk drifts the moment the file changes: the fresh
-	// text no longer matches the prompt, the strip below turns into a no-op,
-	// and the memory bytes land in both "System prompt" and "Memory files".
-	memPrompt := extractMemorySection(systemPromptRaw)
-	if memPrompt == "" {
-		// No typed-memory segment in the raw prompt — a stale prompt built
-		// before memory was enabled, or a hand-set system prompt. Fall back
-		// to the disk recompute, which returns "" when memory is disabled
-		// (matching Build's own gate).
-		memPrompt = context.FormatMemoryPrompt(workingDir, memoryDir)
-	}
-	sections := e.estimateSystemPromptSections(systemPromptRaw, model, modalities, memPrompt)
-	breakdown.SystemPromptSections = e.buildSystemPromptSections(systemPromptRaw, model, modalities, memPrompt)
-	breakdown.MemorySections = e.buildMemorySections(memPrompt)
-	// The system prompt injects the typed-memory prompt (builder.go), not
-	// every memory file's contents — estimating the full file list here
-	// overstated this bucket ~4x and squeezed the message bucket. No legacy
-	// fallback is needed: BuildMemoryPrompt returns "" exactly when
-	// IsAutoMemoryEnabled is false, and LoadMemoryFiles returns nil under
-	// that same gate, so the legacy path could only ever produce nil.
-	var memFiles []context.MemoryFile
-	if memPrompt != "" {
-		memDir := memoryDir
-		if memDir == "" {
-			memDir = long.GetMemoryPath(workingDir)
-		}
-		memFiles = []context.MemoryFile{{
-			Path:    filepath.Join(memDir, long.EntrypointName),
-			Content: memPrompt,
-		}}
-	}
-
+	// Structure consumption replaces text archaeology: the spec carries the
+	// blocks Build actually wrote and the sources registered at birth, so the
+	// breakdown claims them against the same blocks and derives the memory
+	// bucket from the claim — no marker scan, no disk recompute that drifts
+	// the moment MEMORY.md is edited mid-session. The whole pure-spec half is
+	// memoized (spec_estimate.go): same spec/model/modalities/ratios/SYSTEM/
+	// SOUL → the same value, zero recompute.
+	memo := e.specEstimate(spec, model, modalities)
 	estimates := e.estimateComponents(
-		sections, memFiles, toolsSnapshot, toolSearchSnap,
-		messages, mcpReg, reserved,
+		memo.baseTokens, memo.memoryTokens, toolsSnapshot, toolSearchSnap, mcpReg,
 	)
 
-	// Scale categories to sum to the full TotalTokens (API-reported actual
-	// usage). Reserved (Autocompact buffer) is part of free space, not
-	// used tokens, so it must not be subtracted from the scaling target.
-	scaled := scaleProportionally(estimates, totalExact)
+	// Fixed components keep their own estimates; Messages absorbs the
+	// residual (total − fixedSum, clamped at zero). Reserved (autocompact
+	// buffer) is part of free space, not used tokens, so it stays out of the
+	// residual target.
+	scaled := assignResidual(estimates, totalExact)
 
 	detailSlices := e.buildDetails(
-		memFiles, toolsSnapshot, toolSearchSnap,
+		memo.memFiles, toolsSnapshot, toolSearchSnap,
 		skillListing, agentDefs, messages, mcpReg,
 	)
 
@@ -292,6 +263,8 @@ func (e *Engine) ContextBreakdown() *ContextBreakdown {
 	// autocompact buffer (reserved is part of free, shown separately).
 	breakdown.Categories = buildCategories(scaled, freeTokens-reserved, reserved, contextWindow)
 	breakdown.GridRows = BuildGrid(breakdown.Categories, contextWindow)
+	breakdown.SystemPromptSections = memo.sysSections
+	breakdown.MemorySections = memo.memSections
 	breakdown.MCPToolsLoaded = detailSlices.mcpLoaded
 	breakdown.MCPToolsDeferred = detailSlices.mcpDeferred
 	breakdown.DeferredBuiltinTools = detailSlices.deferredBuiltin
@@ -322,24 +295,18 @@ type componentEstimates struct {
 	MemoryFiles      int
 	SystemTools      int
 	MCPLoaded        int
-	Messages         int
 }
 
 func (e *Engine) estimateComponents(
-	sections sysPromptSections,
-	memFiles []context.MemoryFile,
+	baseTokens int,
+	memoryTokens int,
 	toolsSnapshot map[string]tool.Tool,
 	toolSearchSnap *toolSearchState,
-	messages []types.Message,
 	mcpReg *mcp.Registry,
-	reserved int,
 ) componentEstimates {
 	est := componentEstimates{
-		SystemPromptBase: sections.base,
-	}
-
-	for _, f := range memFiles {
-		est.MemoryFiles += e.EstimateTokensCalibrated(f.Content)
+		SystemPromptBase: baseTokens,
+		MemoryFiles:      memoryTokens,
 	}
 
 	// 3. System tools (built-in, non-MCP).
@@ -348,65 +315,74 @@ func (e *Engine) estimateComponents(
 	// 4. MCP loaded tools.
 	est.MCPLoaded = e.estimateMCPLoadedTools(mcpReg)
 
-	// 5. Messages (breakdown + total).
-	total := 0
-	for i := range messages {
-		if messages[i].Role != types.RoleUser && messages[i].Role != types.RoleAssistant {
-			continue
-		}
-		// Attachments: count prompt + meta info as attachment tokens.
-		if messages[i].Attachment != nil {
-			attTokens := e.EstimateTokensCalibrated(messages[i].Attachment.Prompt)
-			total += attTokens
-		}
-		for _, block := range messages[i].Content {
-			t := e.tokenCountForBlock(block)
-			total += t
+	return est
+}
+
+// findClaimedMemorySource returns the first claimed memory source — block
+// index ascending, Start ascending within a block — or (zero, false) when no
+// memory source survived its claim (hand-set prompts, disabled memory, or a
+// rewritten block).
+func findClaimedMemorySource(claims context.PromptSourceClaims) (context.PromptSource, bool) {
+	blocks := slices.Sorted(maps.Keys(claims.ByBlock))
+	for _, block := range blocks {
+		for _, src := range claims.ByBlock[block] {
+			if src.Kind == context.BlockMemory {
+				return src, true
+			}
 		}
 	}
-	// Pad by 4/3 to match EstimateMessagesTokens.
-	est.Messages = int(math.Ceil(float64(total) * 4.0 / 3.0))
-
-	return est
+	return context.PromptSource{}, false
 }
 
 // estimateSystemPromptSections returns the base system prompt token estimate.
 // Source: analyzeContext.ts:289-298 — countSystemPromptSections
+//
+// The base bills every block's bytes except the spans claimed by memory
+// sources: the memory prompt carries its own "Memory files" category, and
+// estimating the full text would count those bytes twice. The span prefix
+// (the block's leading separator) stays in the base — a 2-byte residue,
+// under one estimate token. Left (unclaimed) sources are not carved: their
+// bytes stay in the generic bucket rather than gaining a fabricated
+// attribution.
 func (e *Engine) estimateSystemPromptSections(
-	systemPromptRaw string,
+	spec *context.SystemPrompt,
+	claims context.PromptSourceClaims,
 	model string,
 	modalities []string,
-	memPrompt string,
 ) sysPromptSections {
-	if systemPromptRaw == "" {
+	if spec == nil {
 		return sysPromptSections{}
 	}
 
-	// The typed-memory section carries its own category, so the base estimate
-	// strips its exact Build()-written spelling out of the raw prompt first —
-	// estimating the full raw text counts the same bytes twice (once as
-	// "System prompt", once as "Memory files"). The remainder keeps the
-	// template + SOUL + platform info + skills + runtime additions, which is
-	// what the merged "System prompt" category bills.
-	stripped := stripMemSection(systemPromptRaw, memPrompt)
+	var b strings.Builder
+	for i, block := range spec.Blocks {
+		text := block.Text
+		// Carve back-to-front so earlier spans' offsets stay valid; ByBlock
+		// lists sources Start-ascending. Malformed or stale spans clamp via
+		// ClampSpan — the same spelling the read side (SourceText) uses — so
+		// a partially-valid span carves exactly the bytes the memory bucket
+		// bills; skipping it whole would bill those bytes twice.
+		claimed := claims.ByBlock[i]
+		for _, src := range slices.Backward(claimed) {
+			start, end, ok := context.ClampSpan(src, len(text))
+			if !ok {
+				continue
+			}
+			text = text[:start] + text[end:]
+		}
+		b.WriteString(text)
+	}
 
 	// The request path (engine.go callLLM) hot-expands {{SYSTEM}}/{{SOUL}}/
 	// {{MODEL}} before the prompt reaches the API; estimating the stub form
-	// leaves those thousands of tokens invisible to every category, which
-	// scaleProportionally then smears into the other buckets.
-	systemText, _ := context.LoadSystemFile()
-	if systemText == "" {
-		systemText = context.DefaultBasePrompt()
-	}
-	stripped = strings.Replace(stripped, "{{SYSTEM}}", systemText, 1)
-	stripped = strings.Replace(stripped, "{{SOUL}}", context.SoulExpansion(), 1)
-	stripped = strings.Replace(stripped, "{{MODEL}}", model, 1)
-	if len(modalities) == 0 {
-		modalities = []string{"text"}
-	}
-	stripped = strings.Replace(stripped, "{{MODALITIES}}", strings.Join(modalities, "+"), 1)
-
-	return sysPromptSections{base: e.EstimateTokensCalibrated(stripped)}
+	// would leave those thousands of tokens invisible to the fixed System
+	// prompt bucket, and the shortfall rides the residual into the Messages
+	// bucket (Messages is total minus the fixed sum, so whatever the fixed
+	// half fails to bill lands there). The whole string is expanded in one
+	// pass — count=1 replacements mirror the wire, so a second stub
+	// occurrence is billed literally exactly as the request carries it.
+	base := context.ExpandRequestStubs(b.String(), model, modalities)
+	return sysPromptSections{base: e.EstimateTokensCalibrated(base)}
 }
 
 // estimateSystemTools sums the request entries (name + prompt + input schema
@@ -645,64 +621,26 @@ func attachmentBucket(att *types.Attachment) string {
 }
 
 // -----------------------------------------------------------------------
-// Proportional scaling
+// Residual assignment
 // -----------------------------------------------------------------------
 
 type scaledComponents map[string]int
 
-// scaleProportionally scales each estimate so the sum equals target.
-// Formula: scaled[i] = target × (estimate[i] / sumEstimate)
-// Returns nil if sumEstimate == 0 (caller should fall back to raw estimates).
-func scaleProportionally(est componentEstimates, target int) scaledComponents {
-	estimates := []struct {
-		name  string
-		value int
-	}{
-		{"System prompt", est.SystemPromptBase},
-		{"Memory files", est.MemoryFiles},
-		{"System tools", est.SystemTools},
-		{"MCP tools", est.MCPLoaded},
-		{"Messages", est.Messages},
+// assignResidual keeps every fixed component at its own estimate and puts
+// the residual (total − fixedSum) into Messages, clamped at zero. A negative
+// residual means the fixed estimates exceed the API-reported total — an
+// honest over-config is displayed as-is (Messages = 0, category sum above
+// total), never smeared back onto the fixed components: that would let the
+// proportional scaling return through the back door.
+func assignResidual(est componentEstimates, total int) scaledComponents {
+	fixedSum := est.SystemPromptBase + est.MemoryFiles + est.SystemTools + est.MCPLoaded
+	return scaledComponents{
+		"System prompt": est.SystemPromptBase,
+		"Memory files":  est.MemoryFiles,
+		"System tools":  est.SystemTools,
+		"MCP tools":     est.MCPLoaded,
+		"Messages":      max(total-fixedSum, 0),
 	}
-
-	sumEstimate := 0
-	for _, e := range estimates {
-		sumEstimate += e.value
-	}
-
-	if sumEstimate == 0 || target <= 0 {
-		// Cannot scale — return raw estimates as-is.
-		out := make(scaledComponents, len(estimates))
-		for _, e := range estimates {
-			out[e.name] = e.value
-		}
-		return out
-	}
-
-	out := make(scaledComponents, len(estimates))
-	allocated := 0
-	for _, e := range estimates {
-		scaled := int(math.Round(float64(target) * float64(e.value) / float64(sumEstimate)))
-		if e.value > 0 && scaled == 0 {
-			scaled = 1 // never drop a non-zero category entirely
-		}
-		out[e.name] = scaled
-		allocated += scaled
-	}
-	// Reconcile rounding: adjust the largest category by (target - allocated).
-	diff := target - allocated
-	if diff != 0 {
-		largest := estimates[0].name
-		largestVal := -1
-		for _, e := range estimates {
-			if e.value > largestVal {
-				largest = e.name
-				largestVal = e.value
-			}
-		}
-		out[largest] += diff
-	}
-	return out
 }
 
 // -----------------------------------------------------------------------
@@ -1095,39 +1033,6 @@ func (e *Engine) buildDetails(
 // -----------------------------------------------------------------------
 // Helpers
 // -----------------------------------------------------------------------
-
-// extractMemorySection pulls the typed-memory segment back out of the raw
-// system prompt. Build writes it as "\n\n" + FormatMemoryPrompt(...) and the
-// segment starts with the "# auto memory" heading, so it runs from that
-// heading to the next section boundary or the end of the prompt. The
-// boundaries are the exact spellings the production assembly writes after the
-// memory section — Build's skills header and AppendVoiceBlock's tail — not a
-// generic "\n\n# " heading match: MEMORY.md content routinely carries level-1
-// headings of its own ("# Memory"), which a heading-level boundary would cut
-// the segment at. The returned text is the segment without the leading
-// "\n\n", i.e. exactly the string Build passed to WriteString, which is why
-// the strip and the MemoryFiles estimate can share it byte for byte. Returns
-// "" when the prompt carries no typed-memory segment.
-func extractMemorySection(raw string) string {
-	const marker = "\n\n# auto memory"
-	start := strings.Index(raw, marker)
-	if start < 0 {
-		return ""
-	}
-	rest := raw[start+len("\n\n"):]
-	end := len(rest)
-	for _, boundary := range []string{
-		"\n\n## Available Skills",
-		"\n\n" + context.VoicePromptBlock,
-	} {
-		// Cut against the not-yet-clamped window: an absent boundary
-		// returns the window itself, so end stays put with no found-flag
-		// to get wrong.
-		before, _, _ := strings.Cut(rest[:end], boundary)
-		end = len(before)
-	}
-	return rest[:end]
-}
 
 func computeReservedTokens(contextWindow, maxTokens int) int {
 	if contextWindow <= 0 {

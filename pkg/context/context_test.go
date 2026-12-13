@@ -125,7 +125,11 @@ func TestPinBuildSystemPrompt_Memory(t *testing.T) {
 	t.Setenv("GBOT_AUTO_MEMORY_ENABLED", "1")
 	mem := t.TempDir()
 	pinWrite(t, filepath.Join(mem, "MEMORY.md"), "pin memory body")
-	out := BuildSystemPrompt(t.TempDir(), t.TempDir(), nil, "", mem)
+	inj, ok := ReadMemoryInjection(mem)
+	if !ok {
+		t.Fatal("ReadMemoryInjection returned false; typed memory must be enabled")
+	}
+	out := BuildSystemPromptSpec(t.TempDir(), t.TempDir(), nil, "", mem).WithMemoryBlock(inj).Flatten()
 	if !strings.Contains(out, "pin memory body") {
 		t.Errorf("BuildSystemPrompt lacks the memory file content:\n%.300s", out)
 	}

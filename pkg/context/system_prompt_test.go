@@ -29,7 +29,8 @@ func TestBuildSystemPrompt_Wiring(t *testing.T) {
 	}
 }
 
-// The memory directory override must reach the typed-memory prompt.
+// The memory directory override must reach the typed-memory prompt — the
+// injection read and the spec's MemoryDir must both point at it.
 func TestBuildSystemPrompt_TypedMemoryUsesOverride(t *testing.T) {
 	setTempHome(t)
 	workingDir := t.TempDir()
@@ -41,13 +42,21 @@ func TestBuildSystemPrompt_TypedMemoryUsesOverride(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	got := context.BuildSystemPrompt(workingDir, "", nil, "", override)
+	inj, ok := context.ReadMemoryInjection(override)
+	if !ok {
+		t.Fatal("ReadMemoryInjection returned false; typed memory must be enabled")
+	}
+	spec := context.BuildSystemPromptSpec(workingDir, "", nil, "", override)
+	got := spec.WithMemoryBlock(inj).Flatten()
 	typed := long.BuildMemoryPrompt(workingDir, override)
 	if typed == "" {
 		t.Fatal("expected a typed-memory prompt from the override dir")
 	}
 	if !strings.Contains(got, typed) {
 		t.Errorf("prompt must embed the typed-memory section for the override dir; tail=%q", tail(got, 200))
+	}
+	if spec.MemoryDir != override {
+		t.Errorf("spec.MemoryDir = %q, want the override %q — the cold-moment promotion re-reads it", spec.MemoryDir, override)
 	}
 }
 

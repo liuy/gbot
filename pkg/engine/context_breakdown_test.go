@@ -65,9 +65,11 @@ func TestContextBreakdown_EmptyWhenNoAPICall(t *testing.T) {
 	}
 }
 
-// TestContextBreakdown_ProportionalSumsToTotal verifies that after
-// proportional scaling, all categories sum to totalExact.
-func TestContextBreakdown_ProportionalSumsToTotal(t *testing.T) {
+// TestContextBreakdown_ResidualSumsToTotal verifies that with the residual
+// assignment, all categories sum to the context window (content + reserved +
+// free) — content categories sum to TotalTokens exactly when the fixed sum
+// does not exceed it.
+func TestContextBreakdown_ResidualSumsToTotal(t *testing.T) {
 	e := newTestEngineForBreakdown(t)
 	e.SetSystemPrompt("You are a test assistant.")
 	e.SetSkillListing("test-skill: a test")
@@ -171,49 +173,41 @@ func TestContextBreakdown_ReservedAtEnd(t *testing.T) {
 	}
 }
 
-// TestScaleProportionally_BasicMath verifies the scaling math.
-func TestScaleProportionally_BasicMath(t *testing.T) {
+// assignResidual is the exact math of the pie: fixed components keep their
+// own estimates, Messages takes total − fixedSum clamped at zero.
+func TestAssignResidual_ExactMap(t *testing.T) {
+	t.Parallel()
 	est := componentEstimates{
-		SystemPromptBase: 1000,
+		SystemPromptBase: 1_000,
 		MemoryFiles:      500,
-		Messages:         2000,
+		SystemTools:      300,
+		MCPLoaded:        200,
 	}
-	out := scaleProportionally(est, 70_000)
-	sum := 0
-	for _, v := range out {
-		sum += v
+	got := scaledSig(assignResidual(est, 10_000))
+	want := []string{
+		"System prompt=1000", "Memory files=500",
+		"System tools=300", "MCP tools=200", "Messages=8000",
 	}
-	if sum != 70_000 {
-		t.Errorf("scaled sum = %d, want 70000", sum)
-	}
-}
-
-// TestScaleProportionally_ZeroSum verifies the guard when sumEstimate == 0.
-func TestScaleProportionally_ZeroSum(t *testing.T) {
-	est := componentEstimates{}
-	out := scaleProportionally(est, 1000)
-	for k, v := range out {
-		if v != 0 {
-			t.Errorf("expected zero for %s, got %d", k, v)
-		}
+	if !slices.Equal(got, want) {
+		t.Errorf("assigned = %v, want %v", got, want)
 	}
 }
 
-// TestScaleProportionally_RoundingReconciliation verifies the sum is preserved.
-func TestScaleProportionally_RoundingReconciliation(t *testing.T) {
+// A negative residual clamps Messages to zero; the fixed components are
+// never scaled down to absorb the overage.
+func TestAssignResidual_NegativeResidualClampsToZero(t *testing.T) {
+	t.Parallel()
 	est := componentEstimates{
-		SystemPromptBase: 333,
-		MemoryFiles:      333,
-		Messages:         334,
+		SystemPromptBase: 1_000,
+		MemoryFiles:      500,
 	}
-	target := 100
-	out := scaleProportionally(est, target)
-	sum := 0
-	for _, v := range out {
-		sum += v
+	got := scaledSig(assignResidual(est, 600))
+	want := []string{
+		"System prompt=1000", "Memory files=500",
+		"System tools=0", "MCP tools=0", "Messages=0",
 	}
-	if sum != target {
-		t.Errorf("rounding reconciliation failed: sum=%d, want %d", sum, target)
+	if !slices.Equal(got, want) {
+		t.Errorf("assigned = %v, want %v (fixed kept, messages clamped)", got, want)
 	}
 }
 
@@ -312,13 +306,17 @@ func TestContextBreakdown_PercentagesSumTo100(t *testing.T) {
 // stable semantic ID for wui-side i18n. Every entry in the fixture's expected
 // set must actually emit, otherwise its ID mapping goes untested.
 func TestContextBreakdown_CategoryIDs(t *testing.T) {
+	t.Setenv("GBOT_AUTO_MEMORY_ENABLED", "1")
 	memDir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(memDir, "notes.md"), []byte("some durable memory notes"), 0o644); err != nil {
-		t.Fatalf("create memory file: %v", err)
+	if err := os.WriteFile(filepath.Join(memDir, "MEMORY.md"), []byte("# Memory\n\n- [Note](notes.md) — some durable memory notes\n"), 0o644); err != nil {
+		t.Fatalf("create MEMORY.md: %v", err)
 	}
 	e := newTestEngineForBreakdown(t)
-	e.SetMemoryDir(memDir)
-	e.SetSystemPrompt("You are a test assistant.")
+	inj, ok := context.ReadMemoryInjection(memDir)
+	if !ok {
+		t.Fatal("ReadMemoryInjection returned false; typed memory must be enabled")
+	}
+	e.SetSystemPromptSpec(context.BuildSystemPromptSpec(e.workingDir, e.projectDir, nil, "test-skill: a test", memDir).WithMemoryBlock(inj))
 	e.SetSkillListing("test-skill: a test")
 	e.SetAgentDefs([]*types.AgentDefinition{
 		{AgentType: "TestAgent", WhenToUse: "test use"},
@@ -381,10 +379,16 @@ func TestContextBreakdown_CategoryIDs(t *testing.T) {
 // list is exactly the six merged categories plus the always-emitted
 // free/reserved slices — with every input source active at once.
 func TestContextBreakdown_MergedCategoriesExactlySix(t *testing.T) {
+	t.Setenv("GBOT_AUTO_MEMORY_ENABLED", "1")
 	e := newTestEngineForBreakdown(t)
-	// Memory section pinned into the raw prompt so "Memory files" is nonzero
-	// without disk state.
-	e.SetSystemPrompt("You are a test assistant.\n\n# auto memory\n\nmemory section body")
+	// The memory source rides in the injected block so "Memory files" is
+	// nonzero — attributed at injection, not fabricated from disk state.
+	memDir := t.TempDir()
+	inj, ok := context.ReadMemoryInjection(memDir)
+	if !ok {
+		t.Fatal("ReadMemoryInjection returned false; typed memory must be enabled")
+	}
+	e.SetSystemPromptSpec(context.BuildSystemPromptSpec(e.workingDir, e.projectDir, nil, "test-skill: a test", memDir).WithMemoryBlock(inj))
 	e.SetSkillListing("test-skill: a test")
 	e.SetAgentDefs([]*types.AgentDefinition{
 		{AgentType: "TestAgent", WhenToUse: "test use"},
@@ -510,7 +514,8 @@ func TestContextBreakdown_SystemToolsBillsAgentFullEntry(t *testing.T) {
 
 // "Tool prompts" merged into "System tools": the merged category bills each
 // built-in's full request entry (name + Prompt + schema), so a prompt-heavy
-// tool must make "System tools" — not a separate prompt category — dominate.
+// tool must make "System tools" — not a separate prompt category — carry the
+// bytes, at the tool's own estimate (fixed components are never rescaled).
 func TestContextBreakdown_NoToolPromptsCategory(t *testing.T) {
 	e := newTestEngineForBreakdown(t)
 	e.SetSystemPrompt("x")
@@ -538,9 +543,8 @@ func TestContextBreakdown_NoToolPromptsCategory(t *testing.T) {
 	if messages < 0 {
 		t.Fatal(`"Messages" category not emitted`)
 	}
-	if systemTools <= messages {
-		t.Errorf("System tools = %d, Messages = %d; a prompt-heavy tool must make the merged System tools category dominate",
-			systemTools, messages)
+	if want := e.estimateSingleTool(e.tools["Bash"]); systemTools != want {
+		t.Errorf("System tools = %d, want %d — the prompt-heavy tool's full request entry at its own estimate", systemTools, want)
 	}
 }
 
@@ -1204,19 +1208,22 @@ func TestContextBreakdown_BuildDetails_MultipleToolCallsAllKept(t *testing.T) {
 func TestEstimateSystemPromptSections_UsesRawSystemPrompt(t *testing.T) {
 	t.Parallel()
 	raw := strings.Repeat("word ", 500) // ~500 tokens
-	sections := (&Engine{}).estimateSystemPromptSections(raw, "", nil, "")
+	spec := context.LiteralSystemPrompt(raw)
+	claims := context.ClaimPromptSources(spec.BlockTexts(), spec)
+	sections := (&Engine{}).estimateSystemPromptSections(spec, claims, "", nil)
 	if sections.base < 400 {
 		t.Errorf("base tokens = %d, want >= 400 (raw systemPrompt has ~500 tokens)", sections.base)
 	}
 }
 
-// TestContextBreakdown_ScaledCategoriesSumToTotalExact verifies that the
-// scaled (non-free, non-reserved) categories sum to TotalTokens — the
-// API-reported actual usage. Autocompact buffer (reserved) is part of
-// free space, not part of used tokens.
-func TestContextBreakdown_ScaledCategoriesSumToTotalExact(t *testing.T) {
+// TestContextBreakdown_ResidualSumsToTotalExact verifies that the content
+// (non-free, non-reserved) categories sum to TotalTokens — the API-reported
+// actual usage — with Messages carrying the exact residual. Autocompact
+// buffer (reserved) is part of free space, not part of used tokens.
+func TestContextBreakdown_ResidualSumsToTotalExact(t *testing.T) {
 	e := newTestEngineForBreakdown(t)
-	e.systemPrompt = strings.Repeat("word ", 1000)
+	spec := context.LiteralSystemPrompt(strings.Repeat("word ", 1000))
+	e.SetSystemPromptSpec(spec)
 	e.ContextTokens = 50_000
 
 	bd := e.ContextBreakdown()
@@ -1224,22 +1231,37 @@ func TestContextBreakdown_ScaledCategoriesSumToTotalExact(t *testing.T) {
 		t.Fatalf("TotalTokens = %d, want 50000", bd.TotalTokens)
 	}
 
-	scaledSum := 0
+	contentSum := 0
 	freeSum := 0
 	for _, c := range bd.Categories {
 		if c.IsFree || c.IsReserved {
 			freeSum += c.Tokens
 		} else {
-			scaledSum += c.Tokens
+			contentSum += c.Tokens
 		}
 	}
-	if scaledSum != bd.TotalTokens {
-		t.Errorf("scaled categories sum = %d, want %d (TotalTokens = used). reserved is leaking into used.",
-			scaledSum, bd.TotalTokens)
+	if contentSum != bd.TotalTokens {
+		t.Errorf("content categories sum = %d, want %d (TotalTokens = used). reserved is leaking into used.",
+			contentSum, bd.TotalTokens)
 	}
 	window := e.autoCompactConfig.ContextWindow
 	if freeSum != window-bd.TotalTokens {
 		t.Errorf("free+reserved sum = %d, want %d (contextWindow - TotalTokens)", freeSum, window-bd.TotalTokens)
+	}
+	// The residual lands in Messages precisely: the fixed estimate here is
+	// the expanded literal's token count, and nothing else is nonzero.
+	fixed := 0
+	for _, c := range bd.Categories {
+		if !c.IsFree && !c.IsReserved && c.Name != "Messages" {
+			fixed += c.Tokens
+		}
+	}
+	msgs, ok := categoryByName(bd.Categories, "Messages")
+	if !ok {
+		t.Fatalf("category %q missing from the breakdown", "Messages")
+	}
+	if msgs.Tokens != bd.TotalTokens-fixed {
+		t.Errorf("Messages = %d, want the exact residual %d (fixed %d)", msgs.Tokens, bd.TotalTokens-fixed, fixed)
 	}
 }
 
@@ -1287,10 +1309,10 @@ func TestMessageBreakdown_CompactSummaryNotUserText(t *testing.T) {
 
 // With a MEMORY.md index the system prompt injects the typed-memory prompt,
 // not each memory file's contents — the breakdown must estimate what is
-// actually injected.
+// actually injected. The spec registers the memory source at birth, so the
+// bucket bills the claimed span, not a disk recompute.
 func TestContextBreakdown_MemoryEstimatesActualInjection(t *testing.T) {
 	e := newTestEngineForBreakdown(t)
-	e.SetSystemPrompt("You are a test assistant.")
 	memDir := t.TempDir()
 	// Two real memory files behind the index, each with substantial content.
 	const filler = " substantial memory body content "
@@ -1304,7 +1326,8 @@ func TestContextBreakdown_MemoryEstimatesActualInjection(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(memDir, "MEMORY.md"), []byte(idx), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	e.memoryDir = memDir
+	spec := withMemoryInjectionAtBuild(t, context.BuildSystemPromptSpec(e.workingDir, "", nil, "", memDir))
+	e.SetSystemPromptSpec(spec)
 	e.ContextTokens = 50_000
 
 	bd := e.ContextBreakdown()
@@ -1313,12 +1336,15 @@ func TestContextBreakdown_MemoryEstimatesActualInjection(t *testing.T) {
 		t.Fatalf("memory file details = %d, want 1 (the typed-memory prompt as one entry); paths: %v",
 			len(bd.MemoryFiles), memoryDetailPaths(bd.MemoryFiles))
 	}
-	want := e.EstimateTokensCalibrated(context.FormatMemoryPrompt(e.workingDir, memDir))
+	if len(spec.Sources) != 1 {
+		t.Fatalf("spec sources = %d, want the memory source", len(spec.Sources))
+	}
+	want := e.EstimateTokensCalibrated(spec.SourceText(spec.Sources[0]))
 	if got := bd.MemoryFiles[0].Tokens; got != want {
 		t.Errorf("memory entry tokens = %d, want %d (EstimateTokensCalibrated of the injected prompt)", got, want)
 	}
-	if p := bd.MemoryFiles[0].Path; p != filepath.Join(memDir, "MEMORY.md") {
-		t.Errorf("memory entry path = %q, want %q", p, filepath.Join(memDir, "MEMORY.md"))
+	if p := bd.MemoryFiles[0].Path; p != spec.Sources[0].Path {
+		t.Errorf("memory entry path = %q, want %q (the spec-registered source path)", p, spec.Sources[0].Path)
 	}
 	for _, d := range bd.MemoryFiles {
 		if strings.Contains(d.Path, "mem_alpha") || strings.Contains(d.Path, "mem_beta") {
@@ -1328,10 +1354,9 @@ func TestContextBreakdown_MemoryEstimatesActualInjection(t *testing.T) {
 }
 
 // Mid-session MEMORY.md edits change what a fresh FormatMemoryPrompt returns.
-// The breakdown must strip and estimate the section the prompt actually
-// carries (Build's copy at prompt-build time), not the recomputed disk state —
-// otherwise the strip turns into a no-op and the memory bytes land in both
-// "System prompt" and "Memory files" until the next prompt rebuild.
+// The breakdown must estimate the section the spec actually carries (Build's
+// bytes at prompt-build time), not the recomputed disk state — the spec's
+// memory bytes are frozen until the next prompt rebuild.
 func TestContextBreakdown_MemoryStripSurvivesDiskEdit(t *testing.T) {
 	t.Setenv("GBOT_AUTO_MEMORY_ENABLED", "1")
 	// Isolated home so the {{SYSTEM}}/{{SOUL}} expansion below is
@@ -1351,9 +1376,8 @@ func TestContextBreakdown_MemoryStripSurvivesDiskEdit(t *testing.T) {
 	b := context.NewBuilder(e.workingDir)
 	b.ProjectDir = e.projectDir
 	b.MemoryDirOverride = memDir
-	raw := b.Build()
-	e.SetSystemPrompt(raw)
-	e.memoryDir = memDir
+	spec := withMemoryInjectionAtBuild(t, b.BuildSpec())
+	e.SetSystemPromptSpec(spec)
 	e.ContextTokens = 50_000
 
 	// The mid-session edit: the index on disk no longer matches what Build
@@ -1365,7 +1389,7 @@ func TestContextBreakdown_MemoryStripSurvivesDiskEdit(t *testing.T) {
 
 	bd := e.ContextBreakdown()
 
-	// The detail bucket mirrors the section the prompt actually carries (v1),
+	// The detail bucket mirrors the section the spec actually carries (v1),
 	// not the freshly recomputed v2.
 	if len(bd.MemoryFiles) != 1 {
 		t.Fatalf("memory file details = %d, want 1 (the typed-memory prompt as one entry); paths: %v",
@@ -1375,16 +1399,20 @@ func TestContextBreakdown_MemoryStripSurvivesDiskEdit(t *testing.T) {
 		t.Errorf("memory entry tokens = %d, want %d (the section inside the prompt, not the edited disk state)", got, want)
 	}
 
-	// The base estimate must strip v1 out of the raw prompt, so the scaled
-	// pie matches the pie derived from v1 inputs (template base + platform
-	// info + v1 memory) — not the double-counted v2 form.
-	wantText := strings.Replace(raw, "\n\n"+memPromptV1, "", 1)
+	// The base estimate must carve v1's span out of the spec's blocks, so the
+	// scaled pie matches the pie derived from v1 inputs (template base +
+	// platform info + v1 memory) — not the double-counted v2 form. The carve
+	// keeps the memory block's leading separator: this fixture's memory block
+	// is last, so the carved prompt is the raw one shortened by exactly
+	// memPromptV1's bytes.
+	raw := spec.Text
+	wantText := raw[:len(raw)-len(memPromptV1)]
 	wantText = strings.Replace(wantText, "{{SYSTEM}}", context.DefaultBasePrompt(), 1)
 	wantText = strings.Replace(wantText, "{{SOUL}}", defaultSoulWrappedForTest(), 1)
 	wantText = strings.Replace(wantText, "{{MODEL}}", "claude-test", 1)
 	wantText = strings.Replace(wantText, "{{MODALITIES}}", "text", 1)
 	wantBase := e.EstimateTokensCalibrated(wantText)
-	wantScaled := scaleProportionally(componentEstimates{
+	wantScaled := assignResidual(componentEstimates{
 		SystemPromptBase: wantBase,
 		MemoryFiles:      e.EstimateTokensCalibrated(memPromptV1),
 	}, 50_000)
@@ -1395,7 +1423,7 @@ func TestContextBreakdown_MemoryStripSurvivesDiskEdit(t *testing.T) {
 			continue
 		}
 		if got.Tokens != wantScaled[name] {
-			t.Errorf("scaled %s = %d, want %d (strip must hit the section the prompt carries)", name, got.Tokens, wantScaled[name])
+			t.Errorf("scaled %s = %d, want %d (carve must hit the section the spec carries)", name, got.Tokens, wantScaled[name])
 		}
 	}
 }
@@ -1408,50 +1436,248 @@ func memoryDetailPaths(ds []MemoryFileDetail) []string {
 	return out
 }
 
-// Each extraction boundary, asserted on the exact extracted bytes.
-func TestExtractMemorySection_Boundaries(t *testing.T) {
-	t.Parallel()
-	const seg = "# auto memory\n\nbody of the memory section\n\n## MEMORY.md\n\n# Memory\n\n- [A](a.md) — hook\n"
-	cases := []struct {
-		name string
-		raw  string
-		want string
-	}{
-		{
-			name: "segment runs to the end of the prompt",
-			raw:  "template\n\n{{SOUL}}\n\n# Environment\n\nRuntime: x\n\n" + seg,
-			want: seg,
-		},
-		{
-			name: "segment ends at the skills section",
-			raw:  "template\n\n" + seg + "\n\n## Available Skills\n\n- skill: x",
-			want: seg,
-		},
-		{
-			name: "segment ends at the appended voice block",
-			raw:  "template\n\n" + seg + "\n\n" + context.VoicePromptBlock,
-			want: seg,
-		},
-		{
-			name: "level-1 headings inside MEMORY.md content do not cut the segment",
-			raw:  "template\n\n" + seg,
-			want: seg,
-		},
-		{
-			name: "memory section at the very start of the prompt",
-			raw:  "\n\n" + seg + "\n\n## Available Skills\n\n- skill: x",
-			want: seg,
-		},
-		{
-			name: "no memory section in the prompt",
-			raw:  "template\n\n## Available Skills\n\n- skill: x",
-			want: "",
-		},
+// withMemoryInjectionAtBuild installs one fresh memory read into a canonical
+// spec — the fixture-side snapshot semantics: the spec carries the bytes read
+// at construction time, immune to later disk edits (shared by the breakdown
+// and sections test files).
+func withMemoryInjectionAtBuild(t *testing.T, spec *context.SystemPrompt) *context.SystemPrompt {
+	t.Helper()
+	inj, ok := context.ReadMemoryInjection(context.MemoryDirFor(spec, ""))
+	if !ok {
+		t.Fatalf("ReadMemoryInjection(%q) returned false; typed memory must be enabled", context.MemoryDirFor(spec, ""))
 	}
-	for _, tc := range cases {
-		if got := extractMemorySection(tc.raw); got != tc.want {
-			t.Errorf("%s: extractMemorySection = %q, want %q", tc.name, got, tc.want)
+	return spec.WithMemoryBlock(inj)
+}
+
+// TestContextBreakdown_FixedComponentsKeepOwnEstimates is the red→green
+// anchor for residual estimation: the fixed components keep their own
+// estimates at any TotalTokens, with the residual landing in Messages — the
+// old proportional scaling moved every category with the total.
+func TestContextBreakdown_FixedComponentsKeepOwnEstimates(t *testing.T) {
+	t.Setenv("GBOT_AUTO_MEMORY_ENABLED", "1")
+	// Isolated home so the {{SYSTEM}}/{{SOUL}} expansion below is
+	// deterministic: DefaultBasePrompt fallback, empty soul.
+	t.Setenv("HOME", t.TempDir())
+
+	dir := t.TempDir()
+	memDir := t.TempDir()
+	idx := "# Memory\n\n" + strings.Repeat("- [Note](mem_n.md) — hook n\n", 150)
+	if err := os.WriteFile(filepath.Join(memDir, "MEMORY.md"), []byte(idx), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	memPrompt := context.FormatMemoryPrompt(dir, memDir)
+	if memPrompt == "" {
+		t.Fatal("FormatMemoryPrompt returned empty; typed memory must be enabled")
+	}
+	listing := strings.Repeat("- skill-kkk — does a distinct thing\n", 200)
+	b := context.NewBuilder(dir)
+	b.ProjectDir = t.TempDir()
+	b.MemoryDirOverride = memDir
+	b.SkillListing = listing
+	spec := withMemoryInjectionAtBuild(t, b.BuildSpec())
+
+	// The fixed components' own estimates: base with the memory span carved
+	// out and the request stubs expanded, plus the memory prompt itself.
+	raw := spec.Text
+	wantText := strings.Replace(raw, memPrompt, "", 1)
+	wantText = strings.Replace(wantText, "{{SYSTEM}}", context.DefaultBasePrompt(), 1)
+	wantText = strings.Replace(wantText, "{{SOUL}}", defaultSoulWrappedForTest(), 1)
+	wantText = strings.Replace(wantText, "{{MODEL}}", "claude-test", 1)
+	wantText = strings.Replace(wantText, "{{MODALITIES}}", "text", 1)
+
+	for _, tc := range []struct {
+		name  string
+		total int
+	}{
+		{"small total barely above the fixed sum", 0},
+		{"large total far above the fixed sum", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newTestEngineForBreakdown(t)
+			// Same spec/estimator pair across the runs: the fixed estimates
+			// are a pure function of the prompt bytes, computed once here.
+			wantBase := e.EstimateTokensCalibrated(wantText)
+			wantMem := e.EstimateTokensCalibrated(memPrompt)
+			if tc.total == 0 {
+				tc.total = wantBase + wantMem
+				if tc.name == "small total barely above the fixed sum" {
+					tc.total += tc.total / 10
+				} else {
+					tc.total *= 20
+				}
+			}
+			e.SetSystemPromptSpec(spec)
+			e.SetSkillListing(listing)
+			e.ContextTokens = tc.total
+
+			bd := e.ContextBreakdown()
+			sys, ok := categoryByName(bd.Categories, "System prompt")
+			if !ok {
+				t.Fatalf("category %q missing from the breakdown", "System prompt")
+			}
+			if sys.Tokens != wantBase {
+				t.Errorf("%s: scaled System prompt = %d, want the own estimate %d (fixed components must not shrink or grow with the total)", tc.name, sys.Tokens, wantBase)
+			}
+			mem, ok := categoryByName(bd.Categories, "Memory files")
+			if !ok {
+				t.Fatalf("category %q missing from the breakdown", "Memory files")
+			}
+			if mem.Tokens != wantMem {
+				t.Errorf("%s: scaled Memory files = %d, want the own estimate %d (fixed components must not shrink or grow with the total)", tc.name, mem.Tokens, wantMem)
+			}
+		})
+	}
+}
+
+// Messages is the exact residual: total minus the four fixed categories,
+// with real components in play (memory injection + tools + messages).
+func TestContextBreakdown_MessagesIsExactResidual(t *testing.T) {
+	t.Setenv("GBOT_AUTO_MEMORY_ENABLED", "1")
+	t.Setenv("HOME", t.TempDir())
+	e := newTestEngineForBreakdown(t)
+	memDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(memDir, "MEMORY.md"), []byte("# Memory\n\n- [A](a.md) — hook a\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	e.SetSystemPromptSpec(withMemoryInjectionAtBuild(t, context.BuildSystemPromptSpec(e.workingDir, e.projectDir, nil, "", memDir)))
+	e.tools["Bash"] = &stubTool{name: "Bash", prompt: "Run a shell command."}
+	e.messages = []types.Message{
+		{Role: types.RoleUser, Content: []types.ContentBlock{
+			{Type: types.ContentTypeText, Text: "Hello world"},
+		}},
+	}
+	const total = 50_000
+	e.ContextTokens = total
+
+	bd := e.ContextBreakdown()
+	fixed := 0
+	for _, c := range bd.Categories {
+		if !c.IsFree && !c.IsReserved && c.Name != "Messages" {
+			fixed += c.Tokens
 		}
+	}
+	msgs, ok := categoryByName(bd.Categories, "Messages")
+	if !ok {
+		t.Fatalf("category %q missing from the breakdown", "Messages")
+	}
+	if msgs.Tokens != total-fixed {
+		t.Errorf("Messages = %d, want the exact residual %d (fixed sum %d)", msgs.Tokens, total-fixed, fixed)
+	}
+	if fixed == 0 {
+		t.Fatal("fixed components are all zero — the residual assertion is vacuous")
+	}
+}
+
+// Negative residual: the fixed estimates exceed TotalTokens (a huge skill
+// listing with a tiny reported total). Messages clamps to zero, nothing
+// panics, and the grid keeps a legal 5x20 shape — the overage is displayed
+// honestly rather than smeared back.
+func TestContextBreakdown_NegativeResidualClampsMessagesToZero(t *testing.T) {
+	t.Setenv("GBOT_AUTO_MEMORY_ENABLED", "1")
+	t.Setenv("HOME", t.TempDir())
+	dir := t.TempDir()
+	memDir := t.TempDir()
+	idx := "# Memory\n\n" + strings.Repeat("- [Note](mem_n.md) — hook n\n", 150)
+	if err := os.WriteFile(filepath.Join(memDir, "MEMORY.md"), []byte(idx), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	listing := strings.Repeat("- skill-kkk — does a distinct thing\n", 200)
+	b := context.NewBuilder(dir)
+	b.ProjectDir = t.TempDir()
+	b.MemoryDirOverride = memDir
+	b.SkillListing = listing
+	spec := withMemoryInjectionAtBuild(t, b.BuildSpec())
+
+	e := newTestEngineForBreakdown(t)
+	e.SetSystemPromptSpec(spec)
+	e.SetSkillListing(listing)
+	// A total far below the fixed estimates: the residual goes negative.
+	e.ContextTokens = 1_000
+
+	bd := e.ContextBreakdown()
+
+	// The zero-token emission rule drops a clamped-to-zero Messages category
+	// (same rule that drops any zero-token content slice); if it is emitted,
+	// it must be zero — never negative.
+	msgs, ok := categoryByName(bd.Categories, "Messages")
+	if ok && msgs.Tokens != 0 {
+		t.Errorf("Messages = %d, want 0 (negative residual must clamp)", msgs.Tokens)
+	}
+	if len(bd.GridRows) != GridHeight {
+		t.Fatalf("GridRows = %d, want %d even with a clamped residual", len(bd.GridRows), GridHeight)
+	}
+	for i, row := range bd.GridRows {
+		if len(row) != GridWidth {
+			t.Fatalf("row %d width = %d, want %d", i, len(row), GridWidth)
+		}
+		for j, sq := range row {
+			if sq.Tokens < 0 || sq.SquareFullness < 0 {
+				t.Errorf("square (%d,%d) carries negative math: tokens=%d fullness=%f", i, j, sq.Tokens, sq.SquareFullness)
+			}
+		}
+	}
+	// The overage is reported honestly: the fixed categories keep their own
+	// estimates, so their sum exceeds TotalTokens instead of being smeared
+	// back down to fit it.
+	contentSum := 0
+	for _, c := range bd.Categories {
+		if !c.IsFree && !c.IsReserved {
+			contentSum += c.Tokens
+		}
+	}
+	if contentSum <= bd.TotalTokens {
+		t.Errorf("content categories sum to %d, want > TotalTokens %d — the fixed buckets must keep their estimates and let the sum report the overage", contentSum, bd.TotalTokens)
+	}
+}
+
+// The dream engine sets a static, hand-written system prompt
+// (start.go: SetSystemPrompt(dream.SystemPrompt)) and wires no refresher.
+// A hand-set prompt carries no Build-authored memory section, so the
+// breakdown must not fabricate one from disk: no "Memory files" category,
+// no memory sections, no memory file details — the prompt's bytes bill
+// entirely to "System prompt".
+func TestContextBreakdown_HandPromptNoMemoryAttribution(t *testing.T) {
+	// Memory left at its default-ON state with real content on disk: exactly
+	// the dream scene the disk fallback fabricated a bucket from.
+	e := newTestEngineForBreakdown(t)
+	memDir := long.GetMemoryPath(e.workingDir)
+	if err := os.MkdirAll(memDir, 0o755); err != nil {
+		t.Fatalf("mkdir memory dir: %v", err)
+	}
+	idx := "# Memory\n\n- [Dream](dream.md) — consolidated overnight\n"
+	if err := os.WriteFile(filepath.Join(memDir, long.EntrypointName), []byte(idx), 0o644); err != nil {
+		t.Fatalf("create MEMORY.md: %v", err)
+	}
+	const handPrompt = "static dream-style prompt body"
+	e.SetSystemPrompt(handPrompt)
+	e.messages = []types.Message{
+		{Role: types.RoleUser, Content: []types.ContentBlock{types.NewTextBlock("hello world")}},
+	}
+
+	// Identity scaling: with only prompt + messages nonzero and ContextTokens
+	// set to their estimate sum, every category must map 1:1 to its estimate.
+	wantBase := e.EstimateTokensCalibrated(handPrompt)
+	wantMessages := int(math.Ceil(float64(e.EstimateTokensCalibrated("hello world")) * 4.0 / 3.0))
+	e.ContextTokens = wantBase + wantMessages
+
+	bd := e.ContextBreakdown()
+
+	if _, ok := categoryByName(bd.Categories, "Memory files"); ok {
+		t.Error(`"Memory files" category emitted for a hand-set prompt — no memory bytes exist to attribute`)
+	}
+	if bd.MemorySections != nil {
+		t.Errorf("MemorySections = %v, want nil (no memory source to claim)", sectionIDs(bd.MemorySections))
+	}
+	if len(bd.MemoryFiles) != 0 {
+		t.Errorf("MemoryFiles = %v, want none (the prompt carries no memory bytes)", memoryDetailPaths(bd.MemoryFiles))
+	}
+	sys, ok := categoryByName(bd.Categories, "System prompt")
+	if !ok {
+		t.Fatal(`"System prompt" category missing`)
+	}
+	if sys.Tokens != wantBase {
+		t.Errorf(`"System prompt" = %d, want %d (the full hand-set prompt; a fabricated memory share leaves the category short under identity scaling)`,
+			sys.Tokens, wantBase)
 	}
 }
 
@@ -1939,7 +2165,7 @@ func TestBuildCategories_ZeroTokenCategoriesDropped(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// scaleProportionally — exact scaled maps for every branch.
+// assignResidual — exact maps via the shared scaledSig.
 // ---------------------------------------------------------------------------
 
 func scaledSig(out scaledComponents) []string {
@@ -1961,201 +2187,41 @@ func scaledSig(out scaledComponents) []string {
 	return sig
 }
 
-func TestScaleProportionally_ExactMap(t *testing.T) {
+func TestAssignResidual_AllKeysPresent(t *testing.T) {
 	t.Parallel()
-	est := componentEstimates{
-		SystemPromptBase: 1_000,
-		MemoryFiles:      500,
-		Messages:         500,
-	}
-	got := scaledSig(scaleProportionally(est, 1_000))
-	want := []string{
-		"System prompt=500", "Memory files=250",
-		"System tools=0", "MCP tools=0", "Messages=250",
-	}
-	if !slices.Equal(got, want) {
-		t.Errorf("scaled = %v, want %v", got, want)
-	}
-}
-
-func TestScaleProportionally_NeverDropsNonZeroCategory(t *testing.T) {
-	t.Parallel()
-	est := componentEstimates{
-		SystemPromptBase: 1_000,
-		MemoryFiles:      1,
-		Messages:         1_000,
-	}
-	// Memory files scales to 0 but must be raised to 1; the rounding
-	// remainder (-1) is then charged to the largest category.
-	got := scaledSig(scaleProportionally(est, 10))
-	want := []string{
-		"System prompt=4", "Memory files=1",
-		"System tools=0", "MCP tools=0", "Messages=5",
-	}
-	if !slices.Equal(got, want) {
-		t.Errorf("scaled = %v, want %v", got, want)
-	}
-}
-
-func TestScaleProportionally_LargestIsNotFirstCategory(t *testing.T) {
-	t.Parallel()
-	est := componentEstimates{
-		SystemPromptBase: 0,
-		MemoryFiles:      1,
-		SystemTools:      1,
-		MCPLoaded:        1,
-	}
-	// The remainder must land on the first category holding the maximum
-	// estimate (Memory files), not on estimates[0].
-	got := scaledSig(scaleProportionally(est, 10))
-	want := []string{
-		"System prompt=0", "Memory files=4",
-		"System tools=3", "MCP tools=3", "Messages=0",
-	}
-	if !slices.Equal(got, want) {
-		t.Errorf("scaled = %v, want %v", got, want)
-	}
-}
-
-func TestScaleProportionally_TieGoesToFirstMax(t *testing.T) {
-	t.Parallel()
-	est := componentEstimates{
-		SystemPromptBase: 0,
-		MemoryFiles:      4,
-		SystemTools:      4,
-	}
-	// Ties resolve to the first maximum: >, not >=.
-	got := scaledSig(scaleProportionally(est, 10))
-	want := []string{
-		"System prompt=0", "Memory files=5",
-		"System tools=5", "MCP tools=0", "Messages=0",
-	}
-	if !slices.Equal(got, want) {
-		t.Errorf("scaled = %v, want %v", got, want)
-	}
-}
-
-func TestScaleProportionally_ZeroTargetKeepsRawEstimates(t *testing.T) {
-	t.Parallel()
-	est := componentEstimates{SystemPromptBase: 100, Messages: 200}
-	got := scaledSig(scaleProportionally(est, 0))
-	want := []string{
-		"System prompt=100", "Memory files=0",
-		"System tools=0", "MCP tools=0", "Messages=200",
-	}
-	if !slices.Equal(got, want) {
-		t.Errorf("scaled = %v, want %v", got, want)
-	}
-}
-
-func TestScaleProportionally_NegativeTargetKeepsRawEstimates(t *testing.T) {
-	t.Parallel()
-	est := componentEstimates{SystemPromptBase: 100, Messages: 200}
-	got := scaledSig(scaleProportionally(est, -5))
-	want := []string{
-		"System prompt=100", "Memory files=0",
-		"System tools=0", "MCP tools=0", "Messages=200",
-	}
-	if !slices.Equal(got, want) {
-		t.Errorf("scaled = %v, want %v", got, want)
-	}
-}
-
-func TestScaleProportionally_TargetOneScales(t *testing.T) {
-	t.Parallel()
-	est := componentEstimates{SystemPromptBase: 100, Messages: 200}
-	// target 1 is a real scaling target, not the raw-estimate fallback.
-	got := scaledSig(scaleProportionally(est, 1))
-	want := []string{
-		"System prompt=1", "Memory files=0",
-		"System tools=0", "MCP tools=0", "Messages=0",
-	}
-	if !slices.Equal(got, want) {
-		t.Errorf("scaled = %v, want %v", got, want)
-	}
-}
-
-func TestScaleProportionally_ZeroSumEstimateReturnsAllKeys(t *testing.T) {
-	t.Parallel()
-	out := scaleProportionally(componentEstimates{}, 1_000)
+	out := assignResidual(componentEstimates{}, 1_000)
 	if out == nil {
-		t.Fatal("scaleProportionally returned nil for a zero-sum estimate")
+		t.Fatal("assignResidual returned nil")
 	}
 	got := scaledSig(out)
 	want := []string{
 		"System prompt=0", "Memory files=0",
-		"System tools=0", "MCP tools=0", "Messages=0",
+		"System tools=0", "MCP tools=0", "Messages=1000",
 	}
 	if !slices.Equal(got, want) {
-		t.Errorf("scaled = %v, want %v", got, want)
+		t.Errorf("assigned = %v, want %v", got, want)
 	}
 }
-
-// ---------------------------------------------------------------------------
-// estimateComponents — accumulation, role filter, attachment path.
-// ---------------------------------------------------------------------------
 
 func TestEstimateComponents_Exact(t *testing.T) {
 	t.Parallel()
 	e := &Engine{}
-	const (
-		att1     = "first attached file content"
-		att2     = "second attached file content"
-		userText = "user text body"
-		toolIn   = `{"command":"ls -la"}`
-		toolOut  = `"file1 file2 file3"`
-		user2    = "second user text"
-		sysText  = "system role message must be skipped"
-	)
 	est := e.estimateComponents(
-		sysPromptSections{base: 10},
-		[]context.MemoryFile{
-			{Path: "/m/one.md", Content: "memory one content"},
-			{Path: "/m/two.md", Content: "memory two content"},
-		},
-		nil, nil,
-		[]types.Message{
-			{Role: types.RoleUser,
-				Content:    []types.ContentBlock{types.NewTextBlock(userText)},
-				Attachment: &types.Attachment{Type: types.AttachmentTypeQueued, Prompt: att1}},
-			{Role: types.RoleAssistant, Content: []types.ContentBlock{
-				{Type: types.ContentTypeToolUse, ID: "tu-1", Name: "Bash", Input: json.RawMessage(toolIn)},
-			}},
-			{Role: types.RoleUser, Content: []types.ContentBlock{
-				{Type: types.ContentTypeToolResult, ToolUseID: "tu-1", Content: json.RawMessage(toolOut)},
-			}},
-			// A skipped role placed before the last message: dropping the
-			// filter or breaking out of the loop both lose the tail.
-			{Role: types.RoleSystem, Content: []types.ContentBlock{types.NewTextBlock(sysText)}},
-			{Role: types.RoleUser,
-				Content:    []types.ContentBlock{types.NewTextBlock(user2)},
-				Attachment: &types.Attachment{Type: types.AttachmentTypeQueued, Prompt: att2}},
-		},
-		nil, 0,
+		10,
+		e.EstimateTokensCalibrated("memory one content")+e.EstimateTokensCalibrated("memory two content"),
+		nil, nil, nil,
 	)
 
 	if est.SystemPromptBase != 10 {
-		t.Errorf("sections not copied: %+v", est)
+		t.Errorf("base tokens not copied: %+v", est)
 	}
 	wantMem := e.EstimateTokensCalibrated("memory one content") + e.EstimateTokensCalibrated("memory two content")
 	if est.MemoryFiles != wantMem {
 		t.Errorf("MemoryFiles = %d, want %d", est.MemoryFiles, wantMem)
 	}
-
-	a1 := e.EstimateTokensCalibrated(att1)
-	a2 := e.EstimateTokensCalibrated(att2)
-	u1 := e.EstimateTokensCalibrated(userText)
-	u2 := e.EstimateTokensCalibrated(user2)
-	call := e.EstimateTokensCalibrated("Bash" + toolIn)
-	result := e.EstimateTokensCalibrated(toolOut)
-	total := a1 + u1 + call + result + a2 + u2
-	wantMessages := int(math.Ceil(float64(total) * 4.0 / 3.0))
-	if est.Messages != wantMessages {
-		t.Errorf("Messages = %d, want %d (raw total %d)", est.Messages, wantMessages, total)
-	}
-	// The per-category classification lives on the buildDetails path
-	// (TestContextBreakdown_MessageBreakdown covers it); estimation only
-	// produces the Messages total.
+	// Messages lives in the residual (assignResidual), not the estimate —
+	// the per-category classification of message bytes is the buildDetails
+	// path (TestContextBreakdown_MessageBreakdown covers it).
 }
 
 // ---------------------------------------------------------------------------
@@ -2169,7 +2235,9 @@ func TestEstimateSystemPromptSections_Exact(t *testing.T) {
 	// The skills section rides inside the raw prompt; after the merge it is
 	// part of the base, not stripped into its own estimate.
 	raw := "You are a test assistant.\n\n## Available Skills\n\n" + skillListing
-	got := e.estimateSystemPromptSections(raw, "", nil, "")
+	spec := context.LiteralSystemPrompt(raw)
+	claims := context.ClaimPromptSources(spec.BlockTexts(), spec)
+	got := e.estimateSystemPromptSections(spec, claims, "", nil)
 
 	wantBase := e.EstimateTokensCalibrated(raw)
 	if got.base != wantBase {
@@ -2177,60 +2245,14 @@ func TestEstimateSystemPromptSections_Exact(t *testing.T) {
 	}
 }
 
-// The typed-memory section carries its own category, so the base estimate
-// must be the raw prompt with that exact Build()-written section removed —
-// estimating the full raw text counts the memory prompt twice (once as
-// "System prompt", once as "Memory files").
-func TestEstimateSystemPromptSections_StripsCategorizedSections(t *testing.T) {
+// The claimed memory span is carved out of the base exactly once — the
+// source's span in its own block. A second copy of the same text living in an
+// other block (an agent preamble quoting the memory prompt, say) is real base
+// content and must survive.
+func TestEstimateSystemPromptSections_CarvesOnlyClaimedSource(t *testing.T) {
 	t.Setenv("GBOT_AUTO_MEMORY_ENABLED", "1")
 	// Isolated home so the {{SYSTEM}}/{{SOUL}} expansion below is
 	// deterministic: DefaultBasePrompt fallback, empty soul.
-	t.Setenv("HOME", t.TempDir())
-	dir := t.TempDir()
-	projDir := t.TempDir()
-	memDir := t.TempDir()
-	idx := "# Memory\n\n- [Alpha](mem_alpha.md) — hook a\n"
-	if err := os.WriteFile(filepath.Join(memDir, "MEMORY.md"), []byte(idx), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	memPrompt := context.FormatMemoryPrompt(dir, memDir)
-	if memPrompt == "" {
-		t.Fatal("FormatMemoryPrompt returned empty; typed memory must be enabled")
-	}
-
-	skillListing := "- alpha — runs checks\n- beta — files results"
-	b := context.NewBuilder(dir)
-	b.ProjectDir = projDir
-	b.MemoryDirOverride = memDir
-	b.SkillListing = skillListing
-	raw := b.Build()
-
-	got := (&Engine{}).estimateSystemPromptSections(raw, "", nil, memPrompt)
-
-	// Base = the raw prompt minus the memory section, with the request-path
-	// stubs expanded ({{SYSTEM}} → DefaultBasePrompt, no SOUL.md →
-	// DefaultSoulPrompt with the persona wrapper).
-	// Platform info and the skills section stay in — they are the merged
-	// category's own bytes now.
-	soulWrapped := "\n\n---\n\nEmbody the persona and tone defined below. Follow its guidance unless higher-priority instructions override it.\n\n" + context.DefaultSoulPrompt()
-	wantText := strings.Replace(raw, "\n\n"+memPrompt, "", 1)
-	wantText = strings.Replace(wantText, "{{SYSTEM}}", context.DefaultBasePrompt(), 1)
-	wantText = strings.Replace(wantText, "{{SOUL}}", soulWrapped, 1)
-	wantText = strings.Replace(wantText, "{{MODEL}}", "", 1)
-	wantText = strings.Replace(wantText, "{{MODALITIES}}", "text", 1)
-	wantBase := (&Engine{}).EstimateTokensCalibrated(wantText)
-	if got.base != wantBase {
-		t.Errorf("base = %d, want %d (memory section stripped once, platform/skills kept)",
-			got.base, wantBase)
-	}
-}
-
-// Each section is stripped exactly once — the Build()-written copy. A second
-// copy living in the runtime-addition tail (an agent preamble quoting the
-// memory prompt, say) is real base content and must survive.
-func TestEstimateSystemPromptSections_StripsOnlyTheBuildWrittenCopy(t *testing.T) {
-	t.Setenv("GBOT_AUTO_MEMORY_ENABLED", "1")
 	t.Setenv("HOME", t.TempDir())
 	dir := t.TempDir()
 	memDir := t.TempDir()
@@ -2246,33 +2268,94 @@ func TestEstimateSystemPromptSections_StripsOnlyTheBuildWrittenCopy(t *testing.T
 	b.MemoryDirOverride = memDir
 	skillListing := "- alpha — runs checks\n- beta — files results"
 	b.SkillListing = skillListing
+	inj, ok := context.ReadMemoryInjection(memDir)
+	if !ok {
+		t.Fatal("ReadMemoryInjection returned false; typed memory must be enabled")
+	}
+	spec := b.BuildSpec().WithMemoryBlock(inj)
 	tail := "\n\n# Agent preamble\n\n" + b.RuntimeInfo() + "\n\n" + memPrompt +
 		"\n\n## Available Skills\n\n" + skillListing
-	raw := b.Build() + tail
+	// The spec shape a Builder never produces (an other block quoting the
+	// memory text); assembled from exported fields so the claim's
+	// carve-exactly-once rule is testable against real Build bytes. The
+	// third source carries a malformed span — the carve must skip it, not
+	// panic on it.
+	newTexts := append(spec.BlockTexts(), tail)
+	sp := &context.SystemPrompt{
+		Blocks: append(slices.Clone(spec.Blocks), context.PromptBlock{Kind: context.BlockOther, Text: tail}),
+		Sources: append(slices.Clone(spec.Sources), context.PromptSource{
+			ID: "malformed", Kind: context.BlockOther, Block: 3, Start: 5, End: 2,
+		}),
+		Text: strings.Join(newTexts, ""),
+	}
 
-	got := (&Engine{}).estimateSystemPromptSections(raw, "claude-test", nil, memPrompt)
+	claims := context.ClaimPromptSources(sp.BlockTexts(), sp)
+	got := (&Engine{}).estimateSystemPromptSections(sp, claims, "claude-test", nil)
 
-	// The strip removes exactly one memory copy (Build's); the tail's copy
-	// stays. Stub expansion replaces first occurrences only, so Build's
-	// RuntimeInfo gets model/modalities expanded while the tail's copy keeps
-	// the literal stubs.
-	wantText := strings.Replace(raw, "\n\n"+memPrompt, "", 1)
+	// The carve removes only the source span; the memory block's leading
+	// separator (2 bytes) stays in the base. The tail's copy survives. Stub
+	// expansion replaces first occurrences only, so Build's RuntimeInfo gets
+	// model/modalities expanded while the tail's copy keeps the literal
+	// stubs.
+	raw := sp.Text
+	wantText := strings.Replace(raw, memPrompt, "", 1)
 	wantText = strings.Replace(wantText, "{{SYSTEM}}", context.DefaultBasePrompt(), 1)
 	wantText = strings.Replace(wantText, "{{SOUL}}", defaultSoulWrappedForTest(), 1)
 	wantText = strings.Replace(wantText, "{{MODEL}}", "claude-test", 1)
 	wantText = strings.Replace(wantText, "{{MODALITIES}}", "text", 1)
 	wantBase := (&Engine{}).EstimateTokensCalibrated(wantText)
 	if got.base != wantBase {
-		t.Errorf("base = %d, want %d (Build's memory copy stripped once, the tail copy kept)",
+		t.Errorf("base = %d, want %d (source span carved once, separator retained, tail copy kept)",
 			got.base, wantBase)
+	}
+}
+
+// The carve shares the read side's clamp spelling (ClampSpan): a partially
+// out-of-range span carves exactly the bytes the memory bucket bills via
+// SourceText, and only a span left empty or inverted by the clamp is skipped.
+// Each malformed shape is fed alone, and the surviving bytes are pinned
+// through the token estimate (the estimator distinguishes every length used
+// here).
+func TestEstimateSystemPromptSections_CarveGuardBoundaries(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	e := &Engine{}
+	const text = "0123456789"
+
+	cases := []struct {
+		name string
+		src  context.PromptSource
+		want string
+	}{
+		{"start zero carves", context.PromptSource{Block: 0, Start: 0, End: 4}, "456789"},
+		{"end at block length carves the tail", context.PromptSource{Block: 0, Start: 2, End: 10}, "01"},
+		{"negative start clamps to zero", context.PromptSource{Block: 0, Start: -3, End: 4}, "456789"},
+		// -1 is the off-by-one boundary of the clamp's lower bound: a
+		// decrementer mutant (max(x, -1)) leaves start at -1 and panics on
+		// text[:start] here.
+		{"start minus one clamps to zero", context.PromptSource{Block: 0, Start: -1, End: 4}, "456789"},
+		{"end past length clamps to the tail", context.PromptSource{Block: 0, Start: 2, End: 11}, "01"},
+		{"inverted span alone is skipped", context.PromptSource{Block: 0, Start: 5, End: 2}, text},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			spec := &context.SystemPrompt{
+				Blocks: []context.PromptBlock{{Kind: context.BlockOther, Text: text}},
+				Text:   text,
+			}
+			claims := context.PromptSourceClaims{ByBlock: map[int][]context.PromptSource{0: {tc.src}}}
+			got := e.estimateSystemPromptSections(spec, claims, "", nil)
+			if want := e.EstimateTokensCalibrated(tc.want); got.base != want {
+				t.Errorf("base = %d, want %d (surviving bytes %q)", got.base, want, tc.want)
+			}
+		})
 	}
 }
 
 func TestEstimateSystemPromptSections_EmptyRawReturnsZero(t *testing.T) {
 	t.Parallel()
-	got := (&Engine{}).estimateSystemPromptSections("", "", nil, "")
+	got := (&Engine{}).estimateSystemPromptSections(nil, context.PromptSourceClaims{}, "", nil)
 	if got != (sysPromptSections{}) {
-		t.Errorf("sections = %+v, want the zero value when the raw prompt is empty", got)
+		t.Errorf("sections = %+v, want the zero value for a nil spec", got)
 	}
 }
 
@@ -2287,7 +2370,9 @@ func TestEstimateSystemPromptSections_ExpandsRequestStubs(t *testing.T) {
 	e := &Engine{}
 
 	raw := "You are {{MODEL}}. {{SYSTEM}}\n\n{{SOUL}}"
-	got := e.estimateSystemPromptSections(raw, "claude-test", nil, "")
+	spec := context.LiteralSystemPrompt(raw)
+	claims := context.ClaimPromptSources(spec.BlockTexts(), spec)
+	got := e.estimateSystemPromptSections(spec, claims, "claude-test", nil)
 
 	soulWrapped := "\n\n---\n\nEmbody the persona and tone defined below. Follow its guidance unless higher-priority instructions override it.\n\n" + context.DefaultSoulPrompt()
 	wantText := "You are claude-test. " + context.DefaultBasePrompt() + soulWrapped
@@ -2318,7 +2403,9 @@ func TestEstimateSystemPromptSections_ExpandsSystemAndSoulFiles(t *testing.T) {
 	}
 
 	e := &Engine{}
-	got := e.estimateSystemPromptSections("{{SYSTEM}}\n\n{{SOUL}}", "claude-test", nil, "")
+	spec := context.LiteralSystemPrompt("{{SYSTEM}}\n\n{{SOUL}}")
+	claims := context.ClaimPromptSources(spec.BlockTexts(), spec)
+	got := e.estimateSystemPromptSections(spec, claims, "claude-test", nil)
 
 	wantText := strings.TrimSpace(systemMd) +
 		"\n\n---\n\nEmbody the persona and tone defined below. Follow its guidance unless higher-priority instructions override it.\n\n" +
@@ -2337,7 +2424,9 @@ func TestEstimateSystemPromptSections_ReplacesOnlyFirstStubOccurrence(t *testing
 	e := &Engine{}
 
 	raw := "A {{MODEL}} B {{SYSTEM}} C {{SOUL}} D {{MODEL}} E {{SYSTEM}} F {{SOUL}}"
-	got := e.estimateSystemPromptSections(raw, "claude-test", nil, "")
+	spec := context.LiteralSystemPrompt(raw)
+	claims := context.ClaimPromptSources(spec.BlockTexts(), spec)
+	got := e.estimateSystemPromptSections(spec, claims, "claude-test", nil)
 
 	wantText := "A claude-test B " + context.DefaultBasePrompt() + " C " + defaultSoulWrappedForTest() + " D {{MODEL}} E {{SYSTEM}} F {{SOUL}}"
 	wantBase := e.EstimateTokensCalibrated(wantText)
@@ -2355,13 +2444,17 @@ func TestEstimateSystemPromptSections_ExpandsModalitiesStub(t *testing.T) {
 	e := &Engine{}
 
 	raw := "A {{MODALITIES}} B {{MODALITIES}}"
-	got := e.estimateSystemPromptSections(raw, "claude-test", []string{"text", "image"}, "")
+	spec := context.LiteralSystemPrompt(raw)
+	claims := context.ClaimPromptSources(spec.BlockTexts(), spec)
+	got := e.estimateSystemPromptSections(spec, claims, "claude-test", []string{"text", "image"})
 	wantBase := e.EstimateTokensCalibrated("A text+image B {{MODALITIES}}")
 	if got.base != wantBase {
 		t.Errorf("base = %d, want %d (first {{MODALITIES}} expanded, second literal)", got.base, wantBase)
 	}
 
-	got = e.estimateSystemPromptSections("M={{MODALITIES}}", "claude-test", nil, "")
+	mod := context.LiteralSystemPrompt("M={{MODALITIES}}")
+	claims = context.ClaimPromptSources(mod.BlockTexts(), mod)
+	got = e.estimateSystemPromptSections(mod, claims, "claude-test", nil)
 	wantBase = e.EstimateTokensCalibrated("M=text")
 	if got.base != wantBase {
 		t.Errorf("base = %d, want %d (nil modalities default to text)", got.base, wantBase)
@@ -3040,26 +3133,10 @@ func TestContextBreakdown_ReleasesReadLock(t *testing.T) {
 	e.mu.Unlock()
 }
 
-func TestContextBreakdown_MemoryDirFallbackPath(t *testing.T) {
-	t.Setenv("GBOT_AUTO_MEMORY_ENABLED", "1")
-	e := newTestEngineForBreakdown(t)
-	e.memoryDir = ""
-	e.SetSystemPrompt("You are a test assistant.")
-	e.ContextTokens = 5_000
-
-	bd := e.ContextBreakdown()
-	if len(bd.MemoryFiles) != 1 {
-		t.Fatalf("memory files = %d, want 1 (the typed-memory prompt entry)", len(bd.MemoryFiles))
-	}
-	want := filepath.Join(long.GetMemoryPath(e.workingDir), long.EntrypointName)
-	if bd.MemoryFiles[0].Path != want {
-		t.Errorf("memory path = %q, want %q (GetMemoryPath fallback)", bd.MemoryFiles[0].Path, want)
-	}
-}
-
 func TestContextBreakdown_LegacyMemoryFilesWhenPromptEmpty(t *testing.T) {
-	// With typed memory disabled the memory prompt is empty, so the breakdown
-	// falls back to loading memory files from disk.
+	// With typed memory disabled the spec registers no memory source, so
+	// nothing claims a bucket — a literal hand-set prompt attributes no
+	// memory files regardless of disk state.
 	t.Setenv("GBOT_AUTO_MEMORY_ENABLED", "0")
 	e := newTestEngineForBreakdown(t)
 	e.SetSystemPrompt("You are a test assistant.")
@@ -3067,6 +3144,37 @@ func TestContextBreakdown_LegacyMemoryFilesWhenPromptEmpty(t *testing.T) {
 	bd := e.ContextBreakdown()
 	if len(bd.MemoryFiles) != 0 {
 		t.Errorf("memory files = %v, want none when typed memory is disabled", bd.MemoryFiles)
+	}
+}
+
+// TestSetSystemPromptSpec_RoundTrip pins the engine's prompt-state swap API:
+// a fresh engine reads empty, a spec install round-trips its bytes, the
+// string setter stays the literal it was handed, and a nil spec is the
+// defensive empty literal rather than a nil deref.
+func TestSetSystemPromptSpec_RoundTrip(t *testing.T) {
+	e := newTestEngineForBreakdown(t)
+	if got := e.SystemPrompt(); got != "" {
+		t.Errorf("fresh engine SystemPrompt = %q, want empty", got)
+	}
+
+	t.Setenv("GBOT_AUTO_MEMORY_ENABLED", "1")
+	b := context.NewBuilder(e.workingDir)
+	b.MemoryDirOverride = t.TempDir()
+	b.SkillListing = "- alpha — runs checks"
+	spec := b.BuildSpec()
+	e.SetSystemPromptSpec(spec)
+	if got := e.SystemPrompt(); got != spec.Text {
+		t.Errorf("SystemPrompt() length = %d, want the spec bytes (length %d)", len(got), len(spec.Text))
+	}
+
+	e.SetSystemPrompt("x")
+	if got := e.SystemPrompt(); got != "x" {
+		t.Errorf("SetSystemPrompt(\"x\") → SystemPrompt() = %q, want x", got)
+	}
+
+	e.SetSystemPromptSpec(nil)
+	if got := e.SystemPrompt(); got != "" {
+		t.Errorf("SetSystemPromptSpec(nil) → SystemPrompt() = %q, want empty", got)
 	}
 }
 

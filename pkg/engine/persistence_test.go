@@ -820,7 +820,7 @@ func TestPersistNewMessages_JobNotificationStoredInFinalForm(t *testing.T) {
 	//    The item is appended as a persisted plain user message in final wire
 	//    form, then runTurns lets the LLM respond and PersistNewMessages
 	//    commits the turn.
-	eng.processAttachments(ctx, 0, eng.systemPrompt)
+	eng.processAttachments(ctx, 0, eng.SystemPrompt())
 
 	// 4. Run a third query — verifies nothing was left in an uncommitted
 	//    state (a second row for the notification would mean a re-drain).

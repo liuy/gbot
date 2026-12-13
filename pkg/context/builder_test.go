@@ -24,8 +24,10 @@ func TestNewBuilder(t *testing.T) {
 	}
 }
 
-// The typed-memory section is appended after a blank-line separator; the
-// MemoryFiles fallback only fires when there is no typed prompt.
+// The typed-memory section rides the transient injection and lands after a
+// blank-line separator; the MemoryFiles fallback stays unreachable while a
+// typed prompt exists (the legacy branch only fires under a disabled memory
+// system).
 func TestBuild_TypedMemorySeparator(t *testing.T) {
 	setTempHome(t)
 	workingDir := t.TempDir()
@@ -41,7 +43,11 @@ func TestBuild_TypedMemorySeparator(t *testing.T) {
 	// The fallback section must not be reachable while a typed prompt exists.
 	b.MemoryFiles = []context.MemoryFile{{Path: "/fallback/only.md", Content: "fallback only"}}
 
-	got := b.Build()
+	inj, ok := context.ReadMemoryInjection(memDir)
+	if !ok {
+		t.Fatal("ReadMemoryInjection returned false; typed memory must be enabled")
+	}
+	got := b.BuildSpec().WithMemoryBlock(inj).Flatten()
 	typed := long.BuildMemoryPrompt(workingDir, "")
 	if typed == "" {
 		t.Fatal("expected a non-empty typed-memory prompt with auto memory enabled")

@@ -165,11 +165,13 @@ func (o *Orchestrator) captureBaseline() {
 		s.plugins = pieces
 	}
 	if env := o.deps.Env.Load(); env != nil {
-		// Voice-wrapped to mirror what the engines actually hold: the primary
-		// engine's prompt carries the block (10-31 ruling), and this baseline
-		// is the diff's copy of that prompt — a bare build here would make the
-		// next reload's prompt row compare against a prompt that never existed.
-		s.prompt = ctxbuild.AppendVoiceBlock(ctxbuild.BuildSystemPrompt(o.deps.WorkingDir, o.deps.ProjectDir, env.ToolPrompts, env.SkillListing, ""))
+		// Effective-form (voice + memory injection) to mirror what the engines
+		// actually hold: the primary engine's prompt carries the block (10-31
+		// ruling) and the cold-start promotion's memory bytes, and this
+		// baseline is the diff's copy of that prompt — a bare build here would
+		// make the next reload's prompt row compare against a prompt that
+		// never existed.
+		s.prompt = effectiveEnginePrompt(o.deps.WorkingDir, o.deps.ProjectDir, env.ToolPrompts, env.SkillListing)
 	}
 	s.ctxMap = ctxbuild.LoadContextFiles(o.deps.WorkingDir)
 	o.baseline = s
@@ -494,9 +496,10 @@ func (o *Orchestrator) Reload(ctx context.Context) *Report {
 		projRaw: projRaw,
 		plugins: pieces,
 		// The carried-over SkillListing (skills-failure path included) is
-		// what the next diff must compare against. Voice-wrapped for the same
-		// reason as captureBaseline: it is the primary engine's prompt mirror.
-		prompt: ctxbuild.AppendVoiceBlock(ctxbuild.BuildSystemPrompt(d.WorkingDir, d.ProjectDir, newEnv.ToolPrompts, newEnv.SkillListing, "")),
+		// what the next diff must compare against. Effective-form for the
+		// same reason as captureBaseline: it is the primary engine's prompt
+		// mirror, memory injection included.
+		prompt: effectiveEnginePrompt(d.WorkingDir, d.ProjectDir, newEnv.ToolPrompts, newEnv.SkillListing),
 		ctxMap: ctxbuild.LoadContextFiles(d.WorkingDir),
 	}
 	if d.Sources != nil {
@@ -517,6 +520,21 @@ func (o *Orchestrator) abort(rep *Report, phase int, err error, rows ...FileEntr
 	}
 	rep.Files = append(rep.Files, rows...)
 	return rep
+}
+
+// effectiveEnginePrompt mirrors the effective prompt a cache-cold engine
+// holds: the canonical prompt plus the memory injection the cold-start
+// promotion reads (workingDir-derived dir), voice-wrapped. Engines re-read
+// memory only at cold moments, so both diff sides must include those bytes —
+// a MEMORY.md-only edit flips the prompt row, which is the row's job: it
+// tells the user the reload button is how a mid-session edit reaches the
+// next request.
+func effectiveEnginePrompt(workingDir, projectDir string, toolPrompts []string, skillListing string) string {
+	spec := ctxbuild.BuildSystemPromptSpec(workingDir, projectDir, toolPrompts, skillListing, "")
+	if inj, ok := ctxbuild.ReadMemoryInjection(ctxbuild.MemoryDirFor(spec, workingDir)); ok {
+		spec = spec.WithMemoryBlock(inj)
+	}
+	return ctxbuild.AppendVoiceBlock(spec.Flatten())
 }
 
 // appendDiffRows computes the settings/plugin/prompt rows against the
@@ -630,8 +648,9 @@ func (o *Orchestrator) appendDiffRows(rep *Report, userRaw, projRaw []byte, piec
 	// Prompt/context row: prompt built with the respective env parts, plus
 	// the context files. Any prompt-affecting change (MEMORY.md/CLAUDE.md,
 	// tool prompts, skill listing) flips it — that mirrors what the engine
-	// refresh actually swapped, voice wrap included (see captureBaseline).
-	newPrompt := ctxbuild.AppendVoiceBlock(ctxbuild.BuildSystemPrompt(o.deps.WorkingDir, o.deps.ProjectDir, newEnv.ToolPrompts, newEnv.SkillListing, ""))
+	// refresh actually swapped, effective form included (see
+	// captureBaseline).
+	newPrompt := effectiveEnginePrompt(o.deps.WorkingDir, o.deps.ProjectDir, newEnv.ToolPrompts, newEnv.SkillListing)
 	newCtx := ctxbuild.LoadContextFiles(o.deps.WorkingDir)
 	promptRow := FileEntry{Path: "MEMORY.md · CLAUDE.md"}
 	if newPrompt != b.prompt || !reflect.DeepEqual(newCtx, b.ctxMap) {

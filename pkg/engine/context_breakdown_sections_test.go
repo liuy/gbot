@@ -12,10 +12,10 @@ import (
 	"github.com/liuy/gbot/pkg/tool"
 )
 
-// newSectionsFixture builds an engine whose raw system prompt comes from the
-// real Builder + AppendVoiceBlock, so the anchor scan runs against genuine
-// production layout. HOME is isolated so {{SYSTEM}}/{{SOUL}} expansion is
-// deterministic.
+// newSectionsFixture builds an engine whose system prompt spec comes from the
+// real Builder plus the injected memory block and the voice block, so the
+// section builder runs against genuine production layout. HOME is isolated
+// so {{SYSTEM}}/{{SOUL}} expansion is deterministic.
 func newSectionsFixture(t *testing.T, home, memDir, skillListing string) *Engine {
 	t.Helper()
 	t.Setenv("GBOT_AUTO_MEMORY_ENABLED", "1")
@@ -25,7 +25,7 @@ func newSectionsFixture(t *testing.T, home, memDir, skillListing string) *Engine
 	b.ProjectDir = e.projectDir
 	b.MemoryDirOverride = memDir
 	b.SkillListing = skillListing
-	e.SetSystemPrompt(context.AppendVoiceBlock(b.Build()))
+	e.SetSystemPromptSpec(withMemoryInjectionAtBuild(t, b.BuildSpec()).WithVoiceBlock())
 	e.ContextTokens = 50_000
 	return e
 }
@@ -47,8 +47,9 @@ func sectionByID(secs []PromptSection, id string) PromptSection {
 	return PromptSection{ID: id}
 }
 
-// Test A — the canonical Build layout yields exactly the anchored sections:
-// soul omitted without SOUL.md, no "other" gap.
+// Test A — the canonical Build layout yields exactly the block sections:
+// soul omitted without SOUL.md, no "other" gap, the claimed memory block
+// renders nothing (its bytes belong to the memory accordion).
 func TestBuildSystemPromptSections_MainPath(t *testing.T) {
 	memDir := t.TempDir()
 	idx := "# Memory\n\n"
@@ -124,7 +125,7 @@ func TestBuildSystemPromptSections_MainPath(t *testing.T) {
 }
 
 // Test B — SYSTEM.md/SOUL.md present: base bills the file, soul appears with
-// both leading separators stripped (the span's and the expansion value's).
+// both leading separators stripped (the block's and the expansion value's).
 func TestBuildSystemPromptSections_FileSourcesAndSoul(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -164,8 +165,8 @@ func TestBuildSystemPromptSections_FileSourcesAndSoul(t *testing.T) {
 	}
 }
 
-// Test C — a hand-set prompt carries no anchors: one "other" section holds
-// the bytes verbatim.
+// Test C — a hand-set prompt is one "other" section holding the bytes
+// verbatim.
 func TestBuildSystemPromptSections_CustomPromptDegradesToOther(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	e := newTestEngineForBreakdown(t)
@@ -188,6 +189,43 @@ func TestBuildSystemPromptSections_CustomPromptDegradesToOther(t *testing.T) {
 	}
 	if s.Tokens != e.EstimateTokensCalibrated("custom prompt body") {
 		t.Errorf("section tokens = %d, want %d", s.Tokens, e.EstimateTokensCalibrated("custom prompt body"))
+	}
+}
+
+// Accepted behavior change: a hand-set prompt carrying Build's anchor
+// spellings stays one "other" section instead of being split into layout
+// sections — structure is claimed at birth, not recovered by text match. The
+// {{SYSTEM}}-prefixed literal pins the same difference: the old scan turned
+// it into an expanded base section; the literal block keeps the stub verbatim.
+func TestBuildSystemPromptSections_HandPromptWithAnchorSpellingsStaysOneSection(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	e := &Engine{}
+	raw := "hand preamble\n\n## Available Skills\n\n- dream skill: x\n\n# Environment\n\nRuntime: y"
+	spec := context.LiteralSystemPrompt(raw)
+	claims := context.ClaimPromptSources(spec.BlockTexts(), spec)
+
+	secs := e.buildSystemPromptSections(spec, claims, "m", nil)
+	if len(secs) != 1 {
+		t.Fatalf("sections = %v, want exactly one", sectionIDs(secs))
+	}
+	if secs[0].ID != "other" {
+		t.Errorf("section id = %q, want other", secs[0].ID)
+	}
+	if secs[0].Text != raw {
+		t.Errorf("section text = %q, want the anchor spellings verbatim", secs[0].Text)
+	}
+
+	sysStub := context.LiteralSystemPrompt("{{SYSTEM}} X {{SYSTEM}}")
+	claims = context.ClaimPromptSources(sysStub.BlockTexts(), sysStub)
+	secs = e.buildSystemPromptSections(sysStub, claims, "m", nil)
+	if len(secs) != 1 {
+		t.Fatalf("{{SYSTEM}} literal sections = %v, want exactly one", sectionIDs(secs))
+	}
+	if secs[0].ID != "other" {
+		t.Errorf("{{SYSTEM}} literal section id = %q, want other (no base expansion for hand-set prompts)", secs[0].ID)
+	}
+	if secs[0].Text != "{{SYSTEM}} X {{SYSTEM}}" {
+		t.Errorf("{{SYSTEM}} literal text = %q, want the stubs verbatim", secs[0].Text)
 	}
 }
 
@@ -291,7 +329,9 @@ func TestBuildMemorySections_MarkerAtStart(t *testing.T) {
 
 func TestBuildSystemPromptSections_EmptyRawReturnsNil(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	if got := (&Engine{}).buildSystemPromptSections("", "m", nil, ""); got != nil {
+	spec := context.LiteralSystemPrompt("")
+	claims := context.ClaimPromptSources(spec.BlockTexts(), spec)
+	if got := (&Engine{}).buildSystemPromptSections(spec, claims, "m", nil); got != nil {
 		t.Errorf("sections = %v, want nil for an empty raw prompt", sectionIDs(got))
 	}
 }
@@ -300,7 +340,9 @@ func TestBuildSystemPromptSections_EmptyRawReturnsNil(t *testing.T) {
 // defaults it), so the ["text"] fallback needs its own input.
 func TestBuildSystemPromptSections_NilModalitiesDefaultToText(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	secs := (&Engine{}).buildSystemPromptSections("A {{MODALITIES}} B", "m", nil, "")
+	spec := context.LiteralSystemPrompt("A {{MODALITIES}} B")
+	claims := context.ClaimPromptSources(spec.BlockTexts(), spec)
+	secs := (&Engine{}).buildSystemPromptSections(spec, claims, "m", nil)
 	if len(secs) != 1 || secs[0].ID != "other" {
 		t.Fatalf("sections = %v, want one other section", sectionIDs(secs))
 	}
@@ -314,7 +356,9 @@ func TestBuildSystemPromptSections_NilModalitiesDefaultToText(t *testing.T) {
 func TestBuildSystemPromptSections_ExpandsOnlyFirstStubOccurrence(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	raw := "A {{MODEL}} B {{MODEL}} C {{MODALITIES}} D {{MODALITIES}}"
-	secs := (&Engine{}).buildSystemPromptSections(raw, "m", []string{"text"}, "")
+	spec := context.LiteralSystemPrompt(raw)
+	claims := context.ClaimPromptSources(spec.BlockTexts(), spec)
+	secs := (&Engine{}).buildSystemPromptSections(spec, claims, "m", []string{"text"})
 	if len(secs) != 1 || secs[0].ID != "other" {
 		t.Fatalf("sections = %v, want one other section", sectionIDs(secs))
 	}
@@ -324,87 +368,84 @@ func TestBuildSystemPromptSections_ExpandsOnlyFirstStubOccurrence(t *testing.T) 
 	}
 }
 
-// Junk before the first anchor becomes a trailing "other" section;
-// whitespace-only gap text is not a section.
-func TestBuildSystemPromptSections_LeadingGap(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	e := &Engine{}
-	tail := "\n\n## Available Skills\n\nL\n\n" + context.VoicePromptBlock
-
-	junk := e.buildSystemPromptSections("JUNK"+tail, "m", nil, "")
-	if got := sectionIDs(junk); !slices.Equal(got, []string{"skills", "voice", "other"}) {
-		t.Fatalf("ids = %v, want [skills voice other]", got)
-	}
-	if byID := sectionByID(junk, "other"); byID.Text != "JUNK" {
-		t.Errorf("other text = %q, want JUNK", byID.Text)
-	}
-
-	ws := e.buildSystemPromptSections("  "+tail, "m", nil, "")
-	if got := sectionIDs(ws); !slices.Equal(got, []string{"skills", "voice"}) {
-		t.Errorf("whitespace-only gap: ids = %v, want no other section", got)
-	}
-}
-
-// A whitespace-only prompt with no anchors yields no sections at all.
+// A whitespace-only prompt yields no sections at all.
 func TestBuildSystemPromptSections_WhitespaceOnlyPromptYieldsNothing(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	secs := (&Engine{}).buildSystemPromptSections("   ", "m", nil, "")
+	spec := context.LiteralSystemPrompt("   ")
+	claims := context.ClaimPromptSources(spec.BlockTexts(), spec)
+	secs := (&Engine{}).buildSystemPromptSections(spec, claims, "m", nil)
 	if len(secs) != 0 {
 		t.Errorf("sections = %v, want none for whitespace-only input", sectionIDs(secs))
 	}
 }
 
-// Only the first {{SYSTEM}} in the base span expands — a second stub in a
-// hand-set prompt is literal content.
-func TestBuildSystemPromptSections_BaseExpandsOnlyFirstStub(t *testing.T) {
+// An unclaimed memory block renders as "other": the wui SEGMENT_I18N table
+// has no "memory" key, so the block's kind spelling must not leak out as a
+// section id, and its bytes stay visible in the generic bucket.
+func TestBuildSystemPromptSections_UnclaimedMemoryRendersOther(t *testing.T) {
+	t.Setenv("GBOT_AUTO_MEMORY_ENABLED", "1")
 	t.Setenv("HOME", t.TempDir())
-	secs := (&Engine{}).buildSystemPromptSections("{{SYSTEM}} X {{SYSTEM}}", "m", nil, "")
+	e := newTestEngineForBreakdown(t)
+	b := context.NewBuilder(e.workingDir)
+	memDir := t.TempDir()
+	b.MemoryDirOverride = memDir
+	inj, ok := context.ReadMemoryInjection(memDir)
+	if !ok {
+		t.Fatal("ReadMemoryInjection returned false; typed memory must be enabled")
+	}
+	spec := b.BuildSpec().WithMemoryBlock(inj)
+	if len(spec.Sources) != 1 || spec.Sources[0].Kind != context.BlockMemory {
+		t.Fatalf("fixture sources = %v, want a memory source", spec.Sources)
+	}
+	// No claims: the memory source is left, its bytes unattributed.
+	secs := e.buildSystemPromptSections(spec, context.PromptSourceClaims{}, "m", nil)
+	ids := sectionIDs(secs)
+	if !slices.Equal(ids, []string{"base", "soul", "runtime", "other"}) {
+		t.Fatalf("ids = %v, want the memory block rendered as other", ids)
+	}
+	other := sectionByID(secs, "other")
+	if other.Text != spec.Blocks[3].Text {
+		t.Errorf("other text != the memory block bytes verbatim")
+	}
+}
+
+// An empty-text block is skipped, not a stop: later blocks still render.
+// Builder layouts never emit an empty block, so the shape is hand-built.
+func TestBuildSystemPromptSections_EmptyBlockSkipsNotStops(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	spec := &context.SystemPrompt{
+		Blocks: []context.PromptBlock{
+			{Kind: context.BlockOther, Text: ""},
+			{Kind: context.BlockOther, Text: "tail block"},
+		},
+		Text: "tail block",
+	}
+	secs := (&Engine{}).buildSystemPromptSections(spec, context.PromptSourceClaims{}, "m", nil)
+	if len(secs) != 1 || secs[0].ID != "other" || secs[0].Text != "tail block" {
+		t.Fatalf("sections = %v, want exactly the second block's other section", sectionIDs(secs))
+	}
+}
+
+// The base section expands only the FIRST {{SYSTEM}} stub — the request path
+// replaces with count 1, so a second occurrence stays literal display text.
+// BlockBase never reaches the section builder with two stubs through Build
+// (BaseSystemPrompt emits one), so the shape is hand-built.
+func TestBuildSystemPromptSections_BaseExpandsOnlyFirstSystemStub(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	spec := &context.SystemPrompt{
+		Blocks: []context.PromptBlock{{Kind: context.BlockBase, Text: "{{SYSTEM}} X {{SYSTEM}}"}},
+		Text:   "{{SYSTEM}} X {{SYSTEM}}",
+	}
+	secs := (&Engine{}).buildSystemPromptSections(spec, context.PromptSourceClaims{}, "m", nil)
 	if len(secs) != 1 || secs[0].ID != "base" {
-		t.Fatalf("sections = %v, want one base section", sectionIDs(secs))
+		t.Fatalf("sections = %v, want exactly one base section", sectionIDs(secs))
 	}
-	if !strings.HasSuffix(secs[0].Text, " X {{SYSTEM}}") {
-		t.Error("base text should keep the second stub literal")
+	want := context.DefaultBasePrompt() + " X {{SYSTEM}}"
+	if secs[0].Text != want {
+		t.Errorf("base text = %q, want %q", secs[0].Text, want)
 	}
-}
-
-// Every anchor must be findable at position 0 (a custom prompt may begin
-// with any section); an off-by-one on the anchor scan would drop it.
-func TestBuildSystemPromptSections_AnchorAtPositionZero(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	gbotDir := filepath.Join(home, ".gbot")
-	if err := os.MkdirAll(gbotDir, 0o755); err != nil {
-		t.Fatalf("mkdir .gbot: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(gbotDir, "SOUL.md"), []byte("soul body"), 0o644); err != nil {
-		t.Fatalf("create SOUL.md: %v", err)
-	}
-	e := &Engine{}
-	voiceTail := "\n\n" + context.VoicePromptBlock
-
-	soul := e.buildSystemPromptSections("\n\n{{SOUL}}"+voiceTail, "m", nil, "")
-	if got := sectionIDs(soul); !slices.Equal(got, []string{"soul", "voice"}) {
-		t.Errorf("soul@0: ids = %v, want [soul voice]", got)
-	}
-	rt := e.buildSystemPromptSections("\n\n# Environment\n\nRuntime: X"+voiceTail, "m", nil, "")
-	if got := sectionIDs(rt); !slices.Equal(got, []string{"runtime", "voice"}) {
-		t.Errorf("runtime@0: ids = %v, want [runtime voice]", got)
-	}
-	sk := e.buildSystemPromptSections("\n\n## Available Skills\n\nL"+voiceTail, "m", nil, "")
-	if got := sectionIDs(sk); !slices.Equal(got, []string{"skills", "voice"}) {
-		t.Errorf("skills@0: ids = %v, want [skills voice]", got)
-	}
-}
-
-// Anchors are appended in code order, not layout order — a custom prompt
-// with skills before platform info must come out layout-sorted.
-func TestBuildSystemPromptSections_OutOfOrderAnchorsSorted(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	raw := "\n\n## Available Skills\n\nL\n\n# Environment\n\nRuntime: X" +
-		"\n\n" + context.VoicePromptBlock
-	secs := (&Engine{}).buildSystemPromptSections(raw, "m", nil, "")
-	if got := sectionIDs(secs); !slices.Equal(got, []string{"skills", "runtime", "voice"}) {
-		t.Errorf("ids = %v, want layout order [skills runtime voice]", got)
+	if secs[0].Source != "" {
+		t.Errorf("base source = %q, want empty (no SYSTEM.md in the isolated home)", secs[0].Source)
 	}
 }
 

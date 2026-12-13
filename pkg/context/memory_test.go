@@ -481,9 +481,16 @@ func TestBuild_WithMemoryFiles(t *testing.T) {
 func TestBuild_WithTypedMemory(t *testing.T) {
 	// Enable typed-memory (env=1 means enabled)
 	t.Setenv("GBOT_AUTO_MEMORY_ENABLED", "1")
+	setTempHome(t)
 	b := context.NewBuilder("/work")
 
-	result := b.Build()
+	// The typed-memory section reaches the prompt through the transient
+	// injection, not the canonical assembly.
+	inj, ok := context.ReadMemoryInjection(long.GetMemoryPath("/work"))
+	if !ok {
+		t.Fatal("ReadMemoryInjection returned false; typed memory must be enabled")
+	}
+	result := b.BuildSpec().WithMemoryBlock(inj).Flatten()
 
 	if !strings.Contains(result, "Types of memory") {
 		t.Error("built prompt missing typed-memory section")

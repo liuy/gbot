@@ -22,6 +22,18 @@ func BuildMemoryPrompt(workingDir string, memoryDirOverride string) string {
 		memoryDir = memoryDirOverride
 	}
 
+	return BuildMemoryPromptDir(memoryDir)
+}
+
+// BuildMemoryPromptDir builds the typed-memory prompt for an already-resolved
+// memory directory. The workingDir/override resolution lives in
+// BuildMemoryPrompt; this dir-scoped form serves callers that already hold
+// the dir (the cold-moment re-read the transient memory layer performs).
+func BuildMemoryPromptDir(memoryDir string) string {
+	if !IsAutoMemoryEnabled() {
+		return ""
+	}
+
 	lines := buildMemoryLines("auto memory", memoryDir, false)
 
 	entrypoint := filepath.Join(memoryDir, EntrypointName)

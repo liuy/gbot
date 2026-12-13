@@ -125,7 +125,8 @@ type Engine struct {
 	memoryDir          string // override for GetMemoryPath; empty = use workingDir-derived path
 	attachments        *attachment.Queue
 	reminderEngine     *attachment.ReminderEngine
-	systemPrompt       string                   // stored system prompt for fork agent access
+	systemPrompt       *ctxbuild.SystemPrompt   // effective prompt: canonical base + transient memory block; swapped wholesale under mu (see SystemPrompt/SetSystemPromptSpec)
+	basePrompt         *ctxbuild.SystemPrompt   // canonical prompt without the transient memory layer; the rollback target for session switches and the base promotions land on
 	skillListing       string                   // formatted skill listing for /context breakdown
 	agentDefs          []*types.AgentDefinition // agent definitions for /context breakdown
 	queryActive        atomic.Int32             // atomic: 1 = query/turn loop running, 0 = idle
@@ -196,7 +197,7 @@ type Engine struct {
 	// deliberately get none: a running sub-agent must not change instructions
 	// mid-task, so it keeps the map NewSubEngine copied from its parent.
 	// Guarded by mu, like the two fields it rewrites.
-	contextRefresher func() (systemPrompt string, userContext map[string]string)
+	contextRefresher func() (systemPrompt *ctxbuild.SystemPrompt, userContext map[string]string)
 
 	// agentType is the sub-agent type (e.g. "General", "Explore", "Planner").
 	// Empty for the main engine. Set by NewSubEngine from SubEngineOptions.AgentType.
@@ -390,6 +391,13 @@ type Engine struct {
 	// global order is e.mu → calibMu, never reversed.
 	calibrations map[string]*tokenCalibration
 	calibMu      sync.Mutex
+
+	// specEstimateMemo caches the pure-spec half of the /context breakdown
+	// (spec_estimate.go): single slot, atomic pointer swap, no lock — the
+	// compute path may not hold e.mu (it reads modelKey). specEstimateComputes
+	// counts misses for test observability.
+	specEstimateMemo     atomic.Pointer[specEstimateEntry]
+	specEstimateComputes atomic.Int64
 }
 
 // getWorkingDir returns the engine's current working directory.
@@ -3052,22 +3060,11 @@ func (e *Engine) callLLM(ctx context.Context, systemPrompt string) (*types.Messa
 	var cacheControl *types.CacheControlConfig
 	var promptStateKey *llm.PromptStateKey
 	if systemPrompt != "" {
-		// Hot-load SYSTEM.md on every API call via {{SYSTEM}} stub
-		systemText, _ := ctxbuild.LoadSystemFile()
-		if systemText == "" {
-			systemText = ctxbuild.DefaultBasePrompt()
-		}
-		systemPrompt = strings.Replace(systemPrompt, "{{SYSTEM}}", systemText, 1)
-
-		// Hot-load SOUL.md via {{SOUL}} stub at end of system prompt;
-		// no file → the embedded default persona (SoulExpansion)
-		systemPrompt = strings.Replace(systemPrompt, "{{SOUL}}", ctxbuild.SoulExpansion(), 1)
-		systemPrompt = strings.Replace(systemPrompt, "{{MODEL}}", e.model, 1)
+		// Hot-load SYSTEM.md/SOUL.md and the model/modalities stubs — the
+		// single shared expansion, byte-identical to DumpAPIRequest and the
+		// breakdown estimator.
 		modalities := e.inputModalities
-		if len(modalities) == 0 {
-			modalities = []string{"text"}
-		}
-		systemPrompt = strings.Replace(systemPrompt, "{{MODALITIES}}", strings.Join(modalities, "+"), 1)
+		systemPrompt = ctxbuild.ExpandRequestStubs(systemPrompt, e.model, modalities)
 		systemBlocks = []llm.SystemBlockParam{
 			{Type: "text", Text: systemPrompt},
 		}
@@ -4235,7 +4232,7 @@ func (e *Engine) DumpAPIRequest() *APIRequestDump {
 	toolSearchSnap := e.toolSearch
 	toolOrderCopy := make([]string, len(e.toolOrder))
 	copy(toolOrderCopy, e.toolOrder)
-	systemPromptRaw := e.systemPrompt
+	systemPromptRaw := e.systemPrompt.Flatten()
 	// Snapshot with systemPrompt so the dump shows one generation of the
 	// prefix, not a refreshed head over a stale tail.
 	ctxMap := e.userContextMap
@@ -4315,19 +4312,9 @@ func (e *Engine) DumpAPIRequest() *APIRequestDump {
 		}
 	}
 
-	// Hot-load SYSTEM.md and SOUL.md (same as callLLM).
-	systemText, _ := ctxbuild.LoadSystemFile()
-	if systemText == "" {
-		systemText = ctxbuild.DefaultBasePrompt()
-	}
-	systemPromptRaw = strings.Replace(systemPromptRaw, "{{SYSTEM}}", systemText, 1)
-
-	systemPromptRaw = strings.Replace(systemPromptRaw, "{{SOUL}}", ctxbuild.SoulExpansion(), 1)
-	systemPromptRaw = strings.Replace(systemPromptRaw, "{{MODEL}}", model, 1)
-	if len(modalities) == 0 {
-		modalities = []string{"text"}
-	}
-	systemPromptRaw = strings.Replace(systemPromptRaw, "{{MODALITIES}}", strings.Join(modalities, "+"), 1)
+	// Hot-load SYSTEM.md and SOUL.md — the shared expansion, byte-identical
+	// to callLLM and the breakdown estimator.
+	systemPromptRaw = ctxbuild.ExpandRequestStubs(systemPromptRaw, model, modalities)
 
 	return &APIRequestDump{
 		Model:         model,
@@ -4567,7 +4554,13 @@ func (e *Engine) Reset() {
 	e.toolSearch = newToolSearchState()
 	e.lastPersistedIdx = 0
 	e.forkParentUUID = ""
+	// Roll back the transient memory layer to the canonical base, then — after
+	// the unlock, the promotion takes its own lock — re-read fresh memory: a
+	// reset is a cache-cold moment, the new transcript's first request carries
+	// the current index.
+	e.systemPrompt = e.basePrompt
 	e.mu.Unlock()
+	e.PromoteTurnPrompt()
 }
 
 // NewSession creates a new empty session and resets engine state.
@@ -4590,6 +4583,8 @@ func (e *Engine) NewSession(projectDir, title string) error {
 	e.sessionID = session.SessionID
 	e.projectDir = projectDir
 	e.setTaskDirForSession(session.SessionID)
+	// NewSession goes through Reset, which already rolled back the transient
+	// layer; the fields below only rebind the session identity.
 	e.mu.Unlock()
 	return nil
 }
@@ -4616,7 +4611,14 @@ func (e *Engine) ForkSession(title string) ([]types.Message, error) {
 	e.markAllPersisted()
 	e.forkParentUUID = ""
 	e.setTaskDirForSession(forked.SessionID)
+	// Roll back the transient memory layer to the canonical base, then — after
+	// the unlock, the promotion takes its own lock — re-read fresh memory: a
+	// fork is a cache-cold moment, the forked transcript's first request
+	// carries the current index no matter how many promotions preceded the
+	// switch.
+	e.systemPrompt = e.basePrompt
 	e.mu.Unlock()
+	e.PromoteTurnPrompt()
 	return engineMsgs, nil
 }
 
@@ -4650,7 +4652,13 @@ func (e *Engine) SwitchSession(sessionID string) ([]types.Message, error) {
 	e.markAllPersisted()
 	e.forkParentUUID = ""
 	e.setTaskDirForSession(sessionID)
+	// Roll back the transient memory layer to the canonical base, then — after
+	// the unlock, the promotion takes its own lock — re-read fresh memory: a
+	// session switch is a cache-cold moment, the switched-to transcript's
+	// first request carries the current index.
+	e.systemPrompt = e.basePrompt
 	e.mu.Unlock()
+	e.PromoteTurnPrompt()
 	return engineMsgs, nil
 }
 
@@ -5413,8 +5421,12 @@ func (e *Engine) NewSubEngine(opts SubEngineOptions) *Engine {
 		// start, matching TS's single global originalCwd.
 		workingDir:         subWorkingDir,
 		originalWorkingDir: e.originalWorkingDir,
-		systemPrompt:       opts.SystemPrompt,
-		senders:            make(map[string]send.FileSender),
+		// The literal prompt doubles as the sub-engine's base: the sub-engine
+		// never promotes (no refresher), but session-switch rollbacks assign
+		// basePrompt wholesale, and a nil base would wipe the literal.
+		systemPrompt: ctxbuild.LiteralSystemPrompt(opts.SystemPrompt),
+		basePrompt:   ctxbuild.LiteralSystemPrompt(opts.SystemPrompt),
+		senders:      make(map[string]send.FileSender),
 	}
 }
 
@@ -5552,11 +5564,14 @@ func (e *Engine) ProjectDir() string {
 	return e.projectDir
 }
 
-// SystemPrompt returns the stored system prompt bytes.
+// SystemPrompt returns the stored system prompt bytes. The spec is immutable,
+// so the value read under the lock stays valid after it is released: a
+// concurrent swap installs a different pointer, never rewrites this one.
 func (e *Engine) SystemPrompt() string {
 	e.mu.RLock()
-	defer e.mu.RUnlock()
-	return e.systemPrompt
+	spec := e.systemPrompt
+	e.mu.RUnlock()
+	return spec.Flatten()
 }
 
 // IsBusy reports whether a query, attachment-processing turn, or manual
@@ -5570,16 +5585,34 @@ func (e *Engine) AttachmentsLen() int {
 	return e.attachments.Len()
 }
 
-// SetSystemPrompt stores the system prompt for later access by fork agents.
+// SetSystemPrompt stores a hand-set system prompt as a single anonymous
+// block — dream's static prompt, sub-engine prompts, tests. No sources, so
+// the breakdown attributes nothing from a prompt it never assembled.
 func (e *Engine) SetSystemPrompt(sp string) {
+	e.SetSystemPromptSpec(ctxbuild.LiteralSystemPrompt(sp))
+}
+
+// SetSystemPromptSpec installs a canonical base spec wholesale: basePrompt
+// and systemPrompt both take it — the effective prompt equals the base until
+// the next cold moment (boot, session switch/fork/Reset, refresh) promotes
+// fresh memory. Callers installing a spec that already carries a memory
+// block get it double-billed on the next promotion; production wiring
+// installs memoryless canonicals (see BuildSystemPromptSpec). The whole value
+// is swapped in one lock hold: string and sources never tear apart, which is
+// the invariant every reader below relies on.
+func (e *Engine) SetSystemPromptSpec(sp *ctxbuild.SystemPrompt) {
+	if sp == nil {
+		sp = ctxbuild.LiteralSystemPrompt("")
+	}
 	e.mu.Lock()
+	e.basePrompt = sp
 	e.systemPrompt = sp
 	e.mu.Unlock()
 }
 
 // SetContextRefresher injects the callback that rebuilds the prompt-cache
 // prefix halves. See refreshContext for when it runs.
-func (e *Engine) SetContextRefresher(fn func() (systemPrompt string, userContext map[string]string)) {
+func (e *Engine) SetContextRefresher(fn func() (systemPrompt *ctxbuild.SystemPrompt, userContext map[string]string)) {
 	e.mu.Lock()
 	e.contextRefresher = fn
 	e.mu.Unlock()
@@ -5598,9 +5631,11 @@ func (e *Engine) userContext() map[string]string {
 // refreshContext re-reads the system prompt and the CLAUDE.md/AGENTS.md context
 // and swaps both in, reporting whether a refresh actually happened — callers
 // inside a turn loop need the bool to replace a system prompt they already
-// captured as a parameter. It runs only after a compaction: that is the one
-// moment the prompt-cache prefix is already destroyed by the new summary, so
-// any miss this rebuild costs is absorbed by a miss we are already paying.
+// captured as a parameter. It runs after a compaction and from the exported
+// RefreshContext (the wui config card's reload button): both are moments the
+// prompt-cache prefix is either already destroyed by the new summary or
+// deliberately traded for fresh config, so any miss this rebuild costs is
+// absorbed by a miss we are already paying.
 //
 // Unconditional on purpose. A rebuild with nothing edited usually lands on the
 // same bytes and so still hits, since caching keys on content, not object
@@ -5618,12 +5653,94 @@ func (e *Engine) refreshContext() bool {
 	// Built outside the lock: it does file I/O, and mu is held by the request
 	// path on every turn. The critical section below stays two assignments with
 	// no calls inside, which is what keeps it deadlock-free.
-	systemPrompt, userContext := refresh()
+	spec, userContext := refresh()
+	// A nil spec means "the refresher produced nothing": install the empty
+	// literal and inject no memory — a placeholder bolted onto an empty
+	// literal would fabricate half a prompt, not extend one.
+	eff := spec
+	if spec == nil {
+		spec = ctxbuild.LiteralSystemPrompt("")
+		eff = spec
+	} else if inj, ok := ctxbuild.ReadMemoryInjection(ctxbuild.MemoryDirFor(spec, e.originalWorkingDir)); ok {
+		// The canonical rebuild re-inserts fresh memory: the effective
+		// prompt a compaction or manual reload hands back must carry the
+		// current index, not the pre-refresh baked bytes.
+		eff = spec.WithMemoryBlock(inj)
+	}
 	e.mu.Lock()
-	e.systemPrompt = systemPrompt
+	e.basePrompt = spec
+	// nil guard: New wires a refresher without a spec, and e.systemPrompt ==
+	// nil is a legal pre-first-install state — Flatten() guards nil, this bare
+	// .Text read would panic. Byte-equal refresh keeps the old pointer: spec
+	// identity feeds the estimate memo key, and byte-stable requests keep the
+	// prompt-cache prefix.
+	if e.systemPrompt == nil || eff.Text != e.systemPrompt.Text {
+		e.systemPrompt = eff
+	}
 	e.userContextMap = userContext
 	e.mu.Unlock()
 	return true
+}
+
+// promptPromotion is the prepared half of a per-query memory injection: the
+// disk read happens outside e.mu (prepare), the installation inside
+// (commit) — the same lock discipline SetSystemPromptSpec/refreshContext use.
+type promptPromotion struct {
+	inj    ctxbuild.MemoryInjection
+	hasMem bool
+}
+
+// preparePromptPromotion reads the memory injection without holding e.mu.
+// Gating: only engines wired with a refresher promote — sub-agents and dream
+// engines carry literal prompts with no refresher, so their frozen
+// instructions survive by construction — and only a non-empty canonical
+// base has a transient layer to build on.
+func (e *Engine) preparePromptPromotion() *promptPromotion {
+	e.mu.RLock()
+	refresh := e.contextRefresher
+	base := e.basePrompt
+	e.mu.RUnlock()
+	if refresh == nil || e.isSubagent || base == nil || base.Text == "" {
+		return nil
+	}
+	inj, ok := ctxbuild.ReadMemoryInjection(ctxbuild.MemoryDirFor(base, e.originalWorkingDir))
+	if !ok {
+		return &promptPromotion{}
+	}
+	return &promptPromotion{inj: inj, hasMem: true}
+}
+
+// commitPromptPromotion installs the injection on the base as it stands at
+// commit time — a concurrent refreshContext/SetSystemPromptSpec that swapped
+// the base wins, and the injection lands on that base, never on the
+// prepare-time snapshot. A byte-equal effective prompt keeps the installed
+// one: spec identity feeds the estimate memo key and byte-stable requests
+// keep hitting the prompt-cache prefix across queries.
+func (e *Engine) commitPromptPromotion(p *promptPromotion) bool {
+	if p == nil || !p.hasMem {
+		return false
+	}
+	e.mu.Lock()
+	eff := e.basePrompt.WithMemoryBlock(p.inj)
+	if e.systemPrompt == nil || eff.Text != e.systemPrompt.Text {
+		e.systemPrompt = eff
+		e.mu.Unlock()
+		return true
+	}
+	e.mu.Unlock()
+	return false
+}
+
+// PromoteTurnPrompt re-reads the memory injection and installs it on the
+// base as it stands — the engine's one cold-cache entry point for memory
+// freshness. It runs at boot (the app factory and the wechat daemon wiring,
+// right after the refresher install) and at every session-switch/fork/Reset
+// rollback, and nowhere else: a hot session's queries never re-read memory,
+// so a mid-session MEMORY.md edit waits for the wui config card's reload
+// (RefreshContext) — the one mid-session control point — to reach the next
+// request.
+func (e *Engine) PromoteTurnPrompt() bool {
+	return e.commitPromptPromotion(e.preparePromptPromotion())
 }
 
 // RefreshContext is the exported trigger for manual config reload: same

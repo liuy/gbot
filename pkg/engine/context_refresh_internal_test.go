@@ -15,15 +15,15 @@ import (
 
 // appStyleRefresher mirrors how pkg/app injects the callback: both halves are
 // rebuilt from the construction-time dir, never from a live cwd.
-func appStyleRefresher(dir string) func() (string, map[string]string) {
+func appStyleRefresher(dir string) func() (*ctxbuild.SystemPrompt, map[string]string) {
 	return appStyleRefresherWithMem(dir, "")
 }
 
 // appStyleRefresherWithMem is the same for an engine whose prompt is scoped to
 // its own memory dir, which is how the WeChat daemon engines are wired.
-func appStyleRefresherWithMem(dir, memDir string) func() (string, map[string]string) {
-	return func() (string, map[string]string) {
-		return ctxbuild.BuildSystemPrompt(dir, "", nil, "", memDir),
+func appStyleRefresherWithMem(dir, memDir string) func() (*ctxbuild.SystemPrompt, map[string]string) {
+	return func() (*ctxbuild.SystemPrompt, map[string]string) {
+		return ctxbuild.BuildSystemPromptSpec(dir, "", nil, "", memDir),
 			ctxbuild.LoadContextFiles(dir)
 	}
 }
@@ -439,6 +439,26 @@ func TestContextRefresh_NilRefresherIsNoOp(t *testing.T) {
 	}
 	if got := ctxbuild.BuildPrependUserContext(eng.userContext()); got != before {
 		t.Errorf("user context after refresh with nil refresher = %q, want unchanged %q", got, before)
+	}
+}
+
+// A refresher that returns a nil spec must not install one: SystemPrompt()
+// keeps reading bytes (the defensive empty literal), not a nil field the
+// next accessor has to guard against.
+func TestContextRefresh_NilSpecKeepsUsablePrompt(t *testing.T) {
+	t.Parallel()
+	eng := New(&Params{Model: "test", WorkingDir: t.TempDir()})
+	t.Cleanup(func() { eng.Close() })
+	eng.SetSystemPrompt("frozen prompt")
+	eng.SetContextRefresher(func() (*ctxbuild.SystemPrompt, map[string]string) {
+		return nil, nil
+	})
+
+	if !eng.refreshContext() {
+		t.Fatal("refreshContext with a refresher returned false, want true")
+	}
+	if got := eng.SystemPrompt(); got != "" {
+		t.Errorf("system prompt after nil-spec refresh = %q, want the empty literal", got)
 	}
 }
 

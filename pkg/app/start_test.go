@@ -30,6 +30,7 @@ import (
 	"github.com/liuy/gbot/pkg/hooks"
 	"github.com/liuy/gbot/pkg/hub"
 	"github.com/liuy/gbot/pkg/llm"
+	"github.com/liuy/gbot/pkg/memory/long"
 	"github.com/liuy/gbot/pkg/memory/short"
 	"github.com/liuy/gbot/pkg/tool/repl"
 	"github.com/liuy/gbot/pkg/tui"
@@ -1404,6 +1405,49 @@ func TestPinStart_InstanceFields(t *testing.T) {
 	}
 	if inst.WorkingDir == "" || inst.ProjectDir == "" {
 		t.Errorf("WorkingDir/ProjectDir = %q/%q", inst.WorkingDir, inst.ProjectDir)
+	}
+}
+
+// The boot baseline: Start seeds the initial meter from the canonical
+// assembly plus one memory read (start.go systemPrompt = ...WithMemoryBlock),
+// so a MEMORY.md on disk at boot must already be in inst.SystemPrompt — the
+// frozen parameter every pre-query request would otherwise measure against.
+func TestPinStart_SystemPromptCarriesMemoryBaseline(t *testing.T) {
+	pinSharedCaches(t)
+	t.Setenv("HOME", pinHome(t, pinSettings))
+	t.Setenv("GBOT_PPROF_ADDR", "off")
+	port := freeTCPPort(t)
+	t.Setenv("GBOT_WS_ADDR", "127.0.0.1:"+port)
+	proj := t.TempDir()
+	const sentinel = "PINSTART-MEM-BASELINE-6a2f"
+	// Start resolves the memory dir from its cwd — the temp project — so the
+	// index is seeded under the isolated HOME before the boot runs.
+	memDir := long.GetMemoryPath(proj)
+	if err := os.MkdirAll(memDir, 0o755); err != nil {
+		t.Fatalf("mkdir memory dir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(memDir, long.EntrypointName), []byte("# Memory\n\n- [A](a.md) — "+sentinel+"\n"), 0o644); err != nil {
+		t.Fatalf("write MEMORY.md: %v", err)
+	}
+	oldCwd, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("getwd: %v", err)
+	}
+	if err := os.Chdir(proj); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.Chdir(oldCwd); err != nil {
+			t.Logf("restore chdir(%q): %v", oldCwd, err)
+		}
+	})
+	inst, err := Start(Options{NoTUI: true})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	shutdownInstance(t, inst)
+	if !strings.Contains(inst.SystemPrompt, sentinel) {
+		t.Errorf("SystemPrompt lacks the memory sentinel %q — the boot baseline must pre-inject the first memory read", sentinel)
 	}
 }
 

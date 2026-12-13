@@ -165,8 +165,16 @@ func ContextFiles(workingDir string) (global, project []ContextFile) {
 // and project paths (CWD to root walk).
 // Returns a map matching TS getUserContext() structure.
 func LoadContextFiles(workingDir string) map[string]string {
-	result := make(map[string]string)
 	global, project := ContextFiles(workingDir)
+	return LoadContextFilesFrom(global, project)
+}
+
+// LoadContextFilesFrom assembles the user-context map from already-listed
+// context files — the consumption half of the refresh inputs, shared with
+// the memoized rebuild so the map the signature covers is the map the build
+// produces.
+func LoadContextFilesFrom(global, project []ContextFile) map[string]string {
+	result := make(map[string]string)
 
 	var globalParts []string
 	for _, f := range global {

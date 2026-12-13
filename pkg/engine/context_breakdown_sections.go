@@ -1,101 +1,63 @@
-// Section extraction for the wui context panel accordion. The raw system
-// prompt is in stub form ({{SYSTEM}}/{{SOUL}}/{{MODEL}}/{{MODALITIES}}); the
-// anchors below are the exact spellings Build()/AppendVoiceBlock write, so
-// locating them is a layout scan, not a heading heuristic.
+// Section extraction for the wui context panel accordion. The spec's blocks
+// are the Build assembly units; each block renders one accordion section with
+// the display text the request path sends (count=1 stub expansions). Claimed
+// memory blocks render nothing here — their bytes belong to the memory
+// accordion via buildMemorySections.
 package engine
 
 import (
-	"slices"
 	"strings"
 
 	"github.com/liuy/gbot/pkg/context"
 	"github.com/liuy/gbot/pkg/memory/long"
 )
 
-// stripMemSection removes the typed-memory section's single Build()-written
-// copy from a raw prompt. Shared by the base estimate and the section
-// builder so the strip has one spelling of record.
-func stripMemSection(raw, memPrompt string) string {
-	if memPrompt == "" {
-		return raw
-	}
-	return strings.Replace(raw, "\n\n"+memPrompt, "", 1)
-}
-
-// buildSystemPromptSections splits the memory-stripped raw prompt into its
-// Build()-assembled sections and expands each to the display text the request
-// path sends (engine.go callLLM, count=1 expansions). The soul span consumes
-// its bytes even when no SOUL.md exists — the stub expands to "" there, so
-// the literal "{{SOUL}}" must not leak into an "other" gap.
+// buildSystemPromptSections renders one section per block, in block order.
+// Whitespace-only blocks render no section; a spec that yields no sections
+// returns nil (the wire omits the field). An unclaimed memory block renders
+// as "other": its bytes stayed in the generic bucket, and the wui
+// SEGMENT_I18N table has no "memory" key, so the block's own kind spelling
+// must not become the section id.
 func (e *Engine) buildSystemPromptSections(
-	raw, model string,
+	spec *context.SystemPrompt,
+	claims context.PromptSourceClaims,
+	model string,
 	modalities []string,
-	memPrompt string,
 ) []PromptSection {
-	stripped := stripMemSection(raw, memPrompt)
-	if stripped == "" {
+	if spec == nil {
 		return nil
 	}
 	if len(modalities) == 0 {
 		modalities = []string{"text"}
 	}
 
-	type anchor struct {
-		id    string
-		start int
-	}
-	var anchors []anchor
-	if strings.HasPrefix(stripped, "{{SYSTEM}}") {
-		anchors = append(anchors, anchor{"base", 0})
-	}
-	if i := strings.Index(stripped, "\n\n{{SOUL}}"); i >= 0 {
-		anchors = append(anchors, anchor{"soul", i})
-	}
-	if i := strings.Index(stripped, "\n\n# Environment\n\nRuntime: "); i >= 0 {
-		anchors = append(anchors, anchor{"runtime", i})
-	}
-	if i := strings.Index(stripped, "\n\n## Available Skills\n\n"); i >= 0 {
-		anchors = append(anchors, anchor{"skills", i})
-	}
-	if voiceSep := "\n\n" + context.VoicePromptBlock; strings.HasSuffix(stripped, voiceSep) {
-		anchors = append(anchors, anchor{"voice", len(stripped) - len(voiceSep)})
-	}
-	slices.SortStableFunc(anchors, func(a, b anchor) int { return a.start - b.start })
-
-	// Build writes each section's separator as a leading "\n\n"; stripping it
-	// from the span start yields the section's own bytes. Trailing separators
-	// never occur inside a span — each span ends where the next span's
-	// separator begins.
 	expand := func(text string) string {
 		text = strings.Replace(text, "{{MODEL}}", model, 1)
 		return strings.Replace(text, "{{MODALITIES}}", strings.Join(modalities, "+"), 1)
 	}
 
-	type sectionOut struct{ id, text, source string }
-	var outs, others []sectionOut
-	pos := 0
-	for i, a := range anchors {
-		// Gaps only occur before the first anchor (spans run to the next
-		// anchor's start); whitespace-only gaps are not sections.
-		if gap := strings.TrimSpace(stripped[pos:a.start]); gap != "" {
-			others = append(others, sectionOut{"other", expand(stripped[pos:a.start]), ""})
+	var sections []PromptSection
+	for i, block := range spec.Blocks {
+		if strings.TrimSpace(block.Text) == "" {
+			continue
 		}
-		end := len(stripped)
-		if i+1 < len(anchors) {
-			end = anchors[i+1].start
-		}
-		switch a.id {
-		case "base":
+		var sec PromptSection
+		switch block.Kind {
+		case context.BlockBase:
 			systemText, _ := context.LoadSystemFile()
 			source := "system_md"
 			if systemText == "" {
 				systemText = context.DefaultBasePrompt()
 				source = ""
 			}
-			outs = append(outs, sectionOut{"base", strings.Replace(stripped[a.start:end], "{{SYSTEM}}", systemText, 1), source})
-		case "soul":
+			sec = PromptSection{
+				ID:     "base",
+				Text:   strings.Replace(block.Text, "{{SYSTEM}}", systemText, 1),
+				Source: source,
+			}
+		case context.BlockSoul:
 			// The expansion value carries its own leading "\n\n" on top of the
-			// span's; both must go for the persona header to lead the display.
+			// block's; both must go for the persona header to lead the display.
 			// Badge mirrors the base section: SOUL.md present → file badge,
 			// embedded default → none.
 			soul, _ := context.LoadSoulFile()
@@ -103,29 +65,44 @@ func (e *Engine) buildSystemPromptSections(
 			if soul == "" {
 				source = ""
 			}
-			outs = append(outs, sectionOut{"soul", strings.TrimPrefix(context.SoulExpansion(), "\n\n"), source})
-		case "runtime":
-			outs = append(outs, sectionOut{"runtime", expand(strings.TrimPrefix(stripped[a.start:end], "\n\n")), ""})
-		case "skills":
-			outs = append(outs, sectionOut{"skills", strings.TrimPrefix(stripped[a.start:end], "\n\n"), ""})
-		case "voice":
-			outs = append(outs, sectionOut{"voice", context.VoicePromptBlock, ""})
+			sec = PromptSection{
+				ID:     "soul",
+				Text:   strings.TrimPrefix(context.SoulExpansion(), "\n\n"),
+				Source: source,
+			}
+		case context.BlockRuntime:
+			sec = PromptSection{
+				ID:   "runtime",
+				Text: expand(strings.TrimPrefix(block.Text, "\n\n")),
+			}
+		case context.BlockMemory:
+			// Claimed memory bytes bill to the memory accordion instead;
+			// unclaimed bytes stay visible in the generic bucket.
+			if len(claims.ByBlock[i]) > 0 {
+				continue
+			}
+			sec = PromptSection{
+				ID:   "other",
+				Text: expand(block.Text),
+			}
+		case context.BlockSkills:
+			sec = PromptSection{
+				ID:   "skills",
+				Text: strings.TrimPrefix(block.Text, "\n\n"),
+			}
+		case context.BlockVoice:
+			sec = PromptSection{
+				ID:   "voice",
+				Text: strings.TrimPrefix(block.Text, "\n\n"),
+			}
+		case context.BlockOther:
+			sec = PromptSection{
+				ID:   "other",
+				Text: expand(block.Text),
+			}
 		}
-		pos = end
-	}
-	if tail := strings.TrimSpace(stripped[pos:]); tail != "" {
-		others = append(others, sectionOut{"other", expand(stripped[pos:]), ""})
-	}
-	outs = append(outs, others...)
-
-	sections := make([]PromptSection, 0, len(outs))
-	for _, o := range outs {
-		sections = append(sections, PromptSection{
-			ID:     o.id,
-			Text:   o.text,
-			Tokens: e.EstimateTokensCalibrated(o.text),
-			Source: o.source,
-		})
+		sec.Tokens = e.EstimateTokensCalibrated(sec.Text)
+		sections = append(sections, sec)
 	}
 	return sections
 }

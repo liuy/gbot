@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -116,6 +117,67 @@ func TestEngineFactory_WiresContextRefresher(t *testing.T) {
 	}
 	if strings.Contains(got, sentinelA) {
 		t.Errorf("request after compaction still carries the startup sentinel %s; got: %.300s", sentinelA, got)
+	}
+}
+
+// The refresh inputs must carry the collected runtime snapshot: a dropped
+// Runtime field leaves the snapshot zero and the refreshed prompt's runtime
+// block silently renders host=, os=, go= empty — while the startup prompt
+// (collected on the spot) still shows them, so only a refresh-path
+// assertion catches it. The CLAUDE.md sentinel proves the refresh ran, so
+// the go= check cannot pass vacuously off the startup prompt.
+func TestEngineFactory_RefreshCarriesRuntimeSnapshot(t *testing.T) {
+	t.Setenv("HOME", minimalHome(t))
+	t.Setenv("GBOT_WS_ADDR", "127.0.0.1:0")
+
+	project := t.TempDir()
+	oldCwd, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("getwd: %v", err)
+	}
+	if err := os.Chdir(project); err != nil {
+		t.Fatalf("chdir: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := os.Chdir(oldCwd); err != nil {
+			t.Errorf("restore cwd: %v", err)
+		}
+	})
+
+	const (
+		sentinelA = "APP-RT-SNAP-A-5d21"
+		sentinelB = "APP-RT-SNAP-B-8e42"
+	)
+	claudeMd := filepath.Join(project, "CLAUDE.md")
+	if err := os.WriteFile(claudeMd, []byte("# project rules\n"+sentinelA), 0o644); err != nil {
+		t.Fatalf("write CLAUDE.md: %v", err)
+	}
+	inst, err := Start(Options{NoTUI: true})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	eng, _, err := inst.EngineFactory("rt-snap", "rt-snap", "t", "m")
+	if err != nil {
+		t.Fatalf("engine factory: %v", err)
+	}
+	t.Cleanup(func() { eng.Close() })
+	if err := os.WriteFile(claudeMd, []byte("# project rules\n"+sentinelB), 0o644); err != nil {
+		t.Fatalf("rewrite CLAUDE.md: %v", err)
+	}
+	eng.SetCompactor(stubCompactor{}, engine.AutoCompactConfig{})
+	if _, err := eng.ManualCompact(context.Background(), types.Message{}, ""); err != nil {
+		t.Fatalf("ManualCompact: %v", err)
+	}
+
+	got := dumpedUserContext(eng.DumpAPIRequest())
+	if !strings.Contains(got, sentinelB) {
+		t.Fatalf("request after compaction lacks the edited CLAUDE.md sentinel %s — the refresh never ran, so the runtime check below would pass vacuously; got: %.300s", sentinelB, got)
+	}
+	if sp := eng.DumpAPIRequest().SystemPrompt; !strings.Contains(sp, "go="+runtime.Version()) {
+		t.Errorf("refreshed prompt lacks the collected go=%s — the refresh inputs dropped the runtime snapshot:\n%.200s", runtime.Version(), sp)
+	}
+	if sp := eng.DumpAPIRequest().SystemPrompt; !strings.Contains(sp, "workspace="+project) {
+		t.Errorf("refreshed prompt lacks workspace=%s:\n%.200s", project, sp)
 	}
 }
 
