@@ -545,18 +545,21 @@ export function createSidebar(opts: { mainContent: HTMLElement }): SidebarHandle
     // list = pure switching, ＋ = create. busy is guarded at click time.
     if (sec === 'sessions') {
       title.classList.add('flex', 'items-center', 'justify-between')
-      const plus = createNode('button', {
-        className:
-          'flex items-center justify-center p-1.5 -m-1 rounded-lg text-t2 hover:text-t1 cursor-pointer',
-        props: { type: 'button' },
-        attrs: { 'aria-label': t('sidebarNewSession') },
-      })
-      plus.appendChild(renderIcon('plus', { size: 14 }))
-      plus.addEventListener('click', (e) => {
-        e.stopPropagation()
-        if (busy) return
-        closeRailFlyout()
-        handlers.newSession()
+      const plus = createIconButton({
+        icon: 'plus',
+        label: t('sidebarNewSession'),
+        labelKey: 'sidebarNewSession',
+        variant: 'ghost',
+        size: 'auto',
+        iconSize: 14,
+        // -m-1 offsets p-1.5 so the ＋ row reads full-width in the title.
+        className: 'p-1.5 -m-1 rounded-lg cursor-pointer',
+        onClick: (e) => {
+          e.stopPropagation()
+          if (busy) return
+          closeRailFlyout()
+          handlers.newSession()
+        },
       })
       title.appendChild(plus)
     }

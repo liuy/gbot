@@ -2,6 +2,7 @@ import type { Block } from './model'
 import type { ArtifactListItem } from './types'
 import { createElement } from './dom'
 import { renderIcon } from './icons'
+import { createIconButton } from './buttons'
 import { loadModelViewer } from './model_viewer_loader'
 import { t, type StaticKey } from './i18n'
 import { isImeKeyEvent } from './utils'
@@ -221,11 +222,16 @@ export function createArtifactSheet(opts: { onSelfClose?: () => void } = {}): Ar
   // p-2 makes a 32px touch target — the same stray-thumb-tap class of risk
   // the vnc veil-tap close carried: a bare 16px glyph on the phone band is
   // too easy to hit while reaching for the walk toggle.
-  const downloadBtn = createElement('button', 'text-t2 cursor-pointer select-none flex items-center p-2')
-  downloadBtn.type = 'button'
+  const downloadBtn = createIconButton({
+    icon: 'download',
+    label: t('artifactDownload'),
+    labelKey: 'artifactDownload',
+    variant: 'ghost',
+    size: 'auto',
+    iconSize: 16,
+    className: 'cursor-pointer select-none p-2',
+  })
   downloadBtn.setAttribute('data-artifact-download', '')
-  downloadBtn.setAttribute('aria-label', t('artifactDownload'))
-  downloadBtn.replaceChildren(renderIcon('download', { size: 16 }))
   let downloadName = ''
   downloadBtn.addEventListener('click', () => {
     if (downloadName === '') return

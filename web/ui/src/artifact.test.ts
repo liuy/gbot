@@ -391,9 +391,10 @@ describe('createArtifactSheet', () => {
     // No per-type .hidden toggling exists anymore — the chip rides the bar
     // visibly even on a never-opened sheet.
     expect(btn.classList.contains('hidden')).toBe(false)
-    expect(btn.className).toBe('text-t2 cursor-pointer select-none flex items-center p-2')
+    expect(btn.className).toBe('flex items-center justify-center transition-colors btn-press text-t2 hover:text-t1 cursor-pointer select-none p-2')
     expect((btn as HTMLButtonElement).type).toBe('button')
     expect(btn.getAttribute('aria-label')).toBe(t('artifactDownload'))
+    expect(btn.getAttribute('data-i18n-aria')).toBe('artifactDownload')
   })
 
   it('every open type keeps the download button visible', () => {

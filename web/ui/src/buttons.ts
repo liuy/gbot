@@ -164,6 +164,11 @@ export function createIconButton(opts: IconButtonOptions): HTMLButtonElement {
 
 export interface TextButtonOptions {
   text: string
+  // i18n key for the accessible name: when present the aria-label derives
+  // from t() AND carries a data-i18n-aria anchor, so a mid-session locale
+  // switch rewrites what screen readers announce. Plain `text` stays for
+  // literal (non-translatable) labels.
+  labelKey?: StaticKey
   variant: 'primary' | 'danger' | 'ghost' | 'link'
   size?: 'sm' | 'md'
   icon?: IconName
@@ -176,10 +181,18 @@ export interface TextButtonOptions {
 
 export function createTextButton(opts: TextButtonOptions): HTMLButtonElement {
   const size = opts.size ?? 'sm'
+  // Empty text keeps the element aria-label-free, matching the pre-labelKey
+  // behavior (combo triggers render with a placeholder '' while loading).
+  const ariaLabel = opts.labelKey !== undefined ? t(opts.labelKey) : opts.text
   const btn = createNode('button', {
     className: textButtonRecipe({ variant: opts.variant, size, class: opts.className }),
     props: { type: 'button' },
-    attrs: opts.text ? { 'aria-label': opts.text } : {},
+    attrs: ariaLabel
+      ? {
+          'aria-label': ariaLabel,
+          ...(opts.labelKey !== undefined ? { 'data-i18n-aria': opts.labelKey } : {}),
+        }
+      : {},
   })
   if (opts.icon) {
     const icon = renderIcon(opts.icon, { size: opts.iconSize ?? 14 })

@@ -2,7 +2,7 @@ import 'cropperjs'
 import type { CropperCanvas, CropperImage, CropperSelection } from 'cropperjs'
 import { AVATAR_SIDE, encodeCanvas } from './avatar'
 import { createElement, createNode } from './dom'
-import { renderIcon } from './icons'
+import { createIconButton, createTextButton } from './buttons'
 import { t } from './i18n'
 import { isImeKeyEvent } from './utils'
 
@@ -90,28 +90,40 @@ export function openAvatarCropper(file: File): Promise<Blob | null> {
       text: t('avatarCropTitle'),
       attrs: { 'data-avatar-crop-title': '' },
     })
-    const cancelBtn = createNode('button', {
-      className:
-        'px-4 py-1.5 text-[12px] rounded-lg cursor-pointer border bg-ink3 text-t2 border-transparent',
+    const cancelBtn = createTextButton({
       text: t('cancelBtn'),
-      attrs: { 'data-avatar-crop-cancel': '' },
+      labelKey: 'cancelBtn',
+      variant: 'ghost',
+      size: 'sm',
+      // bg-ink3/border carry over the chip visual; twMerge resolves the
+      // ghost variant's bg-transparent/hover:bg-ink3/50 against them.
+      className: 'px-4 py-1.5 text-[12px] cursor-pointer border bg-ink3 border-transparent',
     })
-    const confirmBtn = createNode('button', {
-      className:
-        'px-4 py-1.5 text-[12px] rounded-lg cursor-pointer border text-blue border-blue/40 bg-blue/10',
+    cancelBtn.setAttribute('data-avatar-crop-cancel', '')
+    const confirmBtn = createTextButton({
       text: t('avatarCropConfirm'),
-      attrs: { 'data-avatar-crop-confirm': '' },
+      labelKey: 'avatarCropConfirm',
+      variant: 'primary',
+      size: 'sm',
+      // bg-blue/10 + border are the site's softer primary tint; twMerge
+      // drops the variant's bg-blue/20 in favor of the carried one.
+      className: 'px-4 py-1.5 text-[12px] cursor-pointer border border-blue/40 bg-blue/10',
     })
+    confirmBtn.setAttribute('data-avatar-crop-confirm', '')
     // 90°-step rotate for sideways photos. Free-angle two-finger rotation
     // also works now (rotatable is on for the button) — an accepted
     // trade-off; confirm of an angled image simply crops what the frame
     // shows.
-    const rotateBtn = createNode('button', {
-      className:
-        'px-3 py-1.5 rounded-lg cursor-pointer border bg-ink3 text-t2 border-transparent',
-      attrs: { 'data-avatar-crop-rotate': '', 'aria-label': t('avatarCropRotate') },
+    const rotateBtn = createIconButton({
+      icon: 'rotate-cw',
+      label: t('avatarCropRotate'),
+      labelKey: 'avatarCropRotate',
+      variant: 'ghost',
+      size: 'auto',
+      iconSize: 15,
+      className: 'px-3 py-1.5 rounded-lg cursor-pointer border bg-ink3 border-transparent',
     })
-    rotateBtn.append(renderIcon('rotate-cw', { size: 15 }))
+    rotateBtn.setAttribute('data-avatar-crop-rotate', '')
     const actions = createElement('div', 'flex gap-2 items-center')
     const actionsRight = createElement('div', 'flex gap-2 justify-end flex-1')
     actionsRight.append(cancelBtn, confirmBtn)

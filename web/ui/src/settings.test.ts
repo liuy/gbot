@@ -3082,7 +3082,7 @@ describe('avatar row', () => {
     opts.avatarHead = 404
     expect(
       (page.root.querySelector('[data-avatar-remove="user"]') as HTMLElement).className,
-    ).toBe('text-[11px] px-2.5 py-1 rounded-full border border-hairline bg-ink3 text-red cursor-pointer')
+    ).toBe('transition-colors text-red hover:bg-red/20 btn-press text-[11px] px-2.5 py-1 rounded-full border border-hairline bg-ink3 cursor-pointer')
     ;(page.root.querySelector('[data-avatar-remove="user"]') as HTMLElement).click()
 
     await vi.waitFor(() => {
@@ -4293,17 +4293,19 @@ describe('remote endpoints', () => {
     const cancel = row.children[0] as HTMLButtonElement
     const save = row.children[1] as HTMLButtonElement
     expect(cancel.className).toBe(
-      'flex-1 py-2.5 rounded-xl text-[13px] font-semibold bg-transparent text-t2 border border-hairline',
+      'transition-colors bg-transparent text-t2 hover:bg-ink3/50 btn-press flex-1 py-2.5 rounded-xl text-[13px] font-semibold border border-hairline px-0',
     )
     expect(cancel.textContent).toBe('Cancel')
     expect(cancel.getAttribute('data-i18n')).toBe('cancelBtn')
     expect(cancel.getAttribute('data-remote-cancel')).toBe('')
     expect(cancel.type).toBe('button')
-    expect(save.className).toBe('flex-[2] py-2.5 rounded-xl text-[13px] font-semibold bg-blue/15 text-blue border border-blue/35')
+    expect(cancel.getAttribute('data-i18n-aria')).toBe('cancelBtn')
+    expect(save.className).toBe('transition-colors text-blue hover:bg-blue/30 btn-press flex-[2] py-2.5 rounded-xl text-[13px] font-semibold border border-blue/35 bg-blue/15 px-0')
     expect(save.textContent).toBe('Save')
     expect(save.getAttribute('data-i18n')).toBe('saveBtn')
     expect(save.getAttribute('data-remote-save')).toBe('')
     expect(save.type).toBe('button')
+    expect(save.getAttribute('data-i18n-aria')).toBe('saveBtn')
     // Delete keeps its place directly above the row.
     expect((row.previousElementSibling as HTMLElement).hasAttribute('data-remote-delete')).toBe(true)
   })
@@ -4497,13 +4499,13 @@ describe('remote desktop', () => {
     const cancel = row.children[0] as HTMLButtonElement
     const save = row.children[1] as HTMLButtonElement
     expect(cancel.className).toBe(
-      'flex-1 py-2.5 rounded-xl text-[13px] font-semibold bg-transparent text-t2 border border-hairline',
+      'transition-colors bg-transparent text-t2 hover:bg-ink3/50 btn-press flex-1 py-2.5 rounded-xl text-[13px] font-semibold border border-hairline px-0',
     )
     expect(cancel.textContent).toBe('Cancel')
     expect(cancel.getAttribute('data-i18n')).toBe('cancelBtn')
     expect(cancel.getAttribute('data-rd-cancel')).toBe('')
     expect(cancel.type).toBe('button')
-    expect(save.className).toBe('flex-[2] py-2.5 rounded-xl text-[13px] font-semibold bg-blue/15 text-blue border border-blue/35')
+    expect(save.className).toBe('transition-colors text-blue hover:bg-blue/30 btn-press flex-[2] py-2.5 rounded-xl text-[13px] font-semibold border border-blue/35 bg-blue/15 px-0')
     expect(save.textContent).toBe('Save')
     expect(save.getAttribute('data-i18n')).toBe('saveBtn')
     expect(save.getAttribute('data-rd-save')).toBe('')

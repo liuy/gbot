@@ -1,5 +1,6 @@
 import { createElement, createNode } from './dom'
 import { twoStepConfirm } from './utils'
+import { createTextButton } from './buttons'
 import { renderIcon } from './icons'
 import { getThemePref, setThemePref, getResolvedTheme, type ThemePref } from './theme'
 import { HLJS_THEMES, getSavedHljsTheme, saveHljsTheme, applyHljsTheme } from './hljs_themes'
@@ -979,11 +980,18 @@ export function createSettingsPage(
       avatarInput.dataset.target = who
       avatarInput.click()
     })
-    const removeBtn = createNode('button', {
+    const removeBtn = createTextButton({
+      text: t('avatarRemove'),
+      labelKey: 'avatarRemove',
+      variant: 'danger',
+      size: 'sm',
+      // rounded-full/border/bg-ink3 carry the pill visual; twMerge drops the
+      // danger variant's rounded-lg/bg-red/10 in favor of the carried ones.
       className:
-        'text-[11px] px-2.5 py-1 rounded-full border border-hairline bg-ink3 text-red cursor-pointer',
-      ...L('avatarRemove', { type: 'button', 'data-avatar-remove': who }),
+        'text-[11px] px-2.5 py-1 rounded-full border border-hairline bg-ink3 cursor-pointer',
     })
+    removeBtn.setAttribute('data-avatar-remove', who)
+    removeBtn.setAttribute('data-i18n', 'avatarRemove')
     // Success is silent — the rewrite IS the feedback (every holder with a
     // data-avatar marker flips in place). Only failures toast.
     removeBtn.addEventListener('click', (e) => {
@@ -1728,14 +1736,24 @@ export function createSettingsPage(
     ...L('remoteDelete', { 'data-remote-delete': '' }),
   })
 
-  const remoteCancelBtn = createNode('button', {
-    className: 'flex-1 py-2.5 rounded-xl text-[13px] font-semibold bg-transparent text-t2 border border-hairline',
-    ...L('cancelBtn', { type: 'button', 'data-remote-cancel': '' }),
-  }) as HTMLButtonElement
-  const remoteSaveBtn = createNode('button', {
-    className: 'flex-[2] py-2.5 rounded-xl text-[13px] font-semibold bg-blue/15 text-blue border border-blue/35',
-    ...L('saveBtn', { type: 'button', 'data-remote-save': '' }),
-  }) as HTMLButtonElement
+  const remoteCancelBtn = createTextButton({
+    text: t('cancelBtn'),
+    labelKey: 'cancelBtn',
+    variant: 'ghost',
+    size: 'sm',
+    className: 'flex-1 py-2.5 rounded-xl text-[13px] font-semibold border border-hairline px-0',
+  })
+  remoteCancelBtn.setAttribute('data-remote-cancel', '')
+  remoteCancelBtn.setAttribute('data-i18n', 'cancelBtn')
+  const remoteSaveBtn = createTextButton({
+    text: t('saveBtn'),
+    labelKey: 'saveBtn',
+    variant: 'primary',
+    size: 'sm',
+    className: 'flex-[2] py-2.5 rounded-xl text-[13px] font-semibold border border-blue/35 bg-blue/15 px-0',
+  })
+  remoteSaveBtn.setAttribute('data-remote-save', '')
+  remoteSaveBtn.setAttribute('data-i18n', 'saveBtn')
 
   const showRemoteForm = (open: boolean) => {
     remoteList.classList.toggle('hidden', open)
@@ -1938,10 +1956,15 @@ export function createSettingsPage(
     props: { type: 'text', spellcheck: false },
     attrs: { 'data-rd-addr': '' },
   }) as HTMLInputElement
-  const rdTestBtn = createNode('button', {
+  const rdTestBtn = createTextButton({
+    text: t('testBtn'),
+    labelKey: 'testBtn',
+    variant: 'link',
+    size: 'sm',
     className: 'text-blue text-[13px] font-medium px-1.5 shrink-0 cursor-pointer bg-transparent border-none',
-    ...L('testBtn', { type: 'button', 'data-rd-test': '' }),
-  }) as HTMLButtonElement
+  })
+  rdTestBtn.setAttribute('data-rd-test', '')
+  rdTestBtn.setAttribute('data-i18n', 'testBtn')
   const rdAddrRow = createElement('div', 'flex items-center gap-1')
   rdAddrRow.append(rdAddrInput, rdTestBtn)
   const rdAddrWrap = createElement('div', 'px-3 pt-2')
@@ -1952,14 +1975,24 @@ export function createSettingsPage(
     ...L('remoteDelete', { 'data-rd-delete': '' }),
   })
 
-  const rdCancelBtn = createNode('button', {
-    className: 'flex-1 py-2.5 rounded-xl text-[13px] font-semibold bg-transparent text-t2 border border-hairline',
-    ...L('cancelBtn', { type: 'button', 'data-rd-cancel': '' }),
-  }) as HTMLButtonElement
-  const rdSaveBtn = createNode('button', {
-    className: 'flex-[2] py-2.5 rounded-xl text-[13px] font-semibold bg-blue/15 text-blue border border-blue/35',
-    ...L('saveBtn', { type: 'button', 'data-rd-save': '' }),
-  }) as HTMLButtonElement
+  const rdCancelBtn = createTextButton({
+    text: t('cancelBtn'),
+    labelKey: 'cancelBtn',
+    variant: 'ghost',
+    size: 'sm',
+    className: 'flex-1 py-2.5 rounded-xl text-[13px] font-semibold border border-hairline px-0',
+  })
+  rdCancelBtn.setAttribute('data-rd-cancel', '')
+  rdCancelBtn.setAttribute('data-i18n', 'cancelBtn')
+  const rdSaveBtn = createTextButton({
+    text: t('saveBtn'),
+    labelKey: 'saveBtn',
+    variant: 'primary',
+    size: 'sm',
+    className: 'flex-[2] py-2.5 rounded-xl text-[13px] font-semibold border border-blue/35 bg-blue/15 px-0',
+  })
+  rdSaveBtn.setAttribute('data-rd-save', '')
+  rdSaveBtn.setAttribute('data-i18n', 'saveBtn')
 
   const showDeviceForm = (open: boolean) => {
     rdList.classList.toggle('hidden', open)
@@ -2326,14 +2359,24 @@ export function createSettingsPage(
   })
   addWebEngineBtn.append(renderIcon('plus', { size: 16 }), createNode('span', L('webAddEngine')))
   addWebEngineBtn.addEventListener('click', () => openWebAdd())
-  const webCancelBtn = createNode('button', {
-    className: 'flex-1 py-2.5 rounded-xl text-[13px] font-semibold bg-transparent text-t2 border border-hairline',
-    ...L('cancelBtn', { 'data-web-cancel': '' }),
-  }) as HTMLButtonElement
-  const webSaveBtn = createNode('button', {
-    className: 'flex-[2] py-2.5 rounded-xl text-[13px] font-semibold bg-blue/15 text-blue border border-blue/35',
-    ...L('saveBtn', { 'data-web-save': '' }),
-  }) as HTMLButtonElement
+  const webCancelBtn = createTextButton({
+    text: t('cancelBtn'),
+    labelKey: 'cancelBtn',
+    variant: 'ghost',
+    size: 'sm',
+    className: 'flex-1 py-2.5 rounded-xl text-[13px] font-semibold border border-hairline px-0',
+  })
+  webCancelBtn.setAttribute('data-web-cancel', '')
+  webCancelBtn.setAttribute('data-i18n', 'cancelBtn')
+  const webSaveBtn = createTextButton({
+    text: t('saveBtn'),
+    labelKey: 'saveBtn',
+    variant: 'primary',
+    size: 'sm',
+    className: 'flex-[2] py-2.5 rounded-xl text-[13px] font-semibold border border-blue/35 bg-blue/15 px-0',
+  })
+  webSaveBtn.setAttribute('data-web-save', '')
+  webSaveBtn.setAttribute('data-i18n', 'saveBtn')
   webScreen.append(
     sectionLabel('webProxySection'),
     createNode('div', { className: 'px-3 pb-2.5' }, webProxyInput),
@@ -2459,14 +2502,24 @@ export function createSettingsPage(
   })
   const webAddKeyRow = createElement('div', 'flex items-center gap-1.5')
   webAddKeyRow.append(webAddKeyInput, webAddKeyEye, webAddKeyDel)
-  const webAddCancelBtn = createNode('button', {
-    className: 'flex-1 py-2.5 rounded-xl text-[13px] font-semibold bg-transparent text-t2 border border-hairline',
-    ...L('cancelBtn', { 'data-web-add-cancel': '' }),
-  }) as HTMLButtonElement
-  const webAddSaveBtn = createNode('button', {
-    className: 'flex-[2] py-2.5 rounded-xl text-[13px] font-semibold bg-blue/15 text-blue border border-blue/35',
-    ...L('saveBtn', { 'data-web-add-save': '' }),
-  }) as HTMLButtonElement
+  const webAddCancelBtn = createTextButton({
+    text: t('cancelBtn'),
+    labelKey: 'cancelBtn',
+    variant: 'ghost',
+    size: 'sm',
+    className: 'flex-1 py-2.5 rounded-xl text-[13px] font-semibold border border-hairline px-0',
+  })
+  webAddCancelBtn.setAttribute('data-web-add-cancel', '')
+  webAddCancelBtn.setAttribute('data-i18n', 'cancelBtn')
+  const webAddSaveBtn = createTextButton({
+    text: t('saveBtn'),
+    labelKey: 'saveBtn',
+    variant: 'primary',
+    size: 'sm',
+    className: 'flex-[2] py-2.5 rounded-xl text-[13px] font-semibold border border-blue/35 bg-blue/15 px-0',
+  })
+  webAddSaveBtn.setAttribute('data-web-add-save', '')
+  webAddSaveBtn.setAttribute('data-i18n', 'saveBtn')
   webAddScreen.append(
     sectionLabel('webEnginesSection'),
     webTiles,
@@ -2766,10 +2819,15 @@ export function createSettingsPage(
   }) as HTMLInputElement
   // Trailing test affordance ON the URL row — the probe answers "does
   // THIS url+key work", so its trigger and its result belong at the input.
-  const testBtn = createNode('button', {
+  const testBtn = createTextButton({
+    text: t('testBtn'),
+    labelKey: 'testBtn',
+    variant: 'link',
+    size: 'sm',
     className: 'text-blue text-[13px] font-medium px-1.5 shrink-0 cursor-pointer bg-transparent border-none',
-    ...L('testBtn', { type: 'button', 'data-test-conn': '' }),
-  }) as HTMLButtonElement
+  })
+  testBtn.setAttribute('data-test-conn', '')
+  testBtn.setAttribute('data-i18n', 'testBtn')
   const testResult = createNode('span', {
     className: 'text-[11px] text-t3',
     attrs: { 'data-test-result': '' },
@@ -2825,14 +2883,24 @@ export function createSettingsPage(
 
   const delZone = createElement('div', '')
 
-  const cancelBtn = createNode('button', {
-    className: 'flex-1 py-2.5 rounded-xl text-[13px] font-semibold bg-transparent text-t2 border border-hairline',
-    ...L('cancelBtn', { 'data-cancel': '' }),
-  }) as HTMLButtonElement
-  const saveBtn = createNode('button', {
-    className: 'flex-[2] py-2.5 rounded-xl text-[13px] font-semibold bg-blue/15 text-blue border border-blue/35',
-    ...L('saveBtn', { 'data-save': '' }),
-  }) as HTMLButtonElement
+  const cancelBtn = createTextButton({
+    text: t('cancelBtn'),
+    labelKey: 'cancelBtn',
+    variant: 'ghost',
+    size: 'sm',
+    className: 'flex-1 py-2.5 rounded-xl text-[13px] font-semibold border border-hairline px-0',
+  })
+  cancelBtn.setAttribute('data-cancel', '')
+  cancelBtn.setAttribute('data-i18n', 'cancelBtn')
+  const saveBtn = createTextButton({
+    text: t('saveBtn'),
+    labelKey: 'saveBtn',
+    variant: 'primary',
+    size: 'sm',
+    className: 'flex-[2] py-2.5 rounded-xl text-[13px] font-semibold border border-blue/35 bg-blue/15 px-0',
+  })
+  saveBtn.setAttribute('data-save', '')
+  saveBtn.setAttribute('data-i18n', 'saveBtn')
 
   editScreen.append(
     sectionLabel('protocolSection'),

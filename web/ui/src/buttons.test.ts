@@ -989,3 +989,28 @@ describe('createIconButton labelKey i18n', () => {
     expect(btn.getAttribute('data-i18n-aria')).toBeNull()
   })
 })
+
+describe('createTextButton labelKey i18n', () => {
+  it('a labelKey anchors the aria-label so retranslate follows a locale switch', () => {
+    setLocale('zh')
+    const btn = createTextButton({ text: t('cancelBtn'), labelKey: 'cancelBtn', variant: 'ghost' })
+    document.body.appendChild(btn)
+    expect(btn.getAttribute('aria-label')).toBe(t('cancelBtn'))
+    expect(btn.getAttribute('data-i18n-aria')).toBe('cancelBtn')
+    setLocale('en')
+    retranslate(document)
+    expect(btn.getAttribute('aria-label')).toBe('Cancel')
+    setLocale('zh')
+    btn.remove()
+  })
+  it('a plain literal text carries no anchor', () => {
+    const btn = createTextButton({ text: 'GBot', variant: 'ghost' })
+    expect(btn.getAttribute('aria-label')).toBe('GBot')
+    expect(btn.getAttribute('data-i18n-aria')).toBeNull()
+  })
+  it('empty text keeps the button aria-label-free', () => {
+    const btn = createTextButton({ text: '', variant: 'link' })
+    expect(btn.getAttribute('aria-label')).toBeNull()
+    expect(btn.getAttribute('data-i18n-aria')).toBeNull()
+  })
+})
