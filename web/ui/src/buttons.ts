@@ -14,7 +14,9 @@ import { progressRingCircles, progressRingDashOffset } from './components/progre
 // for symmetry but currently has zero callers.
 
 export const iconButtonRecipe = tv({
-  base: 'flex items-center justify-center transition-colors',
+  // btn-press hooks the index.css press tier (L23): scale .96 on :active,
+  // guarded there against transform-positioned callers.
+  base: 'flex items-center justify-center transition-colors btn-press',
   variants: {
     variant: {
       default: 'text-blue hover:text-white',
@@ -46,9 +48,11 @@ export const textButtonRecipe = tv({
   base: 'transition-colors',
   variants: {
     variant: {
-      primary: 'rounded-lg bg-blue/20 text-blue hover:bg-blue/30',
-      danger: 'rounded-lg bg-red/10 text-red hover:bg-red/20',
-      ghost: 'rounded-lg bg-transparent text-t2 hover:bg-ink3/50',
+      // btn-press hooks the index.css press tier (L23); link stays out —
+      // breadcrumb-style triggers are text, not pressable affordances.
+      primary: 'rounded-lg bg-blue/20 text-blue hover:bg-blue/30 btn-press',
+      danger: 'rounded-lg bg-red/10 text-red hover:bg-red/20 btn-press',
+      ghost: 'rounded-lg bg-transparent text-t2 hover:bg-ink3/50 btn-press',
       // link: no padding, no rounded — caller controls spacing via container.
       // Used for header breadcrumb triggers (modelPicker/enginePicker/etc).
       link: 'bg-transparent text-t2 hover:text-t1',

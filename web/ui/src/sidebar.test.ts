@@ -436,7 +436,7 @@ describe('createSidebar', () => {
       // Arming uses an inline color (a text-color utility would lose to
       // the button's text-t2 by stylesheet order).
       btn.click()
-      expect(btn.style.color).toBe('rgb(248, 81, 73)')
+      expect(btn.style.color).toBe('var(--color-danger)')
       expect(btn.getAttribute('aria-pressed')).toBe('true')
       expect(fetchMock).not.toHaveBeenCalled()
       expect(refresh).not.toHaveBeenCalled()
@@ -487,7 +487,7 @@ describe('createSidebar', () => {
         expect(btn.getAttribute('aria-pressed')).toBe('false')
         // Disarmed: the next tap is a fresh arm, not a confirm.
         btn.click()
-        expect(btn.style.color).toBe('rgb(248, 81, 73)')
+        expect(btn.style.color).toBe('var(--color-danger)')
         expect(fetchMock).not.toHaveBeenCalled()
       } finally {
         vi.useRealTimers()
@@ -994,7 +994,7 @@ describe('clear-artifacts confirm branch', () => {
       expect(btn.getAttribute('aria-pressed')).toBe('false')
       btn.click()
       expect(fetchMock).toHaveBeenCalledTimes(1)
-      expect(btn.style.color).toBe('rgb(248, 81, 73)')
+      expect(btn.style.color).toBe('var(--color-danger)')
       expect(btn.getAttribute('aria-pressed')).toBe('true')
     } finally {
       vi.unstubAllGlobals()
@@ -1015,7 +1015,7 @@ describe('clear-artifacts confirm branch', () => {
       // t=5000 is the FIRST arm's deadline: the confirm at t=2000 must have
       // cleared it, so the re-arm (deadline t=7000) is still armed here.
       vi.advanceTimersByTime(3000)
-      expect(btn.style.color).toBe('rgb(248, 81, 73)')
+      expect(btn.style.color).toBe('var(--color-danger)')
       expect(btn.getAttribute('aria-pressed')).toBe('true')
     } finally {
       vi.useRealTimers()
@@ -1086,7 +1086,7 @@ describe('rename flow structure pins', () => {
     const { sidebar } = setup()
     const input = startRename(sidebar)
     expect(input.className).toBe(
-      'text-[13px] flex-1 bg-ink2 border border-blue/30 rounded px-1 py-0.5 text-t1 outline-none',
+      'text-[13px] flex-1 bg-ink2 border border-blue/30 rounded-md px-1 py-0.5 text-t1 outline-none',
     )
     expect(input.getAttribute('type')).toBe('text')
     expect(document.activeElement).toBe(input)

@@ -16,7 +16,7 @@ import {
 describe('iconButtonRecipe', () => {
   it('variant=default size=sm emits base + default + sm classes', () => {
     expect(iconButtonRecipe({ variant: 'default', size: 'sm' })).toBe(
-      'flex items-center justify-center transition-colors text-blue hover:text-white w-7 h-7 rounded-full',
+      'flex items-center justify-center transition-colors btn-press text-blue hover:text-white w-7 h-7 rounded-full',
     )
   })
 
@@ -56,7 +56,7 @@ describe('iconButtonRecipe', () => {
 describe('textButtonRecipe', () => {
   it('variant=primary size=sm emits tinted blue + sm padding', () => {
     expect(textButtonRecipe({ variant: 'primary', size: 'sm' })).toBe(
-      'transition-colors rounded-lg bg-blue/20 text-blue hover:bg-blue/30 px-3 py-1.5 text-sm',
+      'transition-colors rounded-lg bg-blue/20 text-blue hover:bg-blue/30 btn-press px-3 py-1.5 text-sm',
     )
   })
 
@@ -70,6 +70,8 @@ describe('textButtonRecipe', () => {
     const out = textButtonRecipe({ variant: 'link' })
     expect(out).toContain('bg-transparent text-t2 hover:text-t1')
     expect(out).not.toContain('rounded-lg')
+    // Link triggers are text, not pressable affordances — no press tier.
+    expect(out).not.toContain('btn-press')
   })
 
   it('variant=ghost emits rounded-lg + transparent bg + ink3 hover', () => {

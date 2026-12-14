@@ -132,7 +132,7 @@ function createInputAsk(
 
   const input = createNode('input', {
     className:
-      'mb-3 w-full rounded card-bg px-3 py-2 font-mono text-sm text-t1 outline-none border border-hairline focus:border-blue',
+      'mb-3 w-full rounded-xl card-bg px-3 py-2 font-mono text-sm text-t1 outline-none border border-hairline focus:border-blue',
     props: { type: ask.masked ? 'password' : 'text', spellcheck: false },
     attrs: { autocomplete: 'off' },
   })

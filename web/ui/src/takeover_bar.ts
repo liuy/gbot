@@ -11,7 +11,7 @@ export interface TakeoverBarHandles {
 const MAX_PROGRESS = 90
 const CURVE_EXPONENT = 2.2
 const FADE_DELAY_MS = 300
-const TRANSITION = 'width .35s ease, opacity .3s ease'
+const TRANSITION = 'width var(--dur-slow) ease, opacity var(--dur-slow) ease'
 
 // No real duration estimate exists for a takeover transfer, so the curve
 // runs against an ASSUMED 2s window: t = elapsed / ASSUMED_MS keeps growing

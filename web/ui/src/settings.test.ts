@@ -5847,7 +5847,7 @@ describe('save, delete, open, close', () => {
       await openEdit(page, 0)
       const del = page.root.querySelector('[data-delete-provider]') as HTMLElement
       del.click()
-      expect(del.style.color).toBe('rgb(248, 81, 73)')
+      expect(del.style.color).toBe('var(--color-danger)')
       expect(del.textContent).toBe(t('deleteArm'))
       expect(del.getAttribute('aria-pressed')).toBe('true')
       expect(putBody).toBeUndefined()
@@ -5893,7 +5893,7 @@ describe('save, delete, open, close', () => {
       const del2 = page2.root.querySelector('[data-delete-provider]') as HTMLElement
       del2.click()
       expect(del2.textContent).toBe(t('deleteArmDefault'))
-      expect(del2.style.color).toBe('rgb(248, 81, 73)')
+      expect(del2.style.color).toBe('var(--color-danger)')
       expect(putBody).toBeUndefined()
       // A name that does not match the default (trimmed) arms the plain copy.
       // Lapse the first window first — a second tap now would confirm.

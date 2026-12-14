@@ -543,7 +543,7 @@ export function createSettingsPage(
   // context (relative), so the toast now hangs from the frame's top edge.
   const toastEl = createNode('div', {
     className:
-      'absolute left-1/2 top-4 -translate-x-1/2 z-[80] bg-ink3 border border-hairline text-t1 text-[12px] px-4 py-2 rounded-full opacity-0 transition-opacity duration-250 pointer-events-none whitespace-nowrap',
+      'absolute left-1/2 top-4 -translate-x-1/2 z-[80] bg-ink3 border border-hairline text-t1 text-[12px] px-4 py-2 rounded-full opacity-0 transition-opacity duration-300 pointer-events-none whitespace-nowrap',
     attrs: { 'data-toast': '' },
   })
   let toastTimer: number | undefined
@@ -1123,7 +1123,7 @@ export function createSettingsPage(
   const hljsLabel = () => HLJS_THEMES.find((t) => t.key === getSavedHljsTheme())?.label ?? getSavedHljsTheme()
   const hljsValue = createNode('span', { className: 'text-[12px] text-t2', text: hljsLabel() })
   const hljsRow = generalRow('highlightsRow', hljsValue)
-  const hljsPanel = createElement('div', 'hidden px-3 pb-3 grid grid-cols-2 gap-1.5')
+  const hljsPanel = createElement('div', 'hidden px-3.5 pb-3 grid grid-cols-2 gap-1.5')
   hljsPanel.setAttribute('data-hljs-panel', '')
   for (const t of HLJS_THEMES) {
     const chip = createNode('button', {
@@ -3033,7 +3033,7 @@ export function createSettingsPage(
         arm: () => {
           const isDefault =
             payload.default.provider !== '' && nameInput.value.trim() === payload.default.provider
-          del.style.color = '#f85149'
+          del.style.color = 'var(--color-danger)'
           del.textContent = isDefault ? t('deleteArmDefault') : t('deleteArm')
           del.setAttribute('aria-pressed', 'true')
         },
@@ -3155,7 +3155,7 @@ export function createSettingsPage(
     // The model name is the map key — an inline input (styled as plain
     // text until focused) so renaming and "+ Add Model" share one shape.
     const nameInp = createNode('input', {
-      className: 'text-xs font-mono flex-1 min-w-0 truncate bg-transparent border border-transparent rounded px-1 -ml-1 py-0.5 text-t1 outline-none focus:border-blue/40',
+      className: 'text-xs font-mono flex-1 min-w-0 truncate bg-transparent border border-transparent rounded-md px-1 -ml-1 py-0.5 text-t1 outline-none focus:border-blue/40',
       // Fresh rows carry a unique __new_N map key so unnamed rows don't
       // collide — but the user sees an empty field, not the key.
       props: { type: 'text', spellcheck: false, placeholder: t('phModelId'), value: name.startsWith('__new_') ? '' : name },
@@ -3356,12 +3356,12 @@ export function createSettingsPage(
     form.kv.forEach((row0, i) => {
       const row = createElement('div', 'flex gap-2 items-center border-b border-hairline last:border-b-0 pl-3 pr-1.5 py-1')
       const kInp = createNode('input', {
-        className: 'flex-[2] min-w-0 px-2 py-1.5 bg-ink3 border border-hairline rounded-lg text-t1 text-[11px] font-mono text-center outline-none focus:border-blue/40',
+        className: 'flex-[2] min-w-0 px-2 py-1.5 bg-ink3 border border-hairline rounded-xl text-t1 text-[11px] font-mono text-center outline-none focus:border-blue/40',
         props: { type: 'text', spellcheck: false, placeholder: t('phParamName'), value: row0.k },
       }) as HTMLInputElement
       kInp.addEventListener('input', () => (form.kv[i].k = kInp.value))
       const vInp = createNode('input', {
-        className: 'flex-[3] min-w-0 px-2 py-1.5 bg-ink3 border border-hairline rounded-lg text-t1 text-[11px] font-mono text-center outline-none focus:border-blue/40',
+        className: 'flex-[3] min-w-0 px-2 py-1.5 bg-ink3 border border-hairline rounded-xl text-t1 text-[11px] font-mono text-center outline-none focus:border-blue/40',
         props: { type: 'text', spellcheck: false, placeholder: t('phParamValue'), value: row0.v },
       }) as HTMLInputElement
       vInp.addEventListener('input', () => (form.kv[i].v = vInp.value))

@@ -68,12 +68,12 @@ describe('Header context display', () => {
 
   it('amber color at 80%', () => {
     header.setContext(160000, 200000)
-    expect(getContextClass()).toContain('text-amber-500')
+    expect(getContextClass()).toContain('text-amber')
   })
 
   it('red color at 90%', () => {
     header.setContext(180000, 200000)
-    expect(getContextClass()).toContain('text-red-500')
+    expect(getContextClass()).toContain('text-danger')
   })
 
   it('updates on repeated calls', () => {
@@ -820,10 +820,10 @@ describe('Header Compact button', () => {
       return (getPanel()!.querySelector('[data-testid="compact-btn"]') as HTMLButtonElement).className
     }
     expect(toneAt(79.9)).toContain('text-blue')
-    expect(toneAt(80)).toContain('text-amber-500')
+    expect(toneAt(80)).toContain('text-amber')
     expect(toneAt(80)).not.toContain('text-blue')
-    expect(toneAt(90)).toContain('text-red-500')
-    expect(toneAt(90)).not.toContain('text-amber-500')
+    expect(toneAt(90)).toContain('text-danger')
+    expect(toneAt(90)).not.toContain('text-amber')
   })
 
   it('compact button class ends with the composed base+tone, no idle suffix', () => {
@@ -844,8 +844,8 @@ describe('Header Compact button', () => {
     // textButtonRecipe prefixes its own classes; the header's contribution is
     // a contiguous base+tone suffix with nothing appended in the idle state.
     expect(toneAt(79.9).endsWith('text-[13px] shrink-0 rounded-md border px-2 py-px text-blue border-blue/60 hover:bg-blue/10')).toBe(true)
-    expect(toneAt(80).endsWith('text-[13px] shrink-0 rounded-md border px-2 py-px text-amber-500 border-amber-500/60 hover:bg-amber-500/10')).toBe(true)
-    expect(toneAt(90).endsWith('text-[13px] shrink-0 rounded-md border px-2 py-px text-red-500 border-red-500/60 hover:bg-red-500/10')).toBe(true)
+    expect(toneAt(80).endsWith('text-[13px] shrink-0 rounded-md border px-2 py-px text-amber border-amber/60 hover:bg-amber/10')).toBe(true)
+    expect(toneAt(90).endsWith('text-[13px] shrink-0 rounded-md border px-2 py-px text-danger border-danger/60 hover:bg-danger/10')).toBe(true)
   })
 
   it('grey and disabled when streaming', () => {
@@ -1090,11 +1090,11 @@ describe('Header model picker list', () => {
     const panel = openPanel()
     const active = list(panel).children[1] as HTMLElement
     const other = list(panel).children[2] as HTMLElement
-    expect(active.className).toBe('w-full flex items-center gap-2 px-3 py-2 rounded-lg text-left transition-colors hover:bg-ink3/50')
+    expect(active.className).toBe('w-full flex items-center gap-2 px-3 py-2 rounded-lg text-left transition-colors hover:bg-ink3/30')
     expect(active.children[0].className).toBe('h-2 w-2 rounded-full shrink-0 bg-blue')
     expect(active.children[1].className).toBe('text-[13px] text-blue')
     expect(active.children[1].textContent).toBe('gpt-5')
-    expect(other.className).toBe('w-full flex items-center gap-2 px-3 py-2 rounded-lg text-left transition-colors hover:bg-ink3/50')
+    expect(other.className).toBe('w-full flex items-center gap-2 px-3 py-2 rounded-lg text-left transition-colors hover:bg-ink3/30')
     expect(other.children[0].className).toBe('h-2 w-2 rounded-full shrink-0 bg-t3/30')
     expect(other.children[1].className).toBe('text-[13px] text-t2')
   })
@@ -1206,7 +1206,7 @@ describe('Header engine picker list', () => {
     const rows = list(panel).children
     expect(rows.length).toBe(3) // two engines + the new-engine footer
     const active = rows[0] as HTMLElement
-    expect(active.className).toBe('w-full flex items-center gap-2 px-3 py-2 rounded-lg text-left transition-colors hover:bg-ink3/50')
+    expect(active.className).toBe('w-full flex items-center gap-2 px-3 py-2 rounded-lg text-left transition-colors hover:bg-ink3/30')
     expect(active.children[0].className).toBe('h-2 w-2 rounded-full shrink-0 bg-blue')
     expect(active.children[1].className).toBe('text-[13px] text-blue')
     expect(active.children[1].textContent).toBe('Main')
@@ -2293,7 +2293,7 @@ describe('Header target switch (multi-endpoint WUI)', () => {
     const p = popup()!
     expect(p.className).toContain('min-w-[220px]')
     const local = row('target-local')
-    expect(local.className).toBe('w-full flex items-center gap-2 px-3 py-2 rounded-lg text-left transition-colors hover:bg-ink3/50')
+    expect(local.className).toBe('w-full flex items-center gap-2 px-3 py-2 rounded-lg text-left transition-colors hover:bg-ink3/30')
     expect(local.getAttribute('data-target-name')).toBeNull()
     expect(local.children[0].className).toBe('h-2 w-2 rounded-full shrink-0 bg-t3/30')
     expect(local.children[1].className).toBe('text-[13px] truncate text-t2')
@@ -2662,7 +2662,7 @@ describe('Header engine picker delete', () => {
       expect(b.className).not.toContain('w-full')
       // Bare icon button spec: compensated pad (36px hit) + round + hover
       // wash, shared by + and −.
-      expect(b.className).toContain('p-2.5 -m-2.5 rounded-md hover:bg-ink3/50')
+      expect(b.className).toContain('p-2.5 -m-2.5 rounded-lg hover:bg-ink3/50')
     }
   })
 
@@ -2678,7 +2678,7 @@ describe('Header engine picker delete', () => {
     enableDelMode(panel)
     const toggle = delToggle(panel)
     expect(toggle.getAttribute('aria-pressed')).toBe('true')
-    expect(toggle.style.color).toBe('rgb(248, 81, 73)')
+    expect(toggle.style.color).toBe('var(--color-danger)')
     expect(toggle.style.backgroundColor).not.toBe('')
     expect(trashFor(panel, 'main')).toBeNull()
     expect(trashFor(panel, 'dream')).toBeNull()
@@ -2743,7 +2743,7 @@ describe('Header engine picker delete', () => {
     clickTrash(panel, 'e2')
     const trash = trashFor(panel, 'e2')!
     expect(trash.getAttribute('aria-pressed')).toBe('true')
-    expect(trash.style.color).toBe('rgb(248, 81, 73)')
+    expect(trash.style.color).toBe('var(--color-danger)')
     expect(deleted).toEqual([])
     expect(switched).toBeNull()
   })

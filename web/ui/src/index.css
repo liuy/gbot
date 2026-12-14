@@ -33,13 +33,26 @@
   --color-violet: #9D5CFF;
   --color-hairline: rgba(120, 180, 255, 0.08);
   --color-line2: rgba(120, 180, 255, 0.04);
+  /* Destructive-action accent (armed two-step confirms, failed upload
+     chips, context meter ≥90%): GitHub danger red. 5.67:1 on ink2 —
+     clears AA small-text even on the glass-solid popover surface. */
+  --color-danger: #f85149;
 }
 
+/* Motion tiers (L11): three durations replace the 100/120/150/160/180/200/
+   250/280/300/350ms zoo. fast 120ms = color/opacity micro-feedback, normal
+   200ms = popovers and panels, slow 300ms = sheets and overlays. Entrance
+   keyframe animations (modalIn / vnc-up / share-pop / pane-slide) and the
+   tuned engine-row collapse (.32s, header.ts) are choreography, not
+   interaction feedback — they stay out of the tier system. */
 /* Elevation tokens (audit M10): two shadow tiers + one popover radius,
    replacing five ad-hoc shadow systems and mixed 12/13/16px radii.
    Theme-neutral on purpose: every consumer sits on dark glass in both
    themes, so one tier per elevation reads right in both. */
 :root {
+  --dur-fast: 120ms;
+  --dur-normal: 200ms;
+  --dur-slow: 300ms;
   --shadow-popover: 0 8px 24px rgba(0, 0, 0, 0.35);
   --shadow-modal: 0 16px 48px rgba(0, 0, 0, 0.4);
   --radius-popover: 12px;
@@ -100,6 +113,18 @@ body {
 button:not(:disabled) {
   cursor: pointer;
 }
+/* Press tier (audit L23): compact buttons press down on click — scale .96
+   over the fast tier (house rule: buttons step on hover, press on click).
+   Scoped to the recipes' btn-press hook (buttons.ts), never bare <button>:
+   row-sized buttons (picker rows, flyout items) must not scale, and the
+   [class*="translate"] guard keeps transform-positioned controls (the
+   sidebar gear rides -translate-x-1/2, the mic a 1px nudge) from losing
+   their position. The transition rule rides unlayered so it replaces the
+   recipes' transition-colors (150ms default) with the tiered 120ms — note
+   the property list NARROWS too: a caller adding hover:border-* or
+   fill/stroke transitions later will snap, not fade. */
+.btn-press { transition: color var(--dur-fast), background-color var(--dur-fast), transform var(--dur-fast); }
+.btn-press:not(:disabled):active:not([class*="translate"]) { transform: scale(.96); }
 /* Custom class used by 17 call sites (header/input_bar/task_panel/jobs_render):
    numbers and code tokens must render monospace. Before 2026-12-14 this class
    had NO definition — every site silently rendered proportional. Keep it as an
@@ -125,8 +150,8 @@ button:not(:disabled) {
 .fade-top { background: linear-gradient(to bottom, #06080F 60%, rgba(6,8,15,0)); }
 .truncate-sm { max-width: 90px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* Settings plugin switch (32×18, shadcn scale). Track is --color-blue (dark #00B4FF / light #333); the knob is the literal #FFFFFF on purpose: --color-white is #333 in light theme and would vanish on the #333 track. */
-.plugin-switch { position: relative; width: 32px; height: 18px; padding: 0; border-radius: 999px; flex: none; cursor: pointer; background: var(--color-ink3); border: 1px solid var(--color-hairline); transition: background .15s, border-color .15s; }
-.plugin-switch::after { content: ""; position: absolute; top: 2px; left: 2px; width: 12px; height: 12px; border-radius: 50%; background: var(--color-t3); transition: transform .15s, background .15s; }
+.plugin-switch { position: relative; width: 32px; height: 18px; padding: 0; border-radius: 999px; flex: none; cursor: pointer; background: var(--color-ink3); border: 1px solid var(--color-hairline); transition: background var(--dur-fast), border-color var(--dur-fast); }
+.plugin-switch::after { content: ""; position: absolute; top: 2px; left: 2px; width: 12px; height: 12px; border-radius: 50%; background: var(--color-t3); transition: transform var(--dur-fast), background var(--dur-fast); }
 .plugin-switch.on { background: var(--color-blue); border-color: var(--color-blue); }
 .plugin-switch.on::after { transform: translateX(14px); background: #FFFFFF; }
 .modal-enter { animation: modalIn 0.18s ease-out; }
@@ -214,7 +239,7 @@ button:not(:disabled) {
 
 /* Upgrade freeze: slight desaturation of the in-flight message only —
    CSS-only so no content DOM is restructured during a restart. */
-.stream-dim { filter: saturate(.55); transition: filter .3s; }
+.stream-dim { filter: saturate(.55); transition: filter var(--dur-slow); }
 
 /* Scrollbar — completely hidden, touch scroll only */
 ::-webkit-scrollbar {
@@ -333,7 +358,7 @@ button:not(:disabled) {
   margin-bottom: -6px;
   margin-right: -5px;
   opacity: 0.6;
-  transition: opacity 0.15s ease;
+  transition: opacity var(--dur-fast) ease;
 }
 .code-block-wrapper .copy-btn:hover { opacity: 1; }
 .code-block-wrapper pre { margin: 0; }
@@ -385,6 +410,8 @@ button:not(:disabled) {
   --color-violet: #8A4ADB;
   --color-hairline: rgba(0, 0, 0, 0.08);
   --color-line2: rgba(0, 0, 0, 0.04);
+  /* 5.14:1 on the #FAFAFA page — clears AA small-text (GitHub light danger). */
+  --color-danger: #cf2229;
   --bg-page: #F5F5F5;
   --bg-body: #FAFAFA;
   --color-body-text: #111111;
@@ -426,7 +453,7 @@ button:not(:disabled) {
   border-radius: 14px;
   overflow: hidden;
   cursor: pointer;
-  transition: border-color .15s, transform .1s;
+  transition: border-color var(--dur-fast), transform var(--dur-fast);
   position: relative;
 }
 .artifact-card:active { transform: scale(.985); }
@@ -499,7 +526,7 @@ button:not(:disabled) {
   z-index: 40;
   display: flex;
   flex-direction: column;
-  transition: height .28s ease;
+  transition: height var(--dur-slow) ease;
   overflow: hidden;
 }
 .artifact-sheet.dragging { transition: none; }  /* follow the finger while dragging */
@@ -554,7 +581,7 @@ button:not(:disabled) {
   width: 44px; height: 5px;
   border-radius: 3px;
   background: var(--color-t3);
-  transition: background .15s;
+  transition: background var(--dur-fast);
 }
 .sheet-handle:hover::after { background: var(--color-t2); }
 .sheet-handle:active { cursor: grabbing; }
@@ -577,7 +604,7 @@ model-viewer { --progress-bar-color: var(--color-blue); }
   cursor: pointer;
   backdrop-filter: blur(10px);
   -webkit-backdrop-filter: blur(10px);
-  transition: background .2s ease;
+  transition: background var(--dur-normal) ease;
 }
 .walk-toggle.icon-only {
   padding: 8px 10px;
@@ -646,12 +673,12 @@ model-viewer { --progress-bar-color: var(--color-blue); }
   /* Purely informational: never an invisible click-catcher in orbit mode. */
   visibility: hidden;
   pointer-events: none;
-  transition: opacity .3s ease, visibility 0s linear .3s;
+  transition: opacity var(--dur-slow) ease, visibility 0s linear var(--dur-slow);
 }
 .walk-hint.visible {
   opacity: 1;
   visibility: visible;
-  transition: opacity .3s ease;
+  transition: opacity var(--dur-slow) ease;
   animation: walk-hint-in .35s cubic-bezier(.2,.9,.3,1);
 }
 @keyframes walk-hint-in {
@@ -685,7 +712,7 @@ model-viewer { --progress-bar-color: var(--color-blue); }
 /* Two capsule surfaces share this chrome block: the armed long-press
    .share-menu (three icons) and the selection-following .share-mini
    (copy only). */
-.share-root > * { transition: transform .22s cubic-bezier(.34,1.56,.64,1), box-shadow .22s ease, opacity .2s ease; }
+.share-root > * { transition: transform var(--dur-normal) cubic-bezier(.34,1.56,.64,1), box-shadow var(--dur-normal) ease, opacity var(--dur-normal) ease; }
 /* Selection is a feature inside the shell: long-press starts native handles
    alongside our menu (contextmenu suppression kills only the system menu),
    and the copy item reads the partial selection. The capsule's own
@@ -708,7 +735,7 @@ model-viewer { --progress-bar-color: var(--color-blue); }
 @keyframes share-fadeout { to { opacity: 0; transform: scale(0.92); } }
 .share-menu-item { display: flex; align-items: center; justify-content: center; width: 40px; height: 36px;
   border-radius: 10px; cursor: pointer; background: none; border: none; padding: 0;
-  transition: background .15s ease, transform .12s ease; }
+  transition: background var(--dur-fast) ease, transform var(--dur-fast) ease; }
 .share-menu-item:active { background: var(--color-hairline); transform: scale(0.92); }
 .share-menu-item svg { width: 17px; height: 17px; stroke: var(--color-t2); flex: none; }
 .share-vsep { width: 1px; background: var(--color-hairline); margin: 6px 1px; }
@@ -726,7 +753,7 @@ model-viewer { --progress-bar-color: var(--color-blue); }
 .share-dl-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 18px; }
 .share-dl-btn { border: 1px solid var(--color-hairline); background: none; color: var(--color-t1);
   font-size: 13.5px; padding: 8px 18px; border-radius: 10px; cursor: pointer;
-  transition: transform .12s ease, background .15s ease; }
+  transition: transform var(--dur-fast) ease, background var(--dur-fast) ease; }
 .share-dl-btn:active { transform: scale(0.96); }
 .share-dl-ok { background: var(--color-blue); border-color: transparent; color: #fff; font-weight: 600; }
 [data-theme="light"] .share-dl-ok { background: #333333; }
@@ -734,7 +761,7 @@ model-viewer { --progress-bar-color: var(--color-blue); }
   background: var(--color-glass-solid); border: 1px solid var(--color-hairline); color: var(--color-t1);
   -webkit-backdrop-filter: blur(28px) saturate(1.8); backdrop-filter: blur(28px) saturate(1.8);
   font-size: 13px; padding: 9px 16px; border-radius: var(--radius-popover); z-index: 40;
-  transition: opacity .3s; pointer-events: none; white-space: nowrap; }
+  transition: opacity var(--dur-slow); pointer-events: none; white-space: nowrap; }
 /* No border-radius on the card: domToPng bakes the corners in as transparent
    pixels, which leak whatever background the receiving app composites over. */
 .share-card { background: var(--color-ink); border: none; padding: 20px; }
@@ -810,7 +837,7 @@ model-viewer { --progress-bar-color: var(--color-blue); }
 .voice-avatar {
   width: 111px; height: 111px; border-radius: 50%;
   position: relative; z-index: 2;
-  transition: transform .3s;
+  transition: transform var(--dur-slow);
 }
 /* Aura field (WebGL shader visualizer, task-2 ruling): square canvas behind
    the avatar; the 512 backing store renders, CSS scales. State + volume
@@ -845,7 +872,7 @@ model-viewer { --progress-bar-color: var(--color-blue); }
   background: radial-gradient(circle at 32% 28%, #4dc8ff, #00B4FF 55%, #0072c8);
   box-shadow: 0 6px 30px rgba(0,180,255,.28), inset 0 1px 1px rgba(255,255,255,.45);
   display: flex; align-items: center; justify-content: center;
-  transition: transform .18s cubic-bezier(.34,1.56,.64,1), box-shadow .25s, opacity .25s;
+  transition: transform var(--dur-normal) cubic-bezier(.34,1.56,.64,1), box-shadow var(--dur-slow), opacity var(--dur-slow);
   -webkit-tap-highlight-color: transparent;
   touch-action: none;
 }
@@ -863,7 +890,7 @@ model-viewer { --progress-bar-color: var(--color-blue); }
 .voice-mic .ring {
   position: absolute; inset: -8px; border-radius: 50%; pointer-events: none;
   border: 2.5px solid rgba(0,180,255,.85);
-  opacity: 0; transform: scale(.86); transition: opacity .15s;
+  opacity: 0; transform: scale(.86); transition: opacity var(--dur-fast);
 }
 /* Hold = the listen state (press starts the round): press confirmation. */
 .voice-page[data-st="listen"] .voice-mic {
@@ -939,16 +966,19 @@ model-viewer { --progress-bar-color: var(--color-blue); }
   background: var(--color-glass-solid); border: 1px solid var(--color-hairline); border-radius: var(--radius-popover);
   box-shadow: var(--shadow-popover);
   opacity: 0; visibility: hidden; transform: translateX(-6px) scale(.98); transform-origin: 0 20px;
-  transition: opacity .16s cubic-bezier(.2,.8,.2,1), transform .16s cubic-bezier(.2,.8,.2,1), visibility 0s .16s; }
+  transition: opacity var(--dur-normal) cubic-bezier(.2,.8,.2,1), transform var(--dur-normal) cubic-bezier(.2,.8,.2,1), visibility 0s var(--dur-normal); }
 .rail-flyout.open { opacity: 1; visibility: visible; transform: translateX(0) scale(1);
-  transition: opacity .18s cubic-bezier(.2,.8,.2,1), transform .18s cubic-bezier(.2,.8,.2,1); }
+  transition: opacity var(--dur-normal) cubic-bezier(.2,.8,.2,1), transform var(--dur-normal) cubic-bezier(.2,.8,.2,1); }
 .rail-flyout-title { font-size: 10px; color: var(--color-t3); padding: 6px 10px 6px;
   font-weight: 600; letter-spacing: .08em; text-transform: uppercase; opacity: .85; }
 .rail-flyout-list { max-height: 300px; overflow-y: auto; }
-.rail-flyout-item { width: 100%; display: block; text-align: left; padding: 6px 10px; border-radius: 8px;
+/* 12px horizontal = the px-3 text-edge idiom every other list row uses
+   (sidebar rows, picker rows); 10px left the rows 2px narrow (audit L6).
+   The title keeps 10px so the header sits a gutter left of its items. */
+.rail-flyout-item { width: 100%; display: block; text-align: left; padding: 6px 12px; border-radius: 8px;
   font: inherit; font-size: 13px; color: var(--color-t2); white-space: nowrap; overflow: hidden;
   text-overflow: ellipsis; background: none; border: none; cursor: pointer;
-  transition: color .12s cubic-bezier(.2,.8,.2,1); }
+  transition: color var(--dur-fast) cubic-bezier(.2,.8,.2,1); }
 /* Current-session accent. Unlayered on purpose: this rule must beat the
    item's own unlayered color above — .text-blue sits in @layer utilities
    and would lose (see the layer note below). Hover (:939) still wins. */
@@ -968,7 +998,7 @@ model-viewer { --progress-bar-color: var(--color-blue); }
 .pane-body { flex: 1; min-height: 0; overflow: hidden; position: relative; display: flex; flex-direction: column; }
 .pane-grip { position: absolute; left: -4px; top: 0; bottom: 0; width: 8px; cursor: col-resize; z-index: 3; }
 .pane-grip::after { content: ""; position: absolute; left: 3px; top: 0; bottom: 0; width: 2px;
-                    background: transparent; transition: background .12s; }
+                    background: transparent; transition: background var(--dur-fast); }
 .pane-grip:hover::after, .pane-grip.on::after { background: var(--color-blue); }
 
 /* Hosted sheets: the veil takes the same absolute-fill paradigm as the

@@ -269,7 +269,7 @@ export function createJobsSection(): JobsSectionHandles {
   const buildStopButton = (j: JobWireItem, onStop: (jobID: string) => void): HTMLButtonElement => {
     const stop = createElement(
       'button',
-      'jobs-stop w-7 h-7 flex items-center justify-center text-red hover:text-[#FF7B7B] active:scale-[.88] transition-[color,transform] duration-100 cursor-pointer',
+      'jobs-stop w-7 h-7 flex items-center justify-center text-red hover:text-[#FF7B7B] active:scale-[.88] transition-[color,transform] duration-120 cursor-pointer',
     ) as HTMLButtonElement
     stop.type = 'button'
     stop.title = t('stopJob')
@@ -345,7 +345,7 @@ export function createJobsSection(): JobsSectionHandles {
   const renderJobRow = (j: JobWireItem, open: boolean, onToggle: (id: string) => void): HTMLElement => {
     const row = createElement(
       'div',
-      'jobs-row flex items-center gap-2 px-2 py-1.5 rounded-lg text-[13px] cursor-pointer select-none hover:bg-white/[0.04]',
+      'jobs-row flex items-center gap-2 px-2 py-1.5 rounded-lg text-[13px] cursor-pointer select-none hover:bg-ink3/30',
     )
     row.dataset.jobId = j.id
     if (j.status !== 'running') row.className += ' opacity-60 hover:opacity-100'
@@ -390,7 +390,7 @@ export function createJobsSection(): JobsSectionHandles {
   const buildDoneToggle = (n: number, onClick: () => void): HTMLElement => {
     const row = createElement(
       'div',
-      'jobs-done-toggle flex items-center gap-2 px-2 py-1.5 rounded-lg text-[13px] cursor-pointer select-none hover:bg-white/[0.04]',
+      'jobs-done-toggle flex items-center gap-2 px-2 py-1.5 rounded-lg text-[13px] cursor-pointer select-none hover:bg-ink3/30',
     )
     const chev = renderIcon('chevron-right', {
       size: 12,

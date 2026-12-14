@@ -399,7 +399,7 @@ describe('chat attachment rendering', () => {
     XHRStub.instances[1].onerror!()
 
     await vi.waitFor(() => {
-      const failed = document.querySelectorAll('.border-red-500')
+      const failed = document.querySelectorAll('.border-danger')
       expect(failed.length).toBe(2)
     })
     expect(sent.some((m) => (m as { type?: string }).type === 'message')).toBe(false)
@@ -424,7 +424,7 @@ describe('chat attachment rendering', () => {
       expect(sent.filter((m) => (m as { type?: string }).type === 'message').length).toBe(1)
     })
     expect(XHRStub.instances.length).toBe(1)
-    expect(document.querySelectorAll('.border-red-500').length).toBe(0)
+    expect(document.querySelectorAll('.border-danger').length).toBe(0)
 
     // Second send: new file (new ref with uploadedID=undefined) must
     // re-upload — strip was cleared by removeAttachments after the first
@@ -462,7 +462,7 @@ describe('chat attachment rendering', () => {
     XHRStub.instances[1].onerror!()
     respondUpload(XHRStub.instances[0], 'i:a1')
     await vi.waitFor(() => {
-      expect(document.querySelectorAll('.border-red-500').length).toBe(1)
+      expect(document.querySelectorAll('.border-danger').length).toBe(1)
     })
     expect(XHRStub.instances.length).toBe(2)
     expect(sent.some((m) => (m as { type?: string }).type === 'message')).toBe(false)
@@ -476,7 +476,7 @@ describe('chat attachment rendering', () => {
     })
     respondUpload(XHRStub.instances[2], 'i:b2')
     await vi.waitFor(() => {
-      expect(document.querySelectorAll('.border-red-500').length).toBe(0)
+      expect(document.querySelectorAll('.border-danger').length).toBe(0)
     })
 
     // Resend: both refs already carry ids — no further POSTs, and the commit
@@ -508,7 +508,7 @@ describe('chat attachment rendering', () => {
         attachments: [{ id: 'i:restored0000000f', name: 'photo.png', mime: 'image/png', size: 4321 }],
       }],
     })
-    expect(document.querySelectorAll('.border-red-500').length).toBe(0)
+    expect(document.querySelectorAll('.border-danger').length).toBe(0)
 
     // The connection drops before the re-send: the pre-flight marks every
     // chip failed without any POST (the zero-byte stub must not be uploaded).
@@ -516,7 +516,7 @@ describe('chat attachment rendering', () => {
     setTextarea('restored prompt')
     clickSend()
     await vi.waitFor(() => {
-      expect(document.querySelectorAll('.border-red-500').length).toBe(1)
+      expect(document.querySelectorAll('.border-danger').length).toBe(1)
     })
     expect(XHRStub.instances.length).toBe(0)
 
@@ -525,7 +525,7 @@ describe('chat attachment rendering', () => {
     // of an empty document.
     clickRetry()
     await vi.waitFor(() => {
-      expect(document.querySelectorAll('.border-red-500').length).toBe(0)
+      expect(document.querySelectorAll('.border-danger').length).toBe(0)
     })
     expect(XHRStub.instances.length).toBe(0)
 
@@ -561,7 +561,7 @@ describe('chat attachment rendering', () => {
     XHRStub.instances[0].onabort!()
 
     await vi.waitFor(() => {
-      expect(document.querySelectorAll('.border-red-500').length).toBe(1)
+      expect(document.querySelectorAll('.border-danger').length).toBe(1)
     })
     expect(sent.some((m) => (m as { type?: string }).type === 'message')).toBe(false)
   })
@@ -604,7 +604,7 @@ describe('chat attachment rendering', () => {
       ['a.png', 'i:par-a'],
       ['b.png', 'i:par-b'],
     ])
-    expect(document.querySelectorAll('.border-red-500').length).toBe(0)
+    expect(document.querySelectorAll('.border-danger').length).toBe(0)
     const ta = document.querySelector('textarea') as HTMLTextAreaElement
     expect(ta.value).toBe('')
   })
@@ -648,7 +648,7 @@ describe('chat attachment rendering', () => {
       ['b.png', 'i:slot-b'],
       ['c.png', 'i:slot-c'],
     ])
-    expect(document.querySelectorAll('.border-red-500').length).toBe(0)
+    expect(document.querySelectorAll('.border-danger').length).toBe(0)
   })
 
   it('DisconnectAbortsBothInFlightUploads_NoCommit', async () => {
@@ -675,7 +675,7 @@ describe('chat attachment rendering', () => {
     // queued third file failed WITHOUT posting it: after a disconnect no
     // new upload bytes move. All three chips go red, no commit, draft restored.
     await vi.waitFor(() => {
-      expect(document.querySelectorAll('.border-red-500').length).toBe(3)
+      expect(document.querySelectorAll('.border-danger').length).toBe(3)
     })
     expect(XHRStub.instances.length).toBe(2)
 
@@ -714,7 +714,7 @@ describe('chat attachment rendering', () => {
     respondUpload(XHRStub.instances[2], 'i:queuelive0000000f')
     await vi.waitFor(() => {
       // The two aborted chips stay red; the healed third is done (bar gone).
-      expect(document.querySelectorAll('.border-red-500').length).toBe(2)
+      expect(document.querySelectorAll('.border-danger').length).toBe(2)
     })
     expect(sent.some((m) => (m as { type?: string }).type === 'message')).toBe(false)
     // The draft restore lands after pooled settles (microtask chain past the
@@ -734,7 +734,7 @@ describe('chat attachment rendering', () => {
     clickSend()
 
     await vi.waitFor(() => {
-      expect(document.querySelectorAll('.border-red-500').length).toBe(1)
+      expect(document.querySelectorAll('.border-danger').length).toBe(1)
     })
     expect(XHRStub.instances.length).toBe(0)
     expect(sent.length).toBe(0)
@@ -814,7 +814,7 @@ describe('chat paste integration', () => {
     XHRStub.instances[0].onerror!()
 
     await vi.waitFor(() => {
-      expect(document.querySelectorAll('.border-red-500').length).toBe(1)
+      expect(document.querySelectorAll('.border-danger').length).toBe(1)
     })
 
     // Typed text restored — NOT the paste-inlined fullText.
@@ -900,12 +900,12 @@ describe('chat clipboard file paste', () => {
     XHRStub.instances[0].onerror!()
 
     await vi.waitFor(() => {
-      expect(document.querySelectorAll('.border-red-500').length).toBe(1)
+      expect(document.querySelectorAll('.border-danger').length).toBe(1)
     })
     // No commit frame — the failure path stops before conn.send.
     expect(sent.some((m) => (m as { type?: string }).type === 'message')).toBe(false)
     // The failed chip keeps the stamped name through the failure path.
-    const failedChip = document.querySelector('.border-red-500') as HTMLImageElement
+    const failedChip = document.querySelector('.border-danger') as HTMLImageElement
     if (!failedChip) throw new Error('failed chip not found')
     expect(failedChip.alt).toBe('pasted-140305.png')
   })

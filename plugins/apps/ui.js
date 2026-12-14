@@ -79,7 +79,7 @@ const LIST = 'divide-y divide-hairline'
 
 // The no-login group's header is one full-width button: the whole line is
 // the target, with the ghost buttons' hover token for feedback.
-const GROUP_HEAD = 'flex items-center gap-1.5 w-full px-3 py-2.5 text-t2 text-[12px] cursor-pointer select-none hover:bg-ink3/50'
+const GROUP_HEAD = 'flex items-center gap-1.5 w-full px-3 py-2.5 text-t2 text-[12px] cursor-pointer select-none hover:bg-ink3/30'
 // The wui's own chevron-right (icons.ts) at the sidebar's size and classes:
 // the module cannot import renderIcon, so the markup is copied, not redrawn.
 const CHEVRON_SVG = '<svg class="shrink-0 text-t3 transition-transform duration-200" aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6L15 12L9 18"/></svg>'

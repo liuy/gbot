@@ -390,13 +390,13 @@ describe('createInputBar', () => {
     const ib = mount()
     const btn = ib.root.querySelector('button[aria-label="Send"]') as HTMLButtonElement
     ib.setStreaming(true)
-    expect(btn.className).toContain('rounded-[7px]')
+    expect(btn.className).toContain('rounded-lg')
     expect(btn.className).not.toContain('rounded-full')
     // Typing mid-stream flips to Send — shape returns to circle with the icon.
     ib.textarea.value = 'follow-up'
     ib.textarea.dispatchEvent(new Event('input', { bubbles: true }))
     expect(btn.className).toContain('rounded-full')
-    expect(btn.className).not.toContain('rounded-[7px]')
+    expect(btn.className).not.toContain('rounded-lg')
     // Query end restores Send too.
     ib.setStreaming(false)
     expect(btn.className).toContain('rounded-full')
@@ -1800,7 +1800,7 @@ describe('input bar mutation kills: drag-drop ring and attachment removal effect
     const span = ib.root.querySelector('span.text-\\[12px\\]') as HTMLElement
     expect(span).toBeTruthy()
     expect(span.classList.contains('bg-ink2')).toBe(true)
-    expect(span.classList.contains('border-red-500')).toBe(false)
+    expect(span.classList.contains('border-danger')).toBe(false)
     expect(span.textContent).toBe('[note.txt 3 B]')
   })
 
@@ -1826,7 +1826,7 @@ describe('input bar mutation kills: failed chip retry affordances', () => {
 
   it('a failed doc chip gets the red border and a positioned retry button', () => {
     const { ib, span } = failedDocChip()
-    expect(span.classList.contains('border-red-500')).toBe(true)
+    expect(span.classList.contains('border-danger')).toBe(true)
     const retry = ib.root.querySelector('button[aria-label="Retry upload"]') as HTMLButtonElement
     expect(retry).toBeTruthy()
     expect(retry.classList.contains('absolute')).toBe(true)
@@ -1837,7 +1837,7 @@ describe('input bar mutation kills: failed chip retry affordances', () => {
     const { ib, span } = failedDocChip()
     const retry = ib.root.querySelector('button[aria-label="Retry upload"]') as HTMLButtonElement
     retry.click()
-    expect(span.classList.contains('border-red-500')).toBe(true)
+    expect(span.classList.contains('border-danger')).toBe(true)
     expect(ib.root.querySelector('button[aria-label="Retry upload"]')).toBeTruthy()
   })
 
@@ -1864,7 +1864,7 @@ describe('input bar mutation kills: failed chip retry affordances', () => {
     // span is detached by the re-render.
     await vi.waitFor(() => {
       const fresh = ib.root.querySelector('span.text-\\[12px\\]') as HTMLElement
-      expect(fresh.classList.contains('border-red-500')).toBe(false)
+      expect(fresh.classList.contains('border-danger')).toBe(false)
     })
     expect(ib.root.querySelector('button[aria-label="Retry upload"]')).toBeNull()
   })

@@ -12,7 +12,9 @@ export const PROGRESS_RING_CIRCUMFERENCE: number = 2 * Math.PI * 18
 export function progressRingCircles(opts: ProgressRingOptions): string {
   const r = opts.radius ?? 18
   const dashArray = PROGRESS_RING_CIRCUMFERENCE.toFixed(2)
-  const ms = opts.transitionMs ?? 150
+  // 120 = the fast motion tier (index.css --dur-fast): the dashoffset is
+  // micro-feedback, so it rides the tier like every other color/opacity hop.
+  const ms = opts.transitionMs ?? 120
   const easing = opts.transitionEasing ?? 'ease-out'
 
   const bgClass = opts.backgroundClassName ? ` class="${opts.backgroundClassName}"` : ''

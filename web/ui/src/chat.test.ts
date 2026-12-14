@@ -8262,7 +8262,7 @@ describe('chat mutation kills: residual wiring', () => {
     pressEnter()
     await vi.waitFor(() => expect(uploadAttachment).toHaveBeenCalledTimes(1))
     expect(chat.inputBar.getAttachments()[0].failed).toBe(true)
-    const redChip = document.querySelector('.border-red-500') as HTMLElement
+    const redChip = document.querySelector('.border-danger') as HTMLElement
     const chipButtons = (redChip.parentElement as HTMLElement).querySelectorAll('button')
     // The retry affordance is the failed chip's first button; the second is ×.
     const retryBtn = chipButtons[0] as HTMLButtonElement
@@ -9332,7 +9332,7 @@ describe('chat mutation kills: residual round two', () => {
     docInput.dispatchEvent(new Event('change'))
   }
   const retryButtonOfFailedChip = () => {
-    const redChip = document.querySelector('.border-red-500') as HTMLElement
+    const redChip = document.querySelector('.border-danger') as HTMLElement
     return (redChip.parentElement as HTMLElement).querySelectorAll('button')[0] as HTMLButtonElement
   }
 
@@ -9473,8 +9473,8 @@ describe('chat mutation kills: residual round two', () => {
     await Promise.resolve()
     await Promise.resolve()
     expect(chat.inputBar.getAttachments()[0].failed).toBe(true)
-    expect(document.querySelector('.border-red-500')).toBeTruthy()
-    expect(document.querySelector('.border-red-500')!.textContent).toContain('spec.pdf')
+    expect(document.querySelector('.border-danger')).toBeTruthy()
+    expect(document.querySelector('.border-danger')!.textContent).toContain('spec.pdf')
   })
 
   it('long-press rename commits through the session_rename frame', () => {

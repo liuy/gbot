@@ -117,7 +117,7 @@ describe('engine rename chat wiring', () => {
     ])
     // Bare-tool styling: compensated padding (34px hit) + hover wash, no
     // full-width button chrome.
-    expect(renameBtn(panel).className).toContain('p-2.5 -m-2.5 rounded-md hover:bg-ink3/50')
+    expect(renameBtn(panel).className).toContain('p-2.5 -m-2.5 rounded-lg hover:bg-ink3/50')
     expect(renameBtn(panel).className).not.toContain('w-full')
     // Optical size: the pencil glyph fills its whole viewBox (coords 2..22)
     // while +/− span 5..19, so it renders one step smaller to match.
@@ -323,7 +323,7 @@ describe('engine rename chat wiring', () => {
     const input = armRename(panel)
     const row = input.closest('[data-engine-id]') as HTMLElement
     expect(row.className).toBe(
-      'w-full flex items-center gap-2 px-3 py-2 rounded-lg text-left transition-colors hover:bg-ink3/50',
+      'w-full flex items-center gap-2 px-3 py-2 rounded-lg text-left transition-colors hover:bg-ink3/30',
     )
     // The edited engine is the active one: blue dot, not the idle grey.
     const dot = row.children[0] as HTMLElement

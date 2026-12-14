@@ -408,7 +408,7 @@ export function createInputBar(initial: {
     effortRow.innerHTML = ''
     for (const e of EFFORTS) {
       const b = createElement('button', cx(
-        'text-[13px] px-1 rounded cursor-pointer transition-colors hover:bg-ink3/40',
+        'text-[13px] px-1 rounded cursor-pointer transition-colors hover:bg-ink3/50',
         e === thinking ? 'text-t2 underline underline-offset-4 decoration-t2/60' : 'text-t3',
       ))
       b.textContent = e
@@ -763,14 +763,14 @@ export function createInputBar(initial: {
         img.src = ref.previewURL
         img.alt = ref.file.name
         if (ref.failed) {
-          img.classList.add('border-2', 'border-red-500')
+          img.classList.add('border-2', 'border-danger')
         }
         wrap.appendChild(img)
       } else if (ref.kind === 'document') {
         const span = createElement('span', 'font-mono text-[12px] bg-ink2 text-t2 rounded-md px-2 py-1')
         span.textContent = `[${ref.file.name} ${formatArtifactSize(ref.file.size)}]`
         if (ref.failed) {
-          span.classList.add('border-2', 'border-red-500')
+          span.classList.add('border-2', 'border-danger')
         }
         wrap.appendChild(span)
       } else {
@@ -859,7 +859,7 @@ export function createInputBar(initial: {
       // via removeAttachments so the rendered user message takes over).
       if (ref.uploadProgress !== undefined && ref.uploadProgress < 1) {
         const bar = createElement('div', 'absolute bottom-0 left-0 right-0 h-0.5 bg-blue/20 rounded-b-lg overflow-hidden')
-        const fill = createElement('div', 'h-full bg-blue transition-[width] duration-150')
+        const fill = createElement('div', 'h-full bg-blue transition-[width] duration-120')
         fill.style.width = `${Math.min(Math.max(ref.uploadProgress, 0), 1) * 100}%`
         bar.appendChild(fill)
         wrap.appendChild(bar)
@@ -925,7 +925,7 @@ export function createInputBar(initial: {
     // with typed text) is round.
     const stopShape = streaming && !hasText && !hasAttachments
     sendBtn.classList.toggle('rounded-full', !stopShape)
-    sendBtn.classList.toggle('rounded-[7px]', stopShape)
+    sendBtn.classList.toggle('rounded-lg', stopShape)
     if (!hasText && !hasAttachments && !streaming) {
       sendBtn.classList.add('opacity-50')
     } else {

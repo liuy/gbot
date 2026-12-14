@@ -6,7 +6,7 @@ import {
 } from './progress_ring'
 
 describe('progressRingCircles', () => {
-  it('emits chat-style ring with scroll classes and 150ms ease-out', () => {
+  it('emits chat-style ring with scroll classes and 120ms ease-out', () => {
     const s = progressRingCircles({
       progressClassName: 'scroll-progress',
       backgroundClassName: 'scroll-ring',
@@ -15,7 +15,7 @@ describe('progressRingCircles', () => {
     expect(s).toContain('class="scroll-progress"')
     expect(s).toContain('stroke-dasharray="113.10"')
     expect(s).toContain('stroke-dashoffset="113.10"')
-    expect(s).toContain('style="transition:stroke-dashoffset 150ms ease-out"')
+    expect(s).toContain('style="transition:stroke-dashoffset 120ms ease-out"')
   })
 
   it('emits task-style ring with opacity, no bg class, 300ms ease', () => {
@@ -31,9 +31,9 @@ describe('progressRingCircles', () => {
     expect(s).not.toContain('class="scroll-ring"')
   })
 
-  it('default transition is 150ms ease-out when only progressClassName is given', () => {
+  it('default transition is 120ms ease-out when only progressClassName is given', () => {
     const s = progressRingCircles({ progressClassName: 'x' })
-    expect(s).toContain('150ms')
+    expect(s).toContain('120ms')
     expect(s).toContain('ease-out')
   })
 
@@ -43,7 +43,7 @@ describe('progressRingCircles', () => {
       transitionMs: 300,
     })
     expect(s).toContain('300ms')
-    expect(s).not.toContain('150ms')
+    expect(s).not.toContain('120ms')
   })
 })
 

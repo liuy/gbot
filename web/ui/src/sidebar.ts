@@ -291,7 +291,7 @@ export function createSidebar(opts: { mainContent: HTMLElement }): SidebarHandle
       clearArtifactsBtn.setAttribute('aria-pressed', 'true')
       // Inline style, not a utility class: conflicting text-color utilities
       // resolve by stylesheet order (text-t2 would win), inline always wins.
-      clearArtifactsBtn.style.color = '#f85149'
+      clearArtifactsBtn.style.color = 'var(--color-danger)'
       clearArmTimer = setTimeout(() => {
         clearArmed = false
         clearArtifactsBtn.style.color = ''
@@ -530,7 +530,7 @@ export function createSidebar(opts: { mainContent: HTMLElement }): SidebarHandle
       title.classList.add('flex', 'items-center', 'justify-between')
       const plus = createNode('button', {
         className:
-          'flex items-center justify-center p-1.5 -m-1 rounded-md text-t2 hover:text-t1 cursor-pointer',
+          'flex items-center justify-center p-1.5 -m-1 rounded-lg text-t2 hover:text-t1 cursor-pointer',
         props: { type: 'button' },
         attrs: { 'aria-label': t('sidebarNewSession') },
       })
@@ -934,7 +934,7 @@ export function createSidebar(opts: { mainContent: HTMLElement }): SidebarHandle
     const originalText = titleSpan.textContent || ''
     const input = createNode('input', {
       className:
-        'text-[13px] flex-1 bg-ink2 border border-blue/30 rounded px-1 py-0.5 text-t1 outline-none',
+        'text-[13px] flex-1 bg-ink2 border border-blue/30 rounded-md px-1 py-0.5 text-t1 outline-none',
       props: { type: 'text', value: originalText },
     })
     titleSpan.replaceWith(input)

@@ -426,7 +426,7 @@ describe('createInputBar attachments', () => {
     const ref = handles.getAttachments()[0]
     handles.markAttachmentFailures([ref])
     const img = handles.root.querySelector<HTMLImageElement>('img')!
-    expect(img.className).toContain('border-red-500')
+    expect(img.className).toContain('border-danger')
   })
 
   it('OnAttachmentsChange_FiresOnAdd', () => {
@@ -494,7 +494,7 @@ describe('createInputBar attachments', () => {
     )
     expect(retryAfter).toBeNull()
     const img = handles.root.querySelector<HTMLImageElement>('img')!
-    expect(img.className).not.toContain('border-red-500')
+    expect(img.className).not.toContain('border-danger')
   })
 
   it('RetryButton_FailureKeepsFailedState', async () => {
@@ -521,7 +521,7 @@ describe('createInputBar attachments', () => {
     )
     expect(retryAfter).not.toBeNull()
     const img = handles.root.querySelector<HTMLImageElement>('img')!
-    expect(img.className).toContain('border-red-500')
+    expect(img.className).toContain('border-danger')
   })
 
   it('RetryButton_DisabledDuringInFlight', async () => {

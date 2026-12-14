@@ -282,3 +282,88 @@ describe('tool-body line strategy', () => {
 		expect(cls).not.toMatch(/break-(all|words)/)
 	})
 })
+
+// ── L-batch gates: danger token, motion tiers, hover washes, press tier ─────
+describe('wui audit L-batch', () => {
+	const walk = (dir: string): string[] =>
+		fs.readdirSync(dir).flatMap((name) => {
+			const p = path.join(dir, name)
+			return fs.statSync(p).isDirectory() ? walk(p) : [p]
+		})
+	const srcFiles = walk(path.resolve(__dirname))
+		.filter((f) => f.endsWith('.ts') && !f.endsWith('.test.ts'))
+		.concat([path.resolve(__dirname, '../../../plugins/apps/ui.js')])
+
+	it('L2: --color-danger exists in both themes with the documented hex', () => {
+		expect(css).toMatch(/@theme[^}]*--color-danger:\s*#f85149/s)
+		expect(css).toMatch(/\[data-theme="light"\][^}]*--color-danger:\s*#cf2229/s)
+	})
+
+	it('L2: both danger values clear WCAG AA small text on their surfaces', () => {
+		const lin = (v: number) => (v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4))
+		const lum = (hex: string) => {
+			const c = hex.replace('#', '')
+			const [r, g, b] = [0, 2, 4].map((i) => lin(parseInt(c.slice(i, i + 2), 16) / 255))
+			return 0.2126 * r + 0.7152 * g + 0.0722 * b
+		}
+		const ratio = (a: string, b: string) => {
+			const [l1, l2] = [lum(a), lum(b)].sort((x, y) => y - x)
+			return (l1 + 0.05) / (l2 + 0.05)
+		}
+		// dark: glass-solid popover surface is ink2; light: the page itself
+		expect(ratio('#f85149', '#0C1018')).toBeGreaterThanOrEqual(4.5)
+		expect(ratio('#cf2229', '#FAFAFA')).toBeGreaterThanOrEqual(4.5)
+	})
+
+	it('L11: the three duration tiers are defined and every index.css transition duration rides one', () => {
+		expect(css).toMatch(/--dur-fast:\s*120ms/)
+		expect(css).toMatch(/--dur-normal:\s*200ms/)
+		expect(css).toMatch(/--dur-slow:\s*300ms/)
+		// Bare time tokens inside transition declarations must be the 0s
+		// visibility-flip mechanism only — anything else is a zoo member.
+		const offenders: string[] = []
+		for (const m of css.matchAll(/transition:\s*([^;]+);/g)) {
+			const v = m[1]
+			if (v.trim() === 'none') continue
+			for (const seg of v.split(',')) {
+				for (const tok of seg.trim().split(/\s+/)) {
+					if (/^\d+(?:\.\d+)?m?s$/.test(tok) && tok !== '0s') offenders.push(`${tok} in "${v.trim()}"`)
+				}
+			}
+		}
+		expect(offenders).toEqual([])
+	})
+
+	it('L11: Tailwind duration utilities in src collapse to the three tiers', () => {
+		const tiers = new Set(['120', '200', '300'])
+		const offenders: string[] = []
+		for (const f of srcFiles) {
+			const src = fs.readFileSync(f, 'utf-8')
+			for (const m of src.matchAll(/duration-(\d+)\b/g)) {
+				if (!tiers.has(m[1])) offenders.push(`${path.basename(f)}: duration-${m[1]}`)
+			}
+		}
+		expect(offenders).toEqual([])
+	})
+
+	it('L12: hover washes ride the two ink tiers only (rows /30, compact /50)', () => {
+		const offenders: string[] = []
+		for (const f of srcFiles) {
+			const src = fs.readFileSync(f, 'utf-8')
+			// ink washes at any alpha other than 30/50, and raw-white washes
+			// (invisible on the light theme), are off-ladder.
+			if (/hover:bg-ink3\/(?!30\b|50\b)/.test(src)) offenders.push(`${path.basename(f)}: off-tier ink3 hover`)
+			if (/hover:bg-white\//.test(src)) offenders.push(`${path.basename(f)}: raw white hover`)
+		}
+		expect(offenders).toEqual([])
+	})
+
+	it('L23: the press tier scales recipe buttons, guarded against translated controls', () => {
+		expect(css).toMatch(/\.btn-press:not\(:disabled\):active:not\(\[class\*="translate"\]\)\s*\{\s*transform:\s*scale\(\.96\)/)
+		expect(css).toMatch(/\.btn-press\s*\{[^}]*transition:[^}]*var\(--dur-fast\)/)
+	})
+
+	it('L6: rail flyout rows carry the 12px list-row text edge', () => {
+		expect(css).toMatch(/\.rail-flyout-item\s*\{[^}]*padding:\s*6px 12px/)
+	})
+})

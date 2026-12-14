@@ -352,7 +352,7 @@ describe('apps card ui', () => {
       // letter tints — all tokens.
       const backgrounds = classes.filter((cls) => /(^|:)bg-/.test(cls))
       expect([...new Set(backgrounds)].sort()).toEqual(
-        ['bg-amber/15', 'bg-blue/15', 'bg-green/15', 'bg-ink3', 'bg-violet/15', 'hover:bg-ink3/50'].sort(),
+        ['bg-amber/15', 'bg-blue/15', 'bg-green/15', 'bg-ink3', 'bg-violet/15', 'hover:bg-ink3/30'].sort(),
       )
     })
 
@@ -406,7 +406,7 @@ describe('apps card ui', () => {
       expect(noauthGroup(m).className).toBe('mt-1.5 border-t border-hairline')
       expect(Array.from(noauthGroup(m).children).map((c) => c.tagName)).toEqual(['BUTTON', 'DIV'])
       expect(noauthHead(m).type).toBe('button')
-      expect(noauthHead(m).className).toBe('flex items-center gap-1.5 w-full px-3 py-2.5 text-t2 text-[12px] cursor-pointer select-none hover:bg-ink3/50')
+      expect(noauthHead(m).className).toBe('flex items-center gap-1.5 w-full px-3 py-2.5 text-t2 text-[12px] cursor-pointer select-none hover:bg-ink3/30')
       expect(Array.from(noauthHead(m).children).map((c) => c.tagName)).toEqual(['SPAN', 'SPAN', 'svg'])
       expect(noauthHead(m).children[0].textContent).toBe('No login needed')
       expect(noauthCount(m)).toBe('1')

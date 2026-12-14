@@ -37,6 +37,19 @@ describe('custom class gate', () => {
       .map(({ f }) => f)
     expect(offenders).toEqual([])
   })
+
+  it('no Tailwind default-palette classes — colors ride the theme tokens (audit L1)', () => {
+    // Palette classes (text-red-500 …) bypass @theme entirely: they render the
+    // same raw hex in both themes, so the light theme gets dark-tuned colors.
+    // Every color must be a token (blue/red/amber/danger/…), which never
+    // carries a numeric scale suffix.
+    const bad = /(?:text|bg|border|from|to|via)-(?:red|green|blue|gray|grey|slate|zinc|neutral|stone|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|indigo|violet|purple|fuchsia|pink|rose)-\d{2,3}\b/
+    const offenders = scanned
+      .map((f) => ({ f, src: readFileSync(f, 'utf8') }))
+      .filter(({ src }) => bad.test(src))
+      .map(({ f }) => f)
+    expect(offenders).toEqual([])
+  })
 })
 
 function readdir(dir: string): string[] {

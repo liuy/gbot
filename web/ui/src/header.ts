@@ -92,7 +92,7 @@ function createModelPicker(
         'button',
         cx(
           'w-full flex items-center gap-2 px-3 py-2 rounded-lg text-left transition-colors',
-          streaming ? 'pointer-events-none' : 'hover:bg-ink3/50',
+          streaming ? 'pointer-events-none' : 'hover:bg-ink3/30',
         ),
       )
       const dot = createElement('span', cx('h-2 w-2 rounded-full shrink-0', isActive ? 'bg-blue' : 'bg-t3/30'))
@@ -213,7 +213,7 @@ function createEnginePicker(
     if (!deletable || !delMode) return
     const trash = createElement(
       'span',
-      'ml-auto shrink-0 p-1.5 rounded-md cursor-pointer text-t3 transition-colors hover:bg-ink3/50',
+      'ml-auto shrink-0 p-1.5 rounded-lg cursor-pointer text-t3 transition-colors hover:bg-ink3/50',
     )
     trash.dataset.engineDelete = entry.id
     trash.setAttribute('aria-pressed', 'false')
@@ -233,7 +233,7 @@ function createEnginePicker(
     twoStepConfirm(trash, {
       arm: () => {
         trash.setAttribute('aria-pressed', 'true')
-        trash.style.color = '#f85149'
+        trash.style.color = 'var(--color-danger)'
       },
       disarm: () => {
         trash.setAttribute('aria-pressed', 'false')
@@ -264,7 +264,7 @@ function createEnginePicker(
       'button',
       cx(
         'w-full flex items-center gap-2 px-3 py-2 rounded-lg text-left transition-colors',
-        'hover:bg-ink3/50',
+        'hover:bg-ink3/30',
       ),
     )
     item.dataset.engineId = entry.id
@@ -303,7 +303,7 @@ function createEnginePicker(
       'div',
       cx(
         'w-full flex items-center gap-2 px-3 py-2 rounded-lg text-left transition-colors',
-        'hover:bg-ink3/50',
+        'hover:bg-ink3/30',
       ),
     )
     item.dataset.engineId = entry.id
@@ -368,7 +368,7 @@ function createEnginePicker(
       size: 'auto',
       iconSize: 16,
       // p-2.5 -m-2.5: 16+20=36px hit box (audit M19), footprint the glyph.
-      className: 'p-2.5 -m-2.5 rounded-md hover:bg-ink3/50',
+      className: 'p-2.5 -m-2.5 rounded-lg hover:bg-ink3/50',
       onClick: () => {
         onNew()
         combo.close()
@@ -382,7 +382,7 @@ function createEnginePicker(
         variant: 'ghost',
         size: 'auto',
         iconSize: 16,
-        className: 'p-2.5 -m-2.5 rounded-md hover:bg-ink3/50',
+        className: 'p-2.5 -m-2.5 rounded-lg hover:bg-ink3/50',
         onClick: () => {
           delMode = !delMode
           renderList()
@@ -392,7 +392,7 @@ function createEnginePicker(
       if (delMode) {
         // Inline always wins the cascade (same trick as the armed trash):
         // red + light wash mark the mode-active toggle.
-        delToggle.style.color = '#f85149'
+        delToggle.style.color = 'var(--color-danger)'
         delToggle.style.backgroundColor = 'var(--color-ink3)'
       }
       footer.appendChild(delToggle)
@@ -408,7 +408,7 @@ function createEnginePicker(
         // so equal sizes render the pencil visibly larger.
         iconSize: 14,
         // 14+20=34px hit box with the same compensation idiom.
-        className: 'p-2.5 -m-2.5 rounded-md hover:bg-ink3/50',
+        className: 'p-2.5 -m-2.5 rounded-lg hover:bg-ink3/50',
         onClick: () => {
           // No-op while already editing (prototype renameCurrent) — the
           // second pencil tap must not reset the user's half-typed text.
@@ -651,9 +651,9 @@ function renderBreakdownContent(panel: HTMLDivElement, data: ContextBreakdownDat
     const tone = streaming
       ? 'text-t3 border-t3/60'
       : data.percentage >= 90
-        ? 'text-red-500 border-red-500/60 hover:bg-red-500/10'
+        ? 'text-danger border-danger/60 hover:bg-danger/10'
         : data.percentage >= 80
-          ? 'text-amber-500 border-amber-500/60 hover:bg-amber-500/10'
+          ? 'text-amber border-amber/60 hover:bg-amber/10'
           : 'text-blue border-blue/60 hover:bg-blue/10'
     const compactBtn = createTextButton({
       text: t('ctxCompact'),
@@ -1129,7 +1129,7 @@ export function createHeader(opts: {
     const item = createElement(
       'button',
       cx(
-        'w-full flex items-center gap-2 px-3 py-2 rounded-lg text-left transition-colors hover:bg-ink3/50',
+        'w-full flex items-center gap-2 px-3 py-2 rounded-lg text-left transition-colors hover:bg-ink3/30',
       ),
     )
     item.dataset.testid = testid
@@ -1259,10 +1259,10 @@ export function createHeader(opts: {
     // — the trigger was created via createTextButton which composes the
     // link variant + compoundVariants (px-0 py-0), and a full replace would
     // drop the padding reset and inflate the trigger.
-    ctxPopover.trigger.classList.remove('text-t2', 'text-red-500', 'text-amber-500')
+    ctxPopover.trigger.classList.remove('text-t2', 'text-danger', 'text-amber')
     let color = 'text-t2'
-    if (pct >= 90) color = 'text-red-500'
-    else if (pct >= 80) color = 'text-amber-500'
+    if (pct >= 90) color = 'text-danger'
+    else if (pct >= 80) color = 'text-amber'
     ctxPopover.trigger.classList.add(color)
     ctxPopover.trigger.textContent = formatTokenCount(used) + '/' + formatTokenCount(total)
   }
