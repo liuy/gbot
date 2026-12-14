@@ -764,9 +764,11 @@ describe('desktop form', () => {
     // (the root is a static block on desktop, so flex-1 would not).
     // flex-col+items-center stack the shortcuts.
     expect(rail.className).toBe('sidebar-mini relative h-full flex-col w-[52px] flex-none items-center gap-0.5')
-    // 4 shortcuts + spacer + separator + gear. The push panel is gone — the
-    // shortcuts act directly or through the body-level hover flyout.
-    expect(rail.children.length).toBe(7)
+    // New-session slot + 4 shortcuts + spacer + separator + gear. The push
+    // panel is gone — the shortcuts act directly or through the body-level
+    // hover flyout.
+    expect(rail.children.length).toBe(8)
+    expect((rail.children[0] as HTMLElement).getAttribute('aria-label')).toBe('Sessions')
     expect(rail.querySelector('[data-rail-expand]')).toBeNull()
     const gear = rail.querySelector('button[aria-label="Settings"]') as HTMLElement
     expect(gear.className).toContain('p-2')

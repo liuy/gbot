@@ -232,11 +232,12 @@ export function createInputBar(initial: {
     icon: 'plus',
     label: 'Attach file',
     variant: 'default',
-    // auto + p-2.5: hit box 24+20=44px (audit M19), -m-2.5 keeps the visual
-    // footprint at the bare icon.
-    size: 'auto',
-    iconSize: 24,
-    className: 'p-2.5 -m-2.5 flex-shrink-0 disabled:opacity-40 disabled:cursor-not-allowed',
+    // sm 28px box + 21px glyph = the mic twin. M19's padding-based hit
+    // compensation sat the ＋ 4px below the mic/send boxes in the flex row
+    // (user-visible) — one uniform 28px row wins over the bigger target.
+    size: 'sm',
+    iconSize: 21,
+    className: 'flex-shrink-0 disabled:opacity-40 disabled:cursor-not-allowed',
   })
   plusBtn.disabled = !connected
 
@@ -331,10 +332,13 @@ export function createInputBar(initial: {
     icon: 'send',
     label: 'Send',
     variant: 'default',
-    // auto + p-2.5 -m-2.5: 44px hit box, icon-only footprint (plusBtn twin).
-    size: 'auto',
+    // sm = fixed w-7 h-7 (28px box): the STOP square needs a stable box to
+    // center its text in, and M19's p-2.5/-m-2.5 hit-area compensation is
+    // wrong here — the square paints bg-blue/12, which balloons with the
+    // padding (user-visible 28→44px). Fixed box wins; hit area yields.
+    size: 'sm',
     iconSize: 24,
-    className: 'p-2.5 -m-2.5 flex-shrink-0 disabled:opacity-30',
+    className: 'flex-shrink-0 disabled:opacity-30',
   })
   const renderSendIcon = (): SVGElement => renderIcon('send', { className: 'h-6 w-6' })
   let pressTimer: ReturnType<typeof setTimeout> | null = null

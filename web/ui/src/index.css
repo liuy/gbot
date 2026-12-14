@@ -934,6 +934,10 @@ model-viewer { --progress-bar-color: var(--color-blue); }
   font: inherit; font-size: 13px; color: var(--color-t2); white-space: nowrap; overflow: hidden;
   text-overflow: ellipsis; background: none; border: none; cursor: pointer;
   transition: color .12s cubic-bezier(.2,.8,.2,1); }
+/* Current-session accent. Unlayered on purpose: this rule must beat the
+   item's own unlayered color above — .text-blue sits in @layer utilities
+   and would lose (see the layer note below). Hover (:939) still wins. */
+.rail-flyout-item.text-blue { color: var(--color-blue); font-weight: 500; }
 /* Hover rides the sidebar's existing .docked paradigm: the ink brightens and
    a 2px blue bar insets at the left edge — no new background language. */
 .rail-flyout-item:hover, .rail-flyout-item:focus-visible { color: var(--color-t1); box-shadow: inset 2px 0 0 var(--color-blue); }

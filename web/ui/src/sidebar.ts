@@ -63,7 +63,7 @@ const XHQ_PIECE = `<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="
 
 export const BUILTIN_GAMES = [{ id: 'chess', label: 'Chinese Chess', icon: XHQ_PIECE }] as const
 
-type RailSec = 'games' | 'desktop' | 'plugins' | 'artifacts'
+type RailSec = 'sessions' | 'games' | 'desktop' | 'plugins' | 'artifacts'
 
 // Rail shortcut glyphs, verbatim from the approved demo
 // (wui-rail-expansion-demo.html, mode B). Custom paths stay out of the
@@ -83,13 +83,23 @@ const PLUGINS_PATHS =
 const ARTIFACTS_PATHS =
   '<path d="m12 3 8.5 4.5L12 12 3.5 7.5 12 3Z"/><path d="m3.5 12.5 8.5 4.5 8.5-4.5"/><path d="m3.5 17 8.5 4.5L20.5 17"/>'
 const SESSIONS_PATHS = '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2Z"/>'
-const glyphSvg = (paths: string, size: number): string =>
-  `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths}</svg>`
-const railGlyph = (paths: string): string => glyphSvg(paths, 22)
-const headerGlyph = (paths: string): string => glyphSvg(paths, 12)
+const glyphSvg = (paths: string, size: number, viewBox = '0 0 24 24', sw = 1.7): string =>
+  `<svg viewBox="${viewBox}" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="${sw}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths}</svg>`
+const railGlyph = (paths: string, viewBox?: string, sw?: number): string =>
+  glyphSvg(paths, 22, viewBox, sw)
+const headerGlyph = (paths: string, viewBox?: string, sw?: number): string =>
+  glyphSvg(paths, 12, viewBox, sw)
 const RAIL_GAMES_ICON = railGlyph(GAMES_PATHS)
 const RAIL_DESKTOP_ICON = railGlyph(DESKTOP_PATHS)
-const RAIL_PLUGINS_ICON = railGlyph(PLUGINS_PATHS)
+// The plug glyph's ink only spans ~14×15 of the 24-box (vs ~75%+ for the
+// other three), so at the same 22px it reads visibly smaller — a partially
+// tightened viewBox (full tighten overshot: "slightly too big") evens out
+// the optical weight. The tighter box also magnifies the stroke, so the
+// width scales down by the same ratio to keep the rendered weight equal
+// (1.7 × 18.5/24 ≈ 1.31).
+const PLUGINS_VIEWBOX = '3.5 1.5 17 18.5'
+const PLUGINS_STROKE = (1.7 * 18.5) / 24
+const RAIL_PLUGINS_ICON = railGlyph(PLUGINS_PATHS, PLUGINS_VIEWBOX, PLUGINS_STROKE)
 const RAIL_ARTIFACTS_ICON = railGlyph(ARTIFACTS_PATHS)
 
 // Extension-based file icon for artifact rows and document chips.
@@ -205,7 +215,7 @@ export function createSidebar(opts: { mainContent: HTMLElement }): SidebarHandle
   const pluginsHeader = createNode('div', {
     className: 'flex items-center gap-1.5 text-[11px] text-t3 pl-1 pr-3 pt-4 pb-1 font-medium',
   })
-  pluginsHeader.innerHTML = headerGlyph(PLUGINS_PATHS)
+  pluginsHeader.innerHTML = headerGlyph(PLUGINS_PATHS, PLUGINS_VIEWBOX, PLUGINS_STROKE)
   pluginsHeader.appendChild(
     createNode('span', { ...L('sidebarPlugins', { 'data-plugins-header': '' }) }),
   )
@@ -337,16 +347,19 @@ export function createSidebar(opts: { mainContent: HTMLElement }): SidebarHandle
     btn.innerHTML = glyph
     return btn
   }
+  // Collapsed-rail sessions entry: hover flyout lists the sessions (switch
+  // with one click) with a ＋ new-session row on top — the same section
+  // paradigm as the other shortcuts, so a stray click never spawns a
+  // session. The unified flyout wiring keys off data-rail-sec below.
+  const railNewSessionBtn = railShortcut(railGlyph(SESSIONS_PATHS), t('sidebarSessions'), 'sessions')
+  // mt-px centers the top slot on the 44px header band's centerline.
+  railNewSessionBtn.classList.add('mt-px')
   const railGamesBtn = railShortcut(RAIL_GAMES_ICON, t('sidebarGames'), 'games')
   const railDesktopBtn = railShortcut(RAIL_DESKTOP_ICON, t('sidebarRemoteDesktop'), 'desktop')
   const railPluginsBtn = railShortcut(RAIL_PLUGINS_ICON, t('sidebarPlugins'), 'plugins')
   // Product name — literal in every locale (exemption list in
   // i18n/locales/en.ts), like the expanded nav's artifacts header.
   const railArtifactsBtn = railShortcut(RAIL_ARTIFACTS_ICON, 'Artifacts', 'artifacts')
-  // mt-px centers the 42px button on the 44px header band's centerline
-  // (22px) — the games icon rides the same optical axis as the chat
-  // header's controls instead of floating 9px below it.
-  railGamesBtn.classList.add('mt-px')
   const railSpacer = createElement('div', 'flex-1')
   // Hairline between the shortcuts and the gear; mb-11 clears the gear's
   // absolute bottom slot (the same 44px footer band as bottom-[11px]).
@@ -366,6 +379,7 @@ export function createSidebar(opts: { mainContent: HTMLElement }): SidebarHandle
     handlers.openSettings()
   })
   rail.append(
+    railNewSessionBtn,
     railGamesBtn,
     railDesktopBtn,
     railPluginsBtn,
@@ -377,6 +391,7 @@ export function createSidebar(opts: { mainContent: HTMLElement }): SidebarHandle
   root.appendChild(rail)
 
   const railBtnOf: Record<RailSec, HTMLButtonElement> = {
+    sessions: railNewSessionBtn,
     games: railGamesBtn,
     desktop: railDesktopBtn,
     plugins: railPluginsBtn,
@@ -399,13 +414,25 @@ export function createSidebar(opts: { mainContent: HTMLElement }): SidebarHandle
   let latestDevices: RemoteDevice[] = []
   let latestCards: PluginCard[] = []
   let latestArtifacts: ArtifactListItem[] = []
+  let latestSessions: SessionListItem[] = []
+  let latestCurrentID = ''
 
-  type RailFlyoutItem = { label: string; activate: () => void }
+  type RailFlyoutItem = { label: string; activate: () => void; cls?: string; disabled?: boolean }
   // Row source per section — the same arrays the nav renders, never
   // re-sorted. Plugins filters to running cards, matching the nav's
   // clickable rows (standby rows aren't clickable there either).
   const railFlyoutItems = (sec: RailSec): RailFlyoutItem[] => {
     switch (sec) {
+      case 'sessions':
+        // The ＋ lives in the flyout title row (see openRailFlyout), not as
+        // a list row — the list is pure switching. disabled: busy mirrors
+        // the nav (rows gray and stop answering while streaming).
+        return latestSessions.map((s) => ({
+          label: s.title || t('untitledSession'),
+          activate: () => handlers.sessionClick(s.id),
+          cls: s.id === latestCurrentID ? 'text-blue font-medium' : undefined,
+          disabled: busy,
+        }))
       case 'games':
         return BUILTIN_GAMES.map((g) => ({
           label: t('sidebarGameChess'),
@@ -426,6 +453,8 @@ export function createSidebar(opts: { mainContent: HTMLElement }): SidebarHandle
   }
   const railFlyoutTitle = (sec: RailSec): string => {
     switch (sec) {
+      case 'sessions':
+        return t('sidebarSessions')
       case 'games':
         return t('sidebarGames')
       case 'desktop':
@@ -440,13 +469,23 @@ export function createSidebar(opts: { mainContent: HTMLElement }): SidebarHandle
   // case (games) lost to uniformity in user review. Zero entries: the nav
   // hides empty sections, so the icon has nothing to list and stays a no-op.
   const railEntryCount = (sec: RailSec): number =>
-    sec === 'games' ? BUILTIN_GAMES.length : railFlyoutItems(sec).length
+    sec === 'games'
+      ? BUILTIN_GAMES.length
+      : sec === 'sessions'
+        ? latestSessions.length + 1 // the title-row ＋ keeps the flyout alive even at zero sessions
+        : railFlyoutItems(sec).length
 
   const HOVER_IN = 350
   const HOVER_OUT = 200
   let flyoutSec: RailSec | null = null
+  let flyoutList: HTMLElement | null = null
   let hoverInTimer: ReturnType<typeof setTimeout> | undefined
   let hoverOutTimer: ReturnType<typeof setTimeout> | undefined
+  // Live re-render for the open flyout (sessions arrive/update while it
+  // sits open); other sections re-render through their own setters.
+  const rerenderFlyout = () => {
+    if (flyoutSec !== null && flyoutList) renderFlyoutRows(flyoutSec, flyoutList)
+  }
 
   const closeRailFlyout = (): boolean => {
     if (flyoutSec === null) return false
@@ -474,10 +513,30 @@ export function createSidebar(opts: { mainContent: HTMLElement }): SidebarHandle
     railFlyout.replaceChildren()
     const title = createElement('div', 'rail-flyout-title')
     title.textContent = railFlyoutTitle(sec)
+    // The sessions flyout's ＋ sits in the title row (macOS sidebar idiom):
+    // list = pure switching, ＋ = create. busy is guarded at click time.
+    if (sec === 'sessions') {
+      title.classList.add('flex', 'items-center', 'justify-between')
+      const plus = createNode('button', {
+        className:
+          'flex items-center justify-center p-1.5 -m-1 rounded-md text-t2 hover:text-t1 cursor-pointer',
+        props: { type: 'button' },
+        attrs: { 'aria-label': t('sidebarNewSession') },
+      })
+      plus.appendChild(renderIcon('plus', { size: 14 }))
+      plus.addEventListener('click', (e) => {
+        e.stopPropagation()
+        if (busy) return
+        closeRailFlyout()
+        handlers.newSession()
+      })
+      title.appendChild(plus)
+    }
     const list = createNode('div', {
       className: 'rail-flyout-list',
       attrs: { 'data-rail-flyout-list': '' },
     })
+    flyoutList = list
     renderFlyoutRows(sec, list)
     railFlyout.append(title, list)
     flyoutSec = sec
@@ -494,11 +553,15 @@ export function createSidebar(opts: { mainContent: HTMLElement }): SidebarHandle
     list.replaceChildren()
     for (const item of railFlyoutItems(sec)) {
       const row = createNode('button', {
-        className: 'rail-flyout-item',
+        className: 'rail-flyout-item' + (item.cls ? ' ' + item.cls : ''),
         props: { type: 'button' },
         attrs: { role: 'menuitem' },
         text: item.label,
-      })
+      }) as HTMLButtonElement
+      if (item.disabled) {
+        row.disabled = true
+        row.classList.add('opacity-40', 'pointer-events-none')
+      }
       row.addEventListener('click', () => {
         closeRailFlyout()
         item.activate()
@@ -638,6 +701,9 @@ export function createSidebar(opts: { mainContent: HTMLElement }): SidebarHandle
       row.classList.toggle('opacity-40', s)
       row.classList.toggle('pointer-events-none', s)
     }
+    // The rail's sessions flyout renders the busy guard at render time —
+    // re-render so an open flyout flips to disabled rows live.
+    rerenderFlyout()
   }
 
   newSessionBtn.addEventListener('click', () => {
@@ -647,6 +713,14 @@ export function createSidebar(opts: { mainContent: HTMLElement }): SidebarHandle
   })
 
   const setSessions = (sessions: SessionListItem[], currentID: string) => {
+    latestSessions = sessions
+    latestCurrentID = currentID
+    // An open sessions flyout re-renders live (switch highlight, new rows).
+    if (flyoutSec === 'sessions') {
+      rerenderFlyout()
+      // A growing list can push the open flyout past the viewport bottom.
+      placeRailFlyout(railBtnOf.sessions)
+    }
     sessionsList.innerHTML = ''
     for (const s of sessions) {
       const isCurrent = s.id === currentID

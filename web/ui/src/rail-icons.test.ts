@@ -45,33 +45,75 @@ describe('rail icon shortcuts → direct action / hover flyout', () => {
     document.body.innerHTML = ''
   })
 
+  it('the sessions flyout lists sessions for switching; the ＋ sits in the title row', () => {
+    const sidebar = mountSidebar()
+    sidebar.setSessions(
+      [
+        { id: 's1', title: '', updatedAt: 0 },
+        { id: 's2', title: 'Fix login', updatedAt: 9 },
+      ],
+      's2',
+    )
+    const btn = railBtnOf(sidebar, 'sessions')
+    btn.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    const flyout = flyoutOf()
+    expect(flyout.classList.contains('open')).toBe(true)
+    // Title row carries the ＋ (not a list row).
+    expect(flyout.querySelector('button[aria-label="New session"]')).not.toBeNull()
+    const rows = flyout.querySelectorAll('.rail-flyout-item')
+    expect(rows.length).toBe(2)
+    expect(rows[0].textContent).toBe('New chat')
+    expect(rows[1].textContent).toBe('Fix login')
+    expect(rows[1].className).toContain('text-blue')
+    // A session row switches and closes the flyout.
+    ;(rows[1] as HTMLButtonElement).click()
+    expect(flyout.classList.contains('open')).toBe(false)
+    btn.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    expect(flyout.classList.contains('open')).toBe(true)
+    expect(flyout.querySelector('.rail-flyout-item.text-blue')?.textContent).toBe('Fix login')
+    // Streaming grays and disables the rows live — rerenderFlyout rebuilds
+    // the list, so re-query rather than holding the old nodes.
+    sidebar.setStreaming(true)
+    const grayed = flyout.querySelectorAll('.rail-flyout-item')
+    expect(grayed[1].className).toContain('opacity-40')
+    expect((grayed[1] as HTMLButtonElement).disabled).toBe(true)
+    sidebar.setStreaming(false)
+    const live = flyout.querySelectorAll('.rail-flyout-item')
+    expect((live[1] as HTMLButtonElement).disabled).toBe(false)
+  })
   it('the rail gains four shortcut buttons above the gear in demo order, never docked', () => {
     const sidebar = mountSidebar()
     const rail = sidebar.root.querySelector('[data-sidebar-mini]') as HTMLElement
     const btns = rail.querySelectorAll('[data-rail-sec]')
-    expect(btns.length).toBe(4)
+    expect(btns.length).toBe(5)
     expect(Array.from(btns).map((b) => b.getAttribute('data-rail-sec'))).toEqual([
+      'sessions',
       'games',
       'desktop',
       'plugins',
       'artifacts',
     ])
-    expect(btns[0].getAttribute('aria-label')).toBe('Games')
-    expect(btns[1].getAttribute('aria-label')).toBe('Desktops')
-    expect(btns[2].getAttribute('aria-label')).toBe('Plugins')
-    expect(btns[3].getAttribute('aria-label')).toBe('Artifacts')
+    expect(btns[0].getAttribute('aria-label')).toBe('Sessions')
+    expect(btns[1].getAttribute('aria-label')).toBe('Games')
+    expect(btns[2].getAttribute('aria-label')).toBe('Desktops')
+    expect(btns[3].getAttribute('aria-label')).toBe('Plugins')
+    expect(btns[4].getAttribute('aria-label')).toBe('Artifacts')
     // Demo glyphs, one distinctive path pinned per button.
-    expect(btns[0].querySelector('svg path')?.getAttribute('d')).toContain('M6 12h4M8 10v4')
-    expect(btns[1].querySelector('svg rect')?.getAttribute('x')).toBe('3')
-    expect(btns[2].querySelector('svg path')?.getAttribute('d')).toContain('M10 3v3M14 3v3')
-    expect(btns[3].querySelector('svg path')?.getAttribute('d')).toContain('m12 3 8.5 4.5L12 12')
+    expect(btns[0].querySelector('svg path')?.getAttribute('d')).toContain('M21 15a2 2 0 0 1-2 2')
+    expect(btns[1].querySelector('svg path')?.getAttribute('d')).toContain('M6 12h4M8 10v4')
+    expect(btns[2].querySelector('svg rect')?.getAttribute('x')).toBe('3')
+    expect(btns[3].querySelector('svg path')?.getAttribute('d')).toContain('M10 3v3M14 3v3')
+    expect(btns[4].querySelector('svg path')?.getAttribute('d')).toContain('m12 3 8.5 4.5L12 12')
     const kids = Array.from(rail.children)
     const separator = rail.querySelector('[data-rail-separator]') as HTMLElement
     const gear = rail.querySelector('button[aria-label="Settings"]') as HTMLElement
     expect(kids.indexOf(btns[3])).toBeLessThan(kids.indexOf(separator))
     expect(kids.indexOf(separator)).toBeLessThan(kids.indexOf(gear))
-    // mt-px centers the first shortcut on the header band's 22px centerline.
-    expect(btns[0].classList.contains('mt-px')).toBe(true)
+    // mt-px centers the top slot (new session) on the header band's 22px
+    // centerline; the section shortcuts flow below it without the nudge.
+    const topSlot = rail.children[0] as HTMLElement
+    expect(topSlot.getAttribute('aria-label')).toBe('Sessions')
+    expect(topSlot.classList.contains('mt-px')).toBe(true)
     expect(btns[1].classList.contains('mt-px')).toBe(false)
     expect(rail.className).toContain('w-[52px] flex-none')
     // The push panel is gone: the root no longer widens, so its transition
