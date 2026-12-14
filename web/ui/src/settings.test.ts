@@ -1226,6 +1226,9 @@ describe('createSettingsPage', () => {
     // leave the strip transparent.
     const frame = page.root.firstElementChild as HTMLElement
     expect(frame.className).not.toContain('sidebar-safe-top')
+    // Width-cap removal: the frame carries no max-width — the page fills the
+    // window (the old max-w-2xl cap was user-rejected).
+    expect(frame.className).toBe('mx-auto min-h-full flex flex-col relative')
     const hdr = frame.firstElementChild as HTMLElement
     expect(hdr.className).toContain('top-0')
     expect(hdr.className).toContain('pt-[env(safe-area-inset-top,0px)]')

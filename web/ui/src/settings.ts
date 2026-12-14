@@ -561,7 +561,7 @@ export function createSettingsPage(
     className: 'fixed inset-0 z-[60] overflow-y-auto bg-bg',
     style: { display: 'none' },
   })
-  const frame = createElement('div', 'max-w-2xl mx-auto min-h-full flex flex-col relative')
+  const frame = createElement('div', 'mx-auto min-h-full flex flex-col relative')
 
   // 44px content row under the status-bar strip, on the element itself
   // rather than a wrapper: border-box height = 44px + the inset, so the

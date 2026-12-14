@@ -836,6 +836,11 @@ model-viewer { --progress-bar-color: var(--color-blue); }
    is byte-identical when the class is absent. */
 .desktop-shell { flex-direction: row; }
 .desktop-shell > [data-sidebar] { order: -1; position: static; transform: none; z-index: auto; flex: none; }
+/* The artifacts refresh button targets the expanded desktop nav: phones and
+   the collapsed rail pull fresh-on-open instead (drawer fetch / rail flyout
+   pull). Default hidden, restored on the desktop shell. */
+[data-refresh-artifacts] { display: none; }
+.desktop-shell [data-refresh-artifacts] { display: flex; }
 /* The z-50 task button lives inside the main column while popups are
    body-level z-40, so the column must be a stacking context on every
    platform. On phones the sidebar-slide transform used to provide one only

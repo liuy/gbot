@@ -1247,3 +1247,66 @@ describe('sidebar section structure pins', () => {
     }
   })
 })
+
+describe('rail artifacts flyout — fresh on open', () => {
+  it('opens from the cache, pulls the latest list, and swaps rows when it lands', () => {
+    const mainContent = document.createElement('div')
+    const sidebar = createSidebar({ mainContent })
+    const refreshed = vi.fn()
+    sidebar.onRefreshArtifacts(refreshed)
+    sidebar.setArtifacts([
+      { name: 'a.txt', size: 1, mtime: 0 },
+      { name: 'b.txt', size: 2, mtime: 0 },
+    ])
+    const btn = sidebar.root.querySelector('[data-rail-sec="artifacts"]') as HTMLElement
+    // createSidebar appends the flyout to document.body; earlier describes
+    // leave theirs behind, so anchor on the one this sidebar just added.
+    const flyouts = document.body.querySelectorAll('[data-rail-flyout]')
+    const flyout = flyouts[flyouts.length - 1] as HTMLElement
+    btn.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    // Rows render from the cache immediately — no empty flash.
+    expect(flyout.textContent).toContain('a.txt')
+    expect(flyout.querySelector('.rail-flyout-title')?.textContent).toBe('Artifacts')
+    expect(flyout.querySelector('.rail-flyout-list')).not.toBeNull()
+    expect(
+      flyout.querySelector('[data-rail-flyout-list]')?.getAttribute('data-rail-flyout-list'),
+    ).toBe('')
+    // Fresh-on-open (mirrors the phone drawer): the pull fires on open.
+    expect(refreshed).toHaveBeenCalledTimes(1)
+    // When the pull lands (setArtifacts), the still-open flyout swaps rows.
+    sidebar.setArtifacts([{ name: 'c.txt', size: 3, mtime: 0 }])
+    expect(flyout.textContent).toContain('c.txt')
+    expect(flyout.textContent).not.toContain('a.txt')
+  })
+})
+
+describe('rail flyout — section scoping', () => {
+  it('games flyout neither pulls artifacts nor inherits artifact rows', () => {
+    const mainContent = document.createElement('div')
+    const sidebar = createSidebar({ mainContent })
+    const refreshed = vi.fn()
+    sidebar.onRefreshArtifacts(refreshed)
+    sidebar.setArtifacts([{ name: 'c.txt', size: 3, mtime: 0 }])
+    const gamesBtn = sidebar.root.querySelector('[data-rail-sec="games"]') as HTMLElement
+    gamesBtn.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    const flyouts = document.body.querySelectorAll('[data-rail-flyout]')
+    const flyout = flyouts[flyouts.length - 1] as HTMLElement
+    const before = flyout.textContent
+    // The pull is artifacts-only — a games flyout must not fetch.
+    expect(refreshed).not.toHaveBeenCalled()
+    // An artifacts refresh landing while games is open must not swap rows.
+    sidebar.setArtifacts([{ name: 'd.txt', size: 4, mtime: 0 }])
+    expect(flyout.textContent).toBe(before)
+    expect(flyout.textContent).not.toContain('d.txt')
+    // Switching to artifacts: pull fires exactly once, the title names the
+    // section, the list element keeps its class, and only the active
+    // shortcut carries the open mark.
+    const artifactsBtn = sidebar.root.querySelector('[data-rail-sec="artifacts"]') as HTMLElement
+    artifactsBtn.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    expect(refreshed).toHaveBeenCalledTimes(1)
+    expect(flyout.querySelector('.rail-flyout-title')?.textContent).toBe('Artifacts')
+    expect(flyout.querySelector('.rail-flyout-list')).not.toBeNull()
+    expect(sidebar.root.querySelector('[data-rail-sec="games"]')?.classList.contains('open')).toBe(false)
+    expect(sidebar.root.querySelector('[data-rail-sec="artifacts"]')?.classList.contains('open')).toBe(true)
+  })
+})

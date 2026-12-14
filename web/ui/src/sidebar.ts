@@ -470,7 +470,24 @@ export function createSidebar(opts: { mainContent: HTMLElement }): SidebarHandle
     railFlyout.replaceChildren()
     const title = createElement('div', 'rail-flyout-title')
     title.textContent = railFlyoutTitle(sec)
-    const list = createElement('div', 'rail-flyout-list')
+    const list = createNode('div', {
+      className: 'rail-flyout-list',
+      attrs: { 'data-rail-flyout-list': '' },
+    })
+    renderFlyoutRows(sec, list)
+    railFlyout.append(title, list)
+    flyoutSec = sec
+    railFlyout.classList.add('open')
+    for (const [id, btn] of Object.entries(railBtnOf)) btn.classList.toggle('open', id === sec)
+    placeRailFlyout(railBtnOf[sec])
+    // Artifacts pull fresh on open (mirrors the phone drawer): rows render
+    // from the cache above — no empty flash — and the fetch swaps them when
+    // it lands (setArtifacts re-renders while flyoutSec still matches).
+    if (sec === 'artifacts') handlers.refreshArtifacts()
+  }
+
+  const renderFlyoutRows = (sec: RailSec, list: HTMLElement) => {
+    list.replaceChildren()
     for (const item of railFlyoutItems(sec)) {
       const row = createNode('button', {
         className: 'rail-flyout-item',
@@ -484,11 +501,6 @@ export function createSidebar(opts: { mainContent: HTMLElement }): SidebarHandle
       })
       list.appendChild(row)
     }
-    railFlyout.append(title, list)
-    flyoutSec = sec
-    railFlyout.classList.add('open')
-    for (const [id, btn] of Object.entries(railBtnOf)) btn.classList.toggle('open', id === sec)
-    placeRailFlyout(railBtnOf[sec])
   }
 
 
@@ -746,9 +758,16 @@ export function createSidebar(opts: { mainContent: HTMLElement }): SidebarHandle
         ...L('sidebarNoArtifacts'),
       })
       artifactsList.appendChild(empty)
-      return
+    } else {
+      renderArtifactTree(items, 0, 0, artifactsList)
     }
-    renderArtifactTree(items, 0, 0, artifactsList)
+    // An open rail artifacts flyout swaps rows in place — the fresh-on-open
+    // pull lands here; re-place clamps against the new list height.
+    if (flyoutSec === 'artifacts') {
+      const list = railFlyout.querySelector('[data-rail-flyout-list]') as HTMLElement | null
+      if (list) renderFlyoutRows('artifacts', list)
+      placeRailFlyout(railBtnOf.artifacts)
+    }
   }
 
   const setRemoteDevices = (devices: RemoteDevice[]) => {
