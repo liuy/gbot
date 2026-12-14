@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { createChat } from './chat'
+import { t } from './i18n'
 
 // jsdom lacks IntersectionObserver — stub it (no longer used for prefetch).
 class MockIntersectionObserver {
@@ -104,6 +105,10 @@ describe('streamState block tree rendering', () => {
     // Running tool dot has heartbeat class (white dot).
     const heartbeat = toolRoot.querySelector('.heartbeat')
     expect(heartbeat).not.toBeNull()
+    // The dot's state is color-only: role=img + aria-label is the text
+    // alternative screen readers get (L21).
+    expect(heartbeat!.getAttribute('role')).toBe('img')
+    expect(heartbeat!.getAttribute('aria-label')).toBe(t('taskRunning'))
 
     // Summary text should be rendered.
     expect(toolRoot.textContent).toContain('ls -la')
@@ -133,6 +138,11 @@ describe('streamState block tree rendering', () => {
     // Finalized (done) tool: dot should be green, no heartbeat.
     expect(toolRoot.querySelector('.text-green')).not.toBeNull()
     expect(toolRoot.querySelector('.heartbeat')).toBeNull()
+    // Dot (first .text-green — it precedes the duration span) names its
+    // state for screen readers (L21).
+    const dot = toolRoot.querySelector('.text-green') as HTMLElement
+    expect(dot.getAttribute('role')).toBe('img')
+    expect(dot.getAttribute('aria-label')).toBe(t('statusDone'))
 
     // Duration should be displayed (formatDurationNs floors to 1s for 1.5e9 ns).
     const durEl = toolRoot.querySelector('.font-mono.text-xs') as HTMLElement
@@ -169,6 +179,9 @@ describe('streamState block tree rendering', () => {
 
     const toolRoot = document.querySelector('[data-tool-root]') as HTMLElement
     expect(toolRoot.querySelector('.text-red')).not.toBeNull()
+    const errDot = toolRoot.querySelector('.text-red') as HTMLElement
+    expect(errDot.getAttribute('role')).toBe('img')
+    expect(errDot.getAttribute('aria-label')).toBe(t('statusError'))
   })
 
   it('nested children render inside parent tool children container', () => {

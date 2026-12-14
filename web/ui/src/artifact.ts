@@ -3,7 +3,7 @@ import type { ArtifactListItem } from './types'
 import { createElement } from './dom'
 import { renderIcon } from './icons'
 import { loadModelViewer } from './model_viewer_loader'
-import { t } from './i18n'
+import { t, type StaticKey } from './i18n'
 import { isImeKeyEvent } from './utils'
 
 // Tool summaries carry the raw Write/Edit file_path. The current convention
@@ -63,6 +63,20 @@ export function artifactURL(name: string): string {
   // Encode per segment so the directory slash survives as a separator.
   const encoded = name.split('/').map(encodeURIComponent).join('/')
   return `/artifacts/${encoded}`
+}
+
+// Display-name mapping for builtin games (L22): opening a game shows its
+// localized name (中国象棋 / Chinese Chess), never the file-ish id — the
+// sidebar rows and the rail flyout render the same key for the same entry.
+// Keys mirror BUILTIN_GAMES ids (sidebar.ts); anything else passes through
+// verbatim, and the id (not this title) stays the artifact key for URLs,
+// downloads and docked-row highlighting. Exported so the sidebar's game
+// labels derive from the same map (a second game must not inherit chess's
+// title).
+export const GAME_TITLE_KEYS: Record<string, StaticKey> = { chess: 'sidebarGameChess' }
+const artifactDisplayName = (name: string): string => {
+  const key = GAME_TITLE_KEYS[name]
+  return key === undefined ? name : t(key)
 }
 
 // isGLTFArtifactName reports whether an artifact opens the 3D viewer instead
@@ -456,7 +470,13 @@ export function createArtifactSheet(opts: { onSelfClose?: () => void } = {}): Ar
   const open = (name: string, opts: { hosted?: boolean } = {}) => {
     setHosted(opts.hosted === true)
     currentName = name
-    barName.textContent = name
+    barName.textContent = artifactDisplayName(name)
+    // Game titles carry a data-i18n anchor so a locale switch rewrites the
+    // open sheet's title in place; plain file names have no key and must
+    // NOT carry the attribute (retranslate would overwrite the name).
+    const titleKey = GAME_TITLE_KEYS[name]
+    if (titleKey !== undefined) barName.setAttribute('data-i18n', titleKey)
+    else barName.removeAttribute('data-i18n')
     downloadName = name
     opened = true
     root.classList.remove('dragging')

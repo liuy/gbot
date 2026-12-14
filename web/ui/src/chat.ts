@@ -701,6 +701,28 @@ export function createChat(initial: { connected: boolean }): ChatHandles {
   initAvatars()
   const sidebar = createSidebar({ mainContent })
 
+  // ── Skip link (L14): DOM order is main → sidebar, so keyboard Tab
+  // reaches the sidebar last. mainContent's FIRST child is a visually
+  // hidden link whose activation hands focus to the sidebar's top section
+  // header (tabindex -1, sidebar.ts) — the standard skip-link remedy, no
+  // DOM reordering. sr-only until focused; the focus: classes give it a
+  // visible pill once it carries focus.
+  const skipLink = createNode('button', {
+    className:
+      'sr-only focus:not-sr-only focus:absolute focus:top-2 focus:left-2 focus:z-[70] ' +
+      'focus:rounded-lg focus:bg-ink2 focus:border focus:border-hairline focus:px-3 focus:py-2 ' +
+      'focus:text-[12px] focus:text-t1',
+    text: t('skipToSidebar'),
+    props: { type: 'button' },
+    attrs: { 'data-skip-sidebar': '', 'data-i18n': 'skipToSidebar' },
+  })
+  skipLink.addEventListener('click', () => {
+    const target = sidebar.root.querySelector('[data-sessions-header]') as HTMLElement | null
+    // display:none (collapsed rail) or a detached sidebar: focus() no-ops.
+    target?.focus()
+  })
+  mainContent.prepend(skipLink)
+
   // Takeover/session-switch loading bar: 2px fill pinned to the header's
   // bottom edge. start() fires when the switch request leaves, finish()
   // when the session is fully rendered — synchronously with the metadata

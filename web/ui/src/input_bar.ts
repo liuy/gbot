@@ -231,6 +231,7 @@ export function createInputBar(initial: {
   const plusBtn = createIconButton({
     icon: 'plus',
     label: t('attachFile'),
+    labelKey: 'attachFile',
     variant: 'default',
     // sm 28px box + 21px glyph = the mic twin. M19's padding-based hit
     // compensation sat the ＋ 4px below the mic/send boxes in the flex row
@@ -248,6 +249,7 @@ export function createInputBar(initial: {
   const cameraBtn = createIconButton({
     icon: 'camera',
     label: t('camera'),
+    labelKey: 'camera',
     variant: 'subtle',
     size: 'lg',
     iconSize: 20,
@@ -262,6 +264,7 @@ export function createInputBar(initial: {
   const imageBtn = createIconButton({
     icon: 'image',
     label: t('image'),
+    labelKey: 'image',
     variant: 'subtle',
     size: 'lg',
     iconSize: 20,
@@ -276,6 +279,7 @@ export function createInputBar(initial: {
   const docBtn = createIconButton({
     icon: 'file',
     label: t('file'),
+    labelKey: 'file',
     variant: 'subtle',
     size: 'lg',
     iconSize: 20,
@@ -331,6 +335,7 @@ export function createInputBar(initial: {
   const sendBtn = createIconButton({
     icon: 'send',
     label: t('send'),
+    labelKey: 'send',
     variant: 'default',
     // sm = fixed w-7 h-7 (28px box): the STOP square needs a stable box to
     // center its text in, and M19's p-2.5/-m-2.5 hit-area compensation is
@@ -440,6 +445,7 @@ export function createInputBar(initial: {
   const micBtn = createIconButton({
     icon: 'mic',
     label: t('voiceInput'),
+    labelKey: 'voiceInput',
     variant: 'default',
     size: 'sm',
     // 21 not the siblings' 24: the mic glyph's full-height capsule+stem
@@ -821,6 +827,7 @@ export function createInputBar(initial: {
         const retry = createIconButton({
           icon: 'refresh',
           label: t('retryUpload'),
+          labelKey: 'retryUpload',
           variant: 'solid',
           size: 'xs',
           iconSize: 9,
@@ -847,6 +854,7 @@ export function createInputBar(initial: {
       const x = createIconButton({
         icon: 'x',
         label: t('removeAttachment'),
+        labelKey: 'removeAttachment',
         variant: 'ghost',
         size: 'xs',
         iconSize: 10,

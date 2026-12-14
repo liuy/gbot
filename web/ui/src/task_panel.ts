@@ -115,12 +115,16 @@ export function createTaskPanel(opts?: Partial<TaskPanelOptions>): TaskPanelHand
   function renderRow(task: TaskWireItem): HTMLElement {
     const row = createElement('div', 'flex items-center gap-2 px-2 py-1.5 rounded-lg text-[13px]')
 
+    // Color+glyph only state signal: role=img + aria-label is the text
+    // alternative (L21).
     const icon = createElement('span', 'flex-shrink-0 w-4 h-4 rounded-full flex items-center justify-center')
+    icon.setAttribute('role', 'img')
 
     const subject = createElement('span', 'flex-1')
 
     if (task.status === 'completed') {
       icon.className += ' bg-green/20 text-green'
+      icon.setAttribute('aria-label', t('statusDone'))
       // 'check' is not in IconName; inline SVG preserved so task_panel.test.ts
       // path-substring assertion stays byte-stable.
       icon.innerHTML = '<svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><path d="M20 6L9 17l-5-5"/></svg>'
@@ -129,6 +133,7 @@ export function createTaskPanel(opts?: Partial<TaskPanelOptions>): TaskPanelHand
       row.append(icon, subject)
     } else if (task.status === 'in_progress') {
       icon.className += ' bg-blue/20 text-blue'
+      icon.setAttribute('aria-label', t('taskRunning'))
       icon.replaceChildren(renderIcon('refresh', { size: 10, strokeWidth: 2.5, className: 'spin' }))
       subject.className += ' text-t1 font-medium'
       subject.textContent = task.subject
@@ -137,6 +142,7 @@ export function createTaskPanel(opts?: Partial<TaskPanelOptions>): TaskPanelHand
       row.append(icon, subject, run)
     } else {
       icon.className += ' border border-t3/40'
+      icon.setAttribute('aria-label', t('statusPending'))
       subject.className += ' text-t2/70'
       subject.textContent = task.subject
       if (task.blockedBy && task.blockedBy.length > 0) {

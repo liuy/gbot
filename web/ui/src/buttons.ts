@@ -1,6 +1,7 @@
 import { tv } from 'tailwind-variants'
 import { createNode, cx } from './dom'
 import { renderIcon, type IconName } from './icons'
+import { t, type StaticKey } from './i18n'
 import { bindLongPress, createPopupPanel, createPopupHost } from './utils'
 import { floatingButton } from './styles/recipes'
 import { progressRingCircles, progressRingDashOffset } from './components/progress_ring'
@@ -79,6 +80,11 @@ export const comboButtonRecipe = tv({ base: 'flex items-center gap-1 transition-
 export interface IconButtonOptions {
   icon: IconName
   label: string
+  // i18n key for the label: when present the aria-label derives from t()
+  // AND carries a data-i18n-aria anchor, so a mid-session locale switch
+  // rewrites what screen readers announce. Plain `label` stays for literal
+  // (non-translatable) names.
+  labelKey?: StaticKey
   size?: 'auto' | 'xs' | 'sm' | 'md' | 'lg'
   variant?: 'default' | 'ghost' | 'solid' | 'subtle' | 'floating'
   // iconSize overrides the size-derived default; needed because real callers
@@ -112,7 +118,10 @@ export function createIconButton(opts: IconButtonOptions): HTMLButtonElement {
   const btn = createNode('button', {
     className: iconButtonRecipe({ variant, size, class: opts.className }),
     props: { type: 'button' },
-    attrs: { 'aria-label': opts.label },
+    attrs: {
+      'aria-label': opts.labelKey !== undefined ? t(opts.labelKey) : opts.label,
+      ...(opts.labelKey !== undefined ? { 'data-i18n-aria': opts.labelKey } : {}),
+    },
   })
   btn.replaceChildren(renderIcon(opts.icon, {
     size: iconSize,

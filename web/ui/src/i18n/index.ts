@@ -194,6 +194,12 @@ export function retranslate(root: ParentNode): void {
   for (const el of root.querySelectorAll('[data-i18n-title]')) {
     el.setAttribute('title', t(el.getAttribute('data-i18n-title') as StaticKey))
   }
+  // Aria-labels are attributes as well: icon-only buttons carry
+  // data-i18n-aria so screen readers follow a mid-session language switch
+  // instead of announcing the old locale until a page reload.
+  for (const el of root.querySelectorAll('[data-i18n-aria]')) {
+    el.setAttribute('aria-label', t(el.getAttribute('data-i18n-aria') as StaticKey))
+  }
 }
 
 // Self-initialize at module scope: localStorage is synchronous, and every

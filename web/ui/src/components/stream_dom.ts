@@ -79,7 +79,12 @@ function createToolHeader(): ToolHeaderHandles {
 
   const prefix = createElement('span', toolPrefix())
 
+  // The dot is a color-only state signal (white heartbeat = running, green
+  // = done, red = error): role=img + aria-label gives screen readers the
+  // text the color encodes (L21). finishTool rewrites the label on settle.
   const dot = createElement('span', runningDot({ color: 'white' }))
+  dot.setAttribute('role', 'img')
+  dot.setAttribute('aria-label', t('taskRunning'))
   dot.textContent = '●'
   prefix.appendChild(dot)
 
@@ -389,9 +394,11 @@ function updateGroupSummary(group: HTMLElement): void {
     if (runningTools > 0) {
       dot.classList.add('text-white', 'heartbeat')
       dot.classList.remove('text-green')
+      dot.setAttribute('aria-label', t('taskRunning'))
     } else {
       dot.classList.remove('text-white', 'heartbeat')
       dot.classList.add('text-green')
+      dot.setAttribute('aria-label', t('statusDone'))
     }
   }
 
@@ -626,6 +633,7 @@ export function finishTool(
   const { isError, durationNs, output, skipHighlight } = opts
   handles.dot.classList.remove('heartbeat', 'text-white')
   handles.dot.classList.add(isError ? 'text-red' : 'text-green')
+  handles.dot.setAttribute('aria-label', isError ? t('statusError') : t('statusDone'))
   handles.root.dataset.toolTimingNs = String(durationNs)
   const dur = formatDurationNs(durationNs)
   handles.durEl.textContent = ' ' + (isError ? `FAIL · ${dur}` : dur)

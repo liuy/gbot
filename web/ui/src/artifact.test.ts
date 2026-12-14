@@ -536,6 +536,27 @@ describe('createArtifactSheet', () => {
     expect(sheet.root.classList.contains('pane-hosted-page')).toBe(false)
   })
 
+  it('a builtin game opens with its localized display name as the title (L22)', () => {
+    stubViewportHeight(768)
+    const sheet = createArtifactSheet()
+    document.body.appendChild(sheet.root)
+    sheet.open('chess')
+    const name = sheet.root.querySelector('[data-artifact-name]') as HTMLElement
+    expect(name.textContent).toBe(t('sidebarGameChess'))
+    // Game titles carry the i18n anchor so a locale switch rewrites the
+    // open sheet's title in place.
+    expect(name.getAttribute('data-i18n')).toBe('sidebarGameChess')
+    // A plain file name has no anchor (retranslate must not clobber it).
+    sheet.open('notes.txt')
+    expect(name.getAttribute('data-i18n')).toBeNull()
+    expect(name.textContent).toBe('notes.txt')
+    sheet.open('chess')
+    // Only the title derives a display name: the id stays the artifact key
+    // for the URL, downloads and docked-row highlighting.
+    expect(sheet.current()).toBe('chess')
+    expect(sheet.root.querySelector('iframe')!.getAttribute('src')).toBe('/artifacts/chess')
+  })
+
   it('phone open mounts the bar: ‹ back first, file icon, name, meta, actions; handle stays last', () => {
     stubViewportHeight(768)
     const sheet = createArtifactSheet()

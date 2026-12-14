@@ -59,13 +59,18 @@ describe('sidebar builtin games', () => {
     }
   })
 
-  it('BUILTIN_GAMES entries carry id, label and icon', () => {
+  it('BUILTIN_GAMES entries carry id and icon (label is dead data — removed)', () => {
     if (BUILTIN_GAMES.length !== 1) {
       throw new Error(`BUILTIN_GAMES.length = ${BUILTIN_GAMES.length}, want 1`)
     }
     const g = BUILTIN_GAMES[0]
-    if (g.id !== 'chess' || g.label !== 'Chinese Chess' || !g.icon.includes('<svg') || !g.icon.includes('帅')) {
-      throw new Error(`BUILTIN_GAMES[0] = ${JSON.stringify(g)}, want the chess entry`)
+    if (
+      g.id !== 'chess' ||
+      !g.icon.includes('<svg') ||
+      !g.icon.includes('帅') ||
+      'label' in (g as Record<string, unknown>)
+    ) {
+      throw new Error(`BUILTIN_GAMES[0] = ${JSON.stringify(g)}, want the label-free chess entry`)
     }
   })
 })

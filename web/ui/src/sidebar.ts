@@ -2,6 +2,7 @@ import type { ArtifactListItem, SessionListItem } from './types'
 import type { RemoteDevice } from './vnc'
 import type { PluginCard } from './plugin_host'
 import { bindLongPress, isImeKeyEvent } from './utils'
+import { GAME_TITLE_KEYS } from './artifact'
 import { createElement, createNode } from './dom'
 import { createIconButton } from './buttons'
 import { renderIcon, type IconName } from './icons'
@@ -72,7 +73,7 @@ function formatRelativeTime(unixMs: number): string {
 // piece drawn in games/chess.html renderBoard.
 const XHQ_PIECE = `<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><circle cx="12" cy="12" r="10.5" fill="#D54F4F" stroke="#A03030" stroke-width="0.75"/><circle cx="12" cy="12" r="8.75" fill="none" stroke="#FFFFFF" stroke-width="0.5" opacity="0.3"/><text x="12" y="15.5" text-anchor="middle" font-size="10.5" font-weight="700" fill="#FFF5F2" font-family='"Kaiti SC","STKaiti","KaiTi",serif'>帅</text></svg>`
 
-export const BUILTIN_GAMES = [{ id: 'chess', label: 'Chinese Chess', icon: XHQ_PIECE }] as const
+export const BUILTIN_GAMES = [{ id: 'chess', icon: XHQ_PIECE }] as const
 
 type RailSec = 'sessions' | 'games' | 'desktop' | 'plugins' | 'artifacts'
 
@@ -153,6 +154,9 @@ export function createSidebar(opts: { mainContent: HTMLElement }): SidebarHandle
     className: 'flex items-center justify-between pl-3 pr-2 h-11 shrink-0',
   })
   sessionsHeader.setAttribute('data-sessions-header', '')
+  // Programmatic focus target for the chat column's skip link (chat.ts):
+  // -1 keeps it off the Tab order (the link, not the header, is the entry).
+  sessionsHeader.setAttribute('tabindex', '-1')
   const sessionsTitle = createNode('span', {
     className: 'flex items-center gap-1.5 text-[11px] text-t3 font-medium',
   })
@@ -162,9 +166,12 @@ export function createSidebar(opts: { mainContent: HTMLElement }): SidebarHandle
   const newSessionBtn = createIconButton({
     icon: 'plus',
     label: t('sidebarNewSession'),
+    labelKey: 'sidebarNewSession',
     variant: 'ghost',
     size: 'sm',
-    iconSize: 16,
+    // 14px = the one header-scale action icon size (L5): matches the
+    // text-[11px] header band and the flyout's ＋.
+    iconSize: 14,
   })
   newSessionBtn.setAttribute('data-new-session', '')
   sessionsHeader.append(sessionsTitle, newSessionBtn)
@@ -193,8 +200,10 @@ export function createSidebar(opts: { mainContent: HTMLElement }): SidebarHandle
     if (g.icon.startsWith('<svg')) iconSpan.innerHTML = g.icon
     else iconSpan.textContent = g.icon
     const nameSpan = createElement('span', 'text-[13px] block truncate')
-    nameSpan.textContent = t('sidebarGameChess')
-    nameSpan.setAttribute('data-i18n', 'sidebarGameChess')
+    // Same map the artifact sheet title derives from — one source of truth
+    // per game id (a second entry cannot inherit chess's name).
+    nameSpan.textContent = t(GAME_TITLE_KEYS[g.id])
+    nameSpan.setAttribute('data-i18n', GAME_TITLE_KEYS[g.id])
     row.append(iconSpan, nameSpan)
     row.addEventListener('click', () => {
       handlers.artifactClick(g.id)
@@ -234,9 +243,12 @@ export function createSidebar(opts: { mainContent: HTMLElement }): SidebarHandle
   // The update badge sits beside the i18n-anchored header, not inside it:
   // retranslate rewrites an anchored node's textContent, which would wipe a
   // child. Absolute positioning keeps the header's pinned classes untouched.
+  // Visuals live in index.css (.plugin-updates-badge, L17): a blue number
+  // pill — the class, not inline styles, so the light theme can flip the
+  // pill text color off the #333 ink blue.
   const pluginUpdatesBadge = createNode('span', {
-    className: 'hidden absolute right-3 top-[15px] text-[11px] text-amber cursor-pointer select-none',
-    attrs: { 'data-plugin-updates': '', title: t('sidebarPluginUpdates'), 'data-i18n-title': 'sidebarPluginUpdates' },
+    className: 'hidden absolute right-3 top-[15px] plugin-updates-badge cursor-pointer select-none',
+    attrs: { 'data-plugin-updates': '', role: 'img', title: t('sidebarPluginUpdates'), 'data-i18n-title': 'sidebarPluginUpdates' },
   })
   pluginUpdatesBadge.addEventListener('click', () => {
     handlers.pluginUpdatesClick()
@@ -262,19 +274,22 @@ export function createSidebar(opts: { mainContent: HTMLElement }): SidebarHandle
   const clearArtifactsBtn = createIconButton({
     icon: 'trash',
     label: t('sidebarClearArtifacts'),
+    labelKey: 'sidebarClearArtifacts',
     variant: 'ghost',
     size: 'auto',
-    iconSize: 12,
-    // p-3 -m-3: 12+24=36px hit box (audit M19), footprint stays the glyph.
+    // 14px = the one header-scale action icon size (L5). p-3 -m-3: 14+24=38px
+    // hit box (audit M19 floor 36px), footprint stays the glyph.
+    iconSize: 14,
     className: 'p-3 -m-3',
   })
   clearArtifactsBtn.setAttribute('data-clear-artifacts', '')
   const refreshArtifactsBtn = createIconButton({
     icon: 'refresh',
     label: t('sidebarRefreshArtifacts'),
+    labelKey: 'sidebarRefreshArtifacts',
     variant: 'ghost',
     size: 'auto',
-    iconSize: 12,
+    iconSize: 14,
     className: 'p-3 -m-3',
   })
   refreshArtifactsBtn.setAttribute('data-refresh-artifacts', '')
@@ -325,6 +340,7 @@ export function createSidebar(opts: { mainContent: HTMLElement }): SidebarHandle
   const settingsBtn = createIconButton({
     icon: 'settings',
     label: t('sidebarSettings'),
+    labelKey: 'sidebarSettings',
     variant: 'ghost',
     size: 'auto',
     iconSize: 22,
@@ -381,6 +397,7 @@ export function createSidebar(opts: { mainContent: HTMLElement }): SidebarHandle
   const railSettings = createIconButton({
     icon: 'settings',
     label: t('sidebarSettings'),
+    labelKey: 'sidebarSettings',
     variant: 'ghost',
     size: 'auto',
     iconSize: 22,
@@ -446,7 +463,7 @@ export function createSidebar(opts: { mainContent: HTMLElement }): SidebarHandle
         }))
       case 'games':
         return BUILTIN_GAMES.map((g) => ({
-          label: t('sidebarGameChess'),
+          label: t(GAME_TITLE_KEYS[g.id]),
           activate: () => handlers.artifactClick(g.id),
         }))
       case 'desktop':
@@ -897,11 +914,14 @@ export function createSidebar(opts: { mainContent: HTMLElement }): SidebarHandle
     for (const card of cards) {
       // Two states: online (service process wired, card opens) vs standby
       // (installed but its process has not registered yet — grayed out).
+      // Standby reads from t3 alone: t3 on the sidebar surface is ~4.6:1
+      // (AA small-text) yet still visibly dimmer than the t2 online rows;
+      // an opacity-50 on top landed near 2:1 — unreadable.
       const row = createElement(
         'div',
         card.running
           ? 'flex items-center gap-2 px-3 py-2 rounded-lg cursor-pointer hover:bg-ink3/30 text-t2'
-          : 'flex items-center gap-2 px-3 py-2 rounded-lg text-t3 opacity-50',
+          : 'flex items-center gap-2 px-3 py-2 rounded-lg text-t3',
       )
       row.setAttribute('data-plugin-row', card.name)
       if (!card.running) row.setAttribute('data-plugin-standby', '')
@@ -923,7 +943,10 @@ export function createSidebar(opts: { mainContent: HTMLElement }): SidebarHandle
   // states, since the card to refresh may be closed (and its row long gone).
   const setPluginUpdates = (names: string[]) => {
     pluginUpdatesBadge.classList.toggle('hidden', names.length === 0)
-    pluginUpdatesBadge.textContent = '⟳ ' + names.length
+    pluginUpdatesBadge.textContent = String(names.length)
+    // role="img" (set at construction) hides the bare number from the tree;
+    // this label is the pill's accessible name.
+    pluginUpdatesBadge.setAttribute('aria-label', t('pluginUiUpdated') + ' ' + names.length)
   }
 
   const startRename = (

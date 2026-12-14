@@ -871,8 +871,10 @@ export function createSettingsPage(
     row.setAttribute('data-menu-row', id)
     return { row, chev }
   }
+  // Counts are numbers → mono, mirroring the 默认模型 row's value span
+  // (createDefaultRow): the house language for numerals (L15).
   const menuValue = (id: MenuId) =>
-    createNode('span', { className: 'text-[12px] text-t2', text: '0', attrs: { 'data-menu-value': id } })
+    createNode('span', { className: 'text-[12px] text-t2 font-mono', text: '0', attrs: { 'data-menu-value': id } })
   const providersValue = menuValue('providers')
   const remoteValue = menuValue('remote')
   const desktopValue = menuValue('desktop')

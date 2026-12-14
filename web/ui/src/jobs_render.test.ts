@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { createJobsSection, nearBottom } from './jobs_render'
 import { createJobsStore } from './jobs_store'
-import { setLocale } from './i18n'
+import { setLocale, t } from './i18n'
 import type { JobWireItem } from './types'
 import type { Block } from './model'
 
@@ -180,6 +180,13 @@ describe('jobs section — rows', () => {
     const chev = doneRow.children[3]
     expect(chev.className).toBe('jobs-chev flex-shrink-0 text-t3 transition-transform duration-200')
     expect(chev.textContent).toBe('›')
+
+    // The row icon's state is color+glyph only: role=img + aria-label is
+    // the text alternative (L21).
+    expect(runRow.children[0].getAttribute('role')).toBe('img')
+    expect(runRow.children[0].getAttribute('aria-label')).toBe(t('taskRunning'))
+    expect(doneRow.children[0].getAttribute('aria-label')).toBe(t('statusDone'))
+    expect(failRow.children[0].getAttribute('aria-label')).toBe(t('statusError'))
   })
 
   it('a bash row without a command and an agent row without an agentType render empty labels', () => {

@@ -1,4 +1,5 @@
 import { describe, it, expect, vi } from 'vitest'
+import { setLocale, retranslate, t } from './i18n'
 import {
   iconButtonRecipe,
   textButtonRecipe,
@@ -966,5 +967,25 @@ describe('createIconButton — setIcon callback', () => {
     })
     btn.click()
     expect(spy).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('createIconButton labelKey i18n', () => {
+  it('a labelKey anchors the aria-label so retranslate follows a locale switch', () => {
+    setLocale('zh')
+    const btn = createIconButton({ icon: 'plus', label: t('attachFile'), labelKey: 'attachFile', size: 'sm' })
+    document.body.appendChild(btn)
+    expect(btn.getAttribute('aria-label')).toBe(t('attachFile'))
+    expect(btn.getAttribute('data-i18n-aria')).toBe('attachFile')
+    setLocale('en')
+    retranslate(document)
+    expect(btn.getAttribute('aria-label')).toBe('Attach file')
+    setLocale('zh')
+    btn.remove()
+  })
+  it('a plain literal label carries no anchor', () => {
+    const btn = createIconButton({ icon: 'plus', label: 'GBot', size: 'sm' })
+    expect(btn.getAttribute('aria-label')).toBe('GBot')
+    expect(btn.getAttribute('data-i18n-aria')).toBeNull()
   })
 })

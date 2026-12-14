@@ -104,6 +104,30 @@ body {
 .sidebar-safe-top { padding-top: env(safe-area-inset-top, 0px); }
 .sidebar-list-height { max-height: calc(100dvh - 44px - 44px - env(safe-area-inset-top, 0px)); }
 
+/* Plugin update count pill (L17, visual authority: the user-approved
+   ui-l17-badge-demo.html): replaces the old "⟳ N" amber text badge on the
+   plugins header. Blue fill with high-contrast ink text; light theme's
+   --color-blue is #333 ink, so the pill text flips to white there (a
+   literal #04121F would vanish on it). The .hidden companion rule must
+   stay: this block is unlayered and would otherwise beat Tailwind's
+   layered .hidden (same pattern as .empty-state.hidden). */
+.plugin-updates-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 8px;
+  background: var(--color-blue);
+  color: #04121F;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+}
+.plugin-updates-badge.hidden { display: none; }
+[data-theme="light"] .plugin-updates-badge { color: #FFFFFF; }
+
 .card-bg {
   background: var(--color-card);
   backdrop-filter: blur(4px);
@@ -295,10 +319,22 @@ button:not(:disabled) {
 .md-body ul { list-style-type: disc; padding-left: 1.5em; margin: 0.3em 0; }
 .md-body ol { list-style-type: decimal; padding-left: 1.5em; margin: 0.3em 0; }
 .md-body li { margin: 0.15em 0; }
-.md-body h1, .md-body h2, .md-body h3 { font-weight: 600; margin: 0.5em 0 0.2em; }
-.md-body h1 { font-size: 1.25em; }
-.md-body h2 { font-size: 1.15em; }
-.md-body h3 { font-size: 1.05em; }
+/* Heading ladder (L20): steps widened so adjacent levels read apart at the
+   chat's 15px base (0.1em ≈ 1.5px was invisible), and the ladder now runs
+   through h6 — an unstyled h4 defaulted to browser styles mid-ladder. h4
+   sits at body size (bold + margins carry the level), h5/h6 dip below it
+   like GitHub's tail. */
+.md-body h1, .md-body h2, .md-body h3, .md-body h4, .md-body h5, .md-body h6 { font-weight: 600; margin: 0.5em 0 0.2em; }
+.md-body h1 { font-size: 1.4em; }
+.md-body h2 { font-size: 1.25em; }
+.md-body h3 { font-size: 1.1em; }
+.md-body h4 { font-size: 1em; }
+.md-body h5 { font-size: 0.9em; }
+.md-body h6 { font-size: 0.9em; }
+/* Replaced elements carry intrinsic widths: an oversized pasted screenshot
+   bursts its bubble and the column. Constrain to the container, keep the
+   aspect ratio (L20). */
+.md-body img { max-width: 100%; height: auto; }
 .md-body a { color: var(--color-blue); text-decoration: underline; }
 .md-body hr { border: none; border-top: 1px solid var(--color-hairline); margin: 0.8em 0; }
 /* Inline code — inline <code> not inside <pre> */

@@ -391,10 +391,12 @@ describe('settings menu', () => {
       expect(page.root.querySelector(`[data-menu-value="${id}"]`)).toBeNull()
     }
     // The other four rows carry the count value between name and chevron.
+    // Counts are numbers → mono, mirroring the 默认模型 row's value span
+    // (L15); non-numeric row values (language) stay sans.
     for (const id of ['providers', 'remote', 'desktop', 'plugins'] as const) {
       expect(rowOf(page, id).children.length).toBe(3)
       expect(rowOf(page, id).children[1]).toBe(valueOf(page, id))
-      expect(valueOf(page, id).className).toBe('text-[12px] text-t2')
+      expect(valueOf(page, id).className).toBe('text-[12px] text-t2 font-mono')
     }
   })
 

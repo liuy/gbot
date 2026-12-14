@@ -364,6 +364,7 @@ function createEnginePicker(
     const newBtn = createIconButton({
       icon: 'plus',
       label: t('headerNewEngine'),
+      labelKey: 'headerNewEngine',
       variant: 'ghost',
       size: 'auto',
       iconSize: 16,
@@ -379,6 +380,7 @@ function createEnginePicker(
       const delToggle = createIconButton({
         icon: 'minus',
         label: t('headerDeleteEngines'),
+        labelKey: 'headerDeleteEngines',
         variant: 'ghost',
         size: 'auto',
         iconSize: 16,
@@ -401,6 +403,7 @@ function createEnginePicker(
       const renameBtn = createIconButton({
         icon: 'pencil',
         label: t('headerRenameEngine'),
+        labelKey: 'headerRenameEngine',
         variant: 'ghost',
         size: 'auto',
         // 14 vs the siblings' 16 is optical, not nominal: the pencil glyph
@@ -1075,6 +1078,7 @@ export function createHeader(opts: {
   const hamburgerWrap = createIconButton({
     icon: 'menu',
     label: t('headerMenu'),
+    labelKey: 'headerMenu',
     variant: 'ghost',
     size: 'auto',
     iconSize: 18,

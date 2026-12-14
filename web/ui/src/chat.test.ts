@@ -304,6 +304,30 @@ describe('chat integration', () => {
     // Only a direct shell-root child stacks as authored.
     expect(capsule.parentElement).toBe(chat.root)
   })
+
+  it('skip link: first focusable in the chat column, activation hands focus to the sidebar (L14)', () => {
+    const chat = mount()
+    const main = chat.root.querySelector('[data-main]') as HTMLElement
+    const skip = main.querySelector('[data-skip-sidebar]') as HTMLElement
+    expect(skip).not.toBeNull()
+    expect(skip.textContent).toBe(t('skipToSidebar'))
+    expect(skip.getAttribute('data-i18n')).toBe('skipToSidebar')
+    // Hidden until focused: sr-only stands down on focus.
+    expect(skip.className).toContain('sr-only')
+    expect(skip.className).toContain('focus:not-sr-only')
+    // DOM order is main→sidebar, so Tab reaches the sidebar last; the skip
+    // link is mainContent's first child and thus the FIRST focusable of the
+    // whole chat root (everything before it is non-focusable chrome).
+    const focusables = main.querySelectorAll<HTMLElement>(
+      'button, a, input, textarea, select, [tabindex]:not([tabindex="-1"])',
+    )
+    expect(focusables.length).toBeGreaterThan(1)
+    expect(focusables[0]).toBe(skip)
+    skip.click()
+    const target = chat.root.querySelector('[data-sessions-header]') as HTMLElement
+    expect(target.getAttribute('tabindex')).toBe('-1')
+    expect(document.activeElement).toBe(target)
+  })
   it('send shows user message and dispatches message', () => {
     mount()
     dispatch({ type: 'connect_status', connected: true })

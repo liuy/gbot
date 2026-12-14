@@ -309,6 +309,19 @@ describe('Markdown CSS rules', () => {
     const tableRule = css.slice(tableIdx, tableIdx + 200)
     expect(tableRule).not.toContain('width: 100%')
   })
+
+  it('heading ladder styles h4 (and h5/h6) beside h1-h3 (L20)', () => {
+    expect(css).toContain('.md-body h1, .md-body h2, .md-body h3, .md-body h4, .md-body h5, .md-body h6')
+    expect(css).toContain('.md-body h4 { font-size: 1em; }')
+  })
+
+  it('caps .md-body img so oversized screenshots cannot burst bubbles (L20)', () => {
+    const imgIdx = css.indexOf('.md-body img')
+    expect(imgIdx).toBeGreaterThanOrEqual(0)
+    const imgRule = css.slice(imgIdx, imgIdx + 120)
+    expect(imgRule).toContain('max-width: 100%')
+    expect(imgRule).toContain('height: auto')
+  })
 })
 
 describe('CJK emphasis (CommonMark #650)', () => {

@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { createTaskPanel, type TaskPanelOptions } from './task_panel'
-import { initLocale } from './i18n'
+import { initLocale, t } from './i18n'
 import type { TaskWireItem, JobWireItem } from './types'
 
 // Panels are disposed per test: an expanded running-agent feed starts the
@@ -155,6 +155,29 @@ describe('taskPanel', () => {
     expect(lineThrough?.textContent).toBe('Done thing')
     const checkSvg = popover.querySelector('svg path')
     expect(checkSvg?.getAttribute('d')).toContain('M20 6L9 17l-5-5')
+  })
+
+  it('row icons name their state for screen readers (L21)', () => {
+    const panel = mount()
+    panel.setTasks([
+      { id: '1', subject: 'Done thing', status: 'completed' },
+      { id: '2', subject: 'Active task', status: 'in_progress' },
+      { id: '3', subject: 'Waiting task', status: 'pending' },
+    ])
+    ;(panel.root as HTMLButtonElement).click()
+
+    const popover = document.getElementById('task-popover') as HTMLElement
+    const rows = popover.querySelectorAll('.flex.items-center.gap-2.px-2.py-1\\.5')
+    expect(rows.length).toBe(3)
+    // The row icon is color+glyph only state: role=img + aria-label is the
+    // text alternative (L21).
+    const icons = Array.from(rows).map((r) => r.children[0] as HTMLElement)
+    expect(icons[0].getAttribute('role')).toBe('img')
+    expect(icons[0].getAttribute('aria-label')).toBe(t('statusDone'))
+    expect(icons[1].getAttribute('role')).toBe('img')
+    expect(icons[1].getAttribute('aria-label')).toBe(t('taskRunning'))
+    expect(icons[2].getAttribute('role')).toBe('img')
+    expect(icons[2].getAttribute('aria-label')).toBe(t('statusPending'))
   })
 
   it('popover renders in_progress spinner and running label', () => {

@@ -131,6 +131,18 @@ describe('createSidebar', () => {
     btn.dispatchEvent(new MouseEvent('click', { bubbles: true }))
     expect(handler).not.toHaveBeenCalled()
   })
+  it('header-scale action icons all render at 14px (L5)', () => {
+    const { sidebar } = setup()
+    // One size for every action icon beside a section header: the ＋
+    // (sessions), the ⟳ refresh and trash (artifacts). Title glyphs are
+    // 12px decorative marks, not action icons.
+    const plus = sidebar.root.querySelector('[data-new-session] svg') as SVGSVGElement
+    expect(plus.getAttribute('width')).toBe('14')
+    const refresh = sidebar.root.querySelector('[data-refresh-artifacts] svg') as SVGSVGElement
+    expect(refresh.getAttribute('width')).toBe('14')
+    const trash = sidebar.root.querySelector('[data-clear-artifacts] svg') as SVGSVGElement
+    expect(trash.getAttribute('width')).toBe('14')
+  })
   it('new-session button click when idle calls onNewSession', () => {
     const { sidebar } = setup()
     const handler = vi.fn()
@@ -653,7 +665,7 @@ describe('sidebar plugins section', () => {
 describe('sidebar plugin updates badge', () => {
   const CARDS = [{ name: 'browser', ui: '/plugins/browser/ui', running: true }]
 
-  it('the badge starts hidden, shows the amber count, and empty hides it again', () => {
+  it('the badge starts hidden, shows the pill count, and empty hides it again', () => {
     const { sidebar } = setup()
     sidebar.setPlugins(CARDS)
     const badge = sidebar.root.querySelector('[data-plugin-updates]') as HTMLElement
@@ -661,14 +673,32 @@ describe('sidebar plugin updates badge', () => {
     expect(badge.classList.contains('hidden')).toBe(true)
     sidebar.setPluginUpdates(['a', 'b'])
     expect(badge.classList.contains('hidden')).toBe(false)
-    expect(badge.textContent).toBe('⟳ 2')
-    // Amber is the update affordance's color everywhere (settings rows use
-    // the same tone); the pointer marks it clickable on the header row.
-    expect(badge.className).toContain('text-amber')
+    expect(badge.textContent).toBe('2')
+    // Number pill (L17): the count rides a blue pill class defined in
+    // index.css, replacing the old amber text badge.
+    expect(badge.className).toContain('plugin-updates-badge')
+    expect(badge.className).not.toContain('text-amber')
     expect(badge.className).toContain('cursor-pointer')
+    expect(badge.getAttribute('aria-label')).toBe(t('pluginUiUpdated') + ' 2')
     expect(badge.getAttribute('data-i18n-title')).toBe('sidebarPluginUpdates')
     sidebar.setPluginUpdates([])
     expect(badge.classList.contains('hidden')).toBe(true)
+    expect(badge.textContent).toBe('0')
+  })
+
+  it('the pill class carries the blue fill and the light-theme text override (L17)', () => {
+    const css = fs.readFileSync(path.resolve(__dirname, 'index.css'), 'utf-8')
+    const pillIdx = css.indexOf('.plugin-updates-badge {')
+    expect(pillIdx).toBeGreaterThanOrEqual(0)
+    const pillRule = css.slice(pillIdx, css.indexOf('}', pillIdx))
+    expect(pillRule).toContain('background: var(--color-blue)')
+    expect(pillRule).toContain('min-width: 16px')
+    expect(pillRule).toContain('border-radius: 8px')
+    // The .hidden toggle must win over the pill's own unlayered display rule
+    // (same pattern as .empty-state.hidden).
+    expect(css).toContain('.plugin-updates-badge.hidden { display: none; }')
+    // Light theme flips --color-blue to #333 ink: white text on it.
+    expect(css).toContain('[data-theme="light"] .plugin-updates-badge { color: #FFFFFF; }')
   })
 
   it('the badge click fires onPluginUpdatesClick and keeps the sidebar open', () => {
@@ -692,7 +722,7 @@ describe('sidebar plugin updates badge', () => {
     sidebar.setPlugins(CARDS)
     const badge = sidebar.root.querySelector('[data-plugin-updates]') as HTMLElement
     expect(badge.classList.contains('hidden')).toBe(false)
-    expect(badge.textContent).toBe('⟳ 1')
+    expect(badge.textContent).toBe('1')
   })
 })
 
@@ -1058,7 +1088,10 @@ describe('device and plugin row structure pins', () => {
     expect(online.className).toBe(
       'flex items-center gap-2 px-3 py-2 rounded-lg cursor-pointer hover:bg-ink3/30 text-t2',
     )
-    expect(standby.className).toBe('flex items-center gap-2 px-3 py-2 rounded-lg text-t3 opacity-50')
+    // Standby dimming is text-t3 alone (L16): the old opacity-50 stacked on
+    // t3 landed near 2:1 on the sidebar surface — below every WCAG floor.
+    expect(standby.className).toBe('flex items-center gap-2 px-3 py-2 rounded-lg text-t3')
+    expect(standby.className).not.toContain('opacity-50')
     expect(standby.getAttribute('data-plugin-standby')).toBe('')
     // capitalize is visual only: the row text above is still the raw id.
     expect((online.children[0] as HTMLElement).className).toBe('text-[13px] truncate flex-1 capitalize')

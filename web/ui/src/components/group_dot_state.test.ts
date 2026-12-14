@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest'
+import { t } from '../i18n'
 import {
 	appendToolBlock,
 	finishTool,
@@ -32,6 +33,8 @@ describe('group dot state after tools finish', () => {
 		expect(dot.classList.contains('heartbeat')).toBe(false)
 		expect(dot.classList.contains('text-white')).toBe(false)
 		expect(dot.classList.contains('text-green')).toBe(true)
+		// The aria-label tracks the state swap (role=img dot).
+		expect(dot.getAttribute('aria-label')).toBe(t('statusDone'))
 	})
 
 	it('group dot matches individual tool dot style', () => {

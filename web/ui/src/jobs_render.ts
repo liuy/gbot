@@ -351,15 +351,21 @@ export function createJobsSection(): JobsSectionHandles {
     if (j.status !== 'running') row.className += ' opacity-60 hover:opacity-100'
     if (open) row.classList.add('exp')
 
+    // Color+glyph only state signal: role=img + aria-label is the text
+    // alternative (L21).
     const icon = createElement('span', 'flex-shrink-0 w-4 h-4 rounded-full flex items-center justify-center')
+    icon.setAttribute('role', 'img')
     if (j.status === 'running') {
+      icon.setAttribute('aria-label', t('taskRunning'))
       const ring = createElement('span', 'w-3.5 h-3.5 rounded-full border-2 border-blue/25 border-t-blue spin')
       icon.replaceChildren(ring)
     } else if (j.status === 'completed') {
       icon.className += ' bg-green/20 text-green'
+      icon.setAttribute('aria-label', t('statusDone'))
       icon.innerHTML = '<svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><path d="M20 6L9 17l-5-5"/></svg>'
     } else {
       icon.className += ' bg-red/20 text-red'
+      icon.setAttribute('aria-label', t('statusError'))
       icon.innerHTML = '<svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><path d="M18 6L6 18M6 6l12 12"/></svg>'
     }
 

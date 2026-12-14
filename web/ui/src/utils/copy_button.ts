@@ -31,6 +31,7 @@ export function createCopyButton(getText: () => string): HTMLButtonElement {
   return createIconButton({
     icon: 'copy',
     label: t('copy'),
+    labelKey: 'copy',
     size: 'sm',
     variant: 'ghost',
     iconSize: 14,
