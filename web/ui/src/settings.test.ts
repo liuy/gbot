@@ -912,7 +912,6 @@ describe('createSettingsPage', () => {
     }
     const mock = makeFetchHandler({ payload })
     const page = await openPage(mock, payload)
-    vi.stubGlobal('confirm', vi.fn(() => true))
 
     ;(page.root.querySelector('[data-provider-card]') as HTMLElement).click()
     await vi.waitFor(() => {
@@ -924,6 +923,10 @@ describe('createSettingsPage', () => {
     expect((page.root.querySelector('[data-toast]') as HTMLElement).textContent).toBe(
       'At least one provider is required',
     )
+    // The guard vetoed the tap before arming — the row must not sit armed.
+    const del = page.root.querySelector('[data-delete-provider]') as HTMLElement
+    expect(del.getAttribute('aria-pressed')).toBeNull()
+    expect(del.textContent).toBe(t('deleteProviderRow'))
     const puts = mock.mock.calls.filter((c) => (c[1] as RequestInit | undefined)?.method === 'PUT')
     expect(puts).toHaveLength(0)
   })
@@ -974,14 +977,18 @@ describe('createSettingsPage', () => {
       },
     })
     const page = await openPage(mock)
-    const confirmMock = vi.fn(() => true)
-    vi.stubGlobal('confirm', confirmMock)
 
     ;(page.root.querySelectorAll('[data-provider-card]')[0] as HTMLElement).click()
     await vi.waitFor(() => {
       expect(page.root.querySelector('[data-delete-provider]')).toBeTruthy()
     })
-    ;(page.root.querySelector('[data-delete-provider]') as HTMLElement).click()
+    // Two-tap confirm: the first tap arms (plain copy — xiaomi is not the
+    // default owner) and fires no PUT.
+    const del = page.root.querySelector('[data-delete-provider]') as HTMLElement
+    del.click()
+    expect(del.textContent).toBe(t('deleteArm'))
+    expect(putBody).toBeUndefined()
+    del.click()
 
     await vi.waitFor(() => expect(putBody).toBeDefined())
     expect(putBody).toHaveLength(1)
@@ -993,23 +1000,20 @@ describe('createSettingsPage', () => {
         'Deleted · restorable from backup',
       )
     })
-    // The default-owner warning fires only for the provider matching default.
-    expect(String(confirmMock.mock.calls[0][0])).not.toContain('owns the current default')
   })
 
-  it('deleting the default-owner provider asks the destructive warning', async () => {
+  it('deleting the default-owner provider arms with the destructive warning copy', async () => {
     const mock = makeFetchHandler({ payload: PAYLOAD })
     const page = await openPage(mock)
-    const confirmMock = vi.fn(() => false)
-    vi.stubGlobal('confirm', confirmMock)
 
     ;(page.root.querySelectorAll('[data-provider-card]')[1] as HTMLElement).click()
     await vi.waitFor(() => {
       expect(page.root.querySelector('[data-delete-provider]')).toBeTruthy()
     })
-    ;(page.root.querySelector('[data-delete-provider]') as HTMLElement).click()
+    const del = page.root.querySelector('[data-delete-provider]') as HTMLElement
+    del.click()
 
-    expect(String(confirmMock.mock.calls[0][0])).toContain('owns the current default model')
+    expect(del.textContent).toBe(t('deleteArmDefault'))
     const puts = mock.mock.calls.filter((c) => (c[1] as RequestInit | undefined)?.method === 'PUT')
     expect(puts).toHaveLength(0)
   })
@@ -1196,6 +1200,8 @@ describe('createSettingsPage', () => {
     const rows = page.root.querySelectorAll('[data-general-row]')
     const themeRow = rows[2] as HTMLElement // Avatars, Language, Theme, Highlights
     themeRow.click()
+    // Open state rides the sidebar's .docked selection language.
+    expect(themeRow.classList.contains('docked')).toBe(true)
     const lightBtn = page.root.querySelector('[data-theme-opt="light"]') as HTMLElement
     expect(lightBtn).not.toBeNull()
     lightBtn.click()
@@ -1211,6 +1217,7 @@ describe('createSettingsPage', () => {
     hljsRow.click()
     const panel = page.root.querySelector('[data-hljs-panel]') as HTMLElement
     expect(panel.classList.contains('hidden')).toBe(false)
+    expect(hljsRow.classList.contains('docked')).toBe(true)
     const chip = panel.querySelector('[data-hljs-opt="atom-one"]') as HTMLElement
     chip.click()
     expect(localStorage.getItem('gbot-hljs-theme')).toBe('atom-one')
@@ -1310,7 +1317,10 @@ describe('createSettingsPage', () => {
 
   it('the language segment offers System plus every registered locale in registry order', async () => {
     const page = await openPage(makeFetchHandler({ payload: PAYLOAD }))
-    ;(page.root.querySelectorAll('[data-general-row]')[1] as HTMLElement).click()
+    const langRow = page.root.querySelectorAll('[data-general-row]')[1] as HTMLElement
+    langRow.click()
+    // Open state rides the sidebar's .docked selection language.
+    expect(langRow.classList.contains('docked')).toBe(true)
     const opts = [...page.root.querySelectorAll('[data-lang-opt]')] as HTMLElement[]
     // Derived from localeOptions(), so a new locales/<x>.ts grows the
     // segment without touching settings.ts.
@@ -5814,6 +5824,11 @@ describe('save, delete, open, close', () => {
     input(field(page, 'name'), '   ')
     ;(page.root.querySelector('[data-save]') as HTMLElement).click()
     expect(toastText(page)).toBe(t('nameUrlRequired'))
+    // The toast anchors inside the settings frame (absolute + top-4) — the
+    // old fixed placement landed it on the chat input bar.
+    const toastEl = page.root.querySelector('[data-toast]') as HTMLElement
+    expect(toastEl.className).toContain('absolute')
+    expect(toastEl.className).toContain('top-4')
     input(field(page, 'name'), 'zhipu')
     input(field(page, 'url'), '   ')
     ;(page.root.querySelector('[data-save]') as HTMLElement).click()
@@ -5821,49 +5836,76 @@ describe('save, delete, open, close', () => {
     expect(mock.mock.calls.filter(([u, i]) => u === '/api/settings/providers' && i?.method === 'PUT')).toHaveLength(0)
   })
 
-  it('delete confirm distinguishes the default provider, comparing the trimmed name', async () => {
-    const confirms: string[] = []
-    vi.stubGlobal('confirm', (msg: string) => {
-      confirms.push(msg)
-      return true
-    })
-    let putBody: SettingsProvider[] | undefined
-    const page = await openPage(
-      makeFetchHandler({ payload: PAYLOAD, onPut: (b) => (putBody = b) }),
-    )
-    // Non-default: plain confirm.
-    await openEdit(page, 0)
-    ;(page.root.querySelector('[data-delete-provider]') as HTMLElement).click()
-    expect(confirms).toEqual([t('deleteProviderConfirm')])
-    await vi.waitFor(() => expect(putBody).toBeDefined())
-    expect(putBody).toHaveLength(1)
-
-    // Default owner with a padded name field: trim still matches.
-    confirms.length = 0
-    putBody = undefined
-    const payload: SettingsPayload = {
-      providers: [
-        { name: 'zhipu', url: 'https://z', keys: [], models: { m: {} } },
-        { name: 'other', url: 'https://o', keys: [], models: { m: {} } },
-      ],
-      default: { provider: 'zhipu', model: 'm' },
+  it('two-tap delete arms before it deletes; a lapsed window never deletes', async () => {
+    vi.useFakeTimers()
+    try {
+      let putBody: SettingsProvider[] | undefined
+      const page = await openPage(
+        makeFetchHandler({ payload: PAYLOAD, onPut: (b) => (putBody = b) }),
+      )
+      // Non-default (xiaomi): single tap arms only — no PUT.
+      await openEdit(page, 0)
+      const del = page.root.querySelector('[data-delete-provider]') as HTMLElement
+      del.click()
+      expect(del.style.color).toBe('rgb(248, 81, 73)')
+      expect(del.textContent).toBe(t('deleteArm'))
+      expect(del.getAttribute('aria-pressed')).toBe('true')
+      expect(putBody).toBeUndefined()
+      // The 5s window lapses → disarmed, still no PUT, still on the edit screen.
+      vi.advanceTimersByTime(5000)
+      expect(del.style.color).toBe('')
+      expect(del.textContent).toBe(t('deleteProviderRow'))
+      expect(del.getAttribute('aria-pressed')).toBe('false')
+      expect(putBody).toBeUndefined()
+      expect(
+        (page.root.querySelector('[data-screen="edit"]') as HTMLElement).classList.contains('hidden'),
+      ).toBe(false)
+      // Tap + tap inside the window → PUT with the filtered provider list.
+      del.click()
+      del.click()
+      await flushMicrotasks()
+      expect(putBody).toHaveLength(1)
+      expect(putBody![0]).toEqual(PAYLOAD.providers[1])
+    } finally {
+      vi.useRealTimers()
     }
-    const page2 = await openPage(makeFetchHandler({ payload, onPut: (b) => (putBody = b) }), payload)
-    await openEdit(page2, 0)
-    input(field(page2, 'name'), '  zhipu  ')
-    ;(page2.root.querySelector('[data-delete-provider]') as HTMLElement).click()
-    expect(confirms).toEqual([t('deleteDefaultConfirm')])
   })
 
-  it('a rejected confirm deletes nothing', async () => {
-    vi.stubGlobal('confirm', () => false)
-    const mock = makeFetchHandler({ payload: PAYLOAD })
-    const page = await openPage(mock)
-    await openEdit(page, 0)
-    ;(page.root.querySelector('[data-delete-provider]') as HTMLElement).click()
-    await flushMicrotasks()
-    expect(mock.mock.calls.filter(([u, i]) => u === '/api/settings/providers' && i?.method === 'PUT')).toHaveLength(0)
-    expect((page.root.querySelector('[data-screen="edit"]') as HTMLElement).classList.contains('hidden')).toBe(false)
+  it('armed delete copy distinguishes the default provider, comparing the trimmed name', async () => {
+    vi.useFakeTimers()
+    try {
+      let putBody: SettingsProvider[] | undefined
+      const payload: SettingsPayload = {
+        providers: [
+          { name: 'zhipu', url: 'https://z', keys: [], models: { m: {} } },
+          { name: 'other', url: 'https://o', keys: [], models: { m: {} } },
+        ],
+        default: { provider: 'zhipu', model: 'm' },
+      }
+      const page2 = await openPage(
+        makeFetchHandler({ payload, onPut: (b) => (putBody = b) }),
+        payload,
+      )
+      // Default owner with a padded name field: trim still matches — the
+      // armed copy is the default-break warning.
+      await openEdit(page2, 0)
+      input(field(page2, 'name'), '  zhipu  ')
+      const del2 = page2.root.querySelector('[data-delete-provider]') as HTMLElement
+      del2.click()
+      expect(del2.textContent).toBe(t('deleteArmDefault'))
+      expect(del2.style.color).toBe('rgb(248, 81, 73)')
+      expect(putBody).toBeUndefined()
+      // A name that does not match the default (trimmed) arms the plain copy.
+      // Lapse the first window first — a second tap now would confirm.
+      input(field(page2, 'name'), 'zhipu2')
+      vi.advanceTimersByTime(5000)
+      expect(del2.textContent).toBe(t('deleteProviderRow'))
+      del2.click()
+      expect(del2.textContent).toBe(t('deleteArm'))
+      expect(putBody).toBeUndefined()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('open polls system state on a 5s cadence; close stops the poll', async () => {
@@ -6582,12 +6624,7 @@ describe('mutate round two', () => {
     })
   })
 
-  it('deleting with an unset default and a blanked name stays the plain confirm', async () => {
-    const confirms: string[] = []
-    vi.stubGlobal('confirm', (msg: string) => {
-      confirms.push(msg)
-      return false
-    })
+  it('deleting with an unset default and a blanked name arms the plain copy', async () => {
     const payload: SettingsPayload = {
       providers: [
         { name: 'a', url: 'https://a', keys: [], models: { m: {} } },
@@ -6595,11 +6632,14 @@ describe('mutate round two', () => {
       ],
       default: { provider: '', model: '' },
     }
-    const page = await openPage(makeFetchHandler({ payload }), payload)
+    const mock = makeFetchHandler({ payload })
+    const page = await openPage(mock, payload)
     await openEdit(page, 0)
     input(field(page, 'name'), '   ')
-    ;(page.root.querySelector('[data-delete-provider]') as HTMLElement).click()
-    expect(confirms).toEqual([t('deleteProviderConfirm')])
+    const del = page.root.querySelector('[data-delete-provider]') as HTMLElement
+    del.click()
+    expect(del.textContent).toBe(t('deleteArm'))
+    expect(mock.mock.calls.filter(([u, i]) => u === '/api/settings/providers' && i?.method === 'PUT')).toHaveLength(0)
   })
 
   it('a settings load failure leaves the default card title blank-separated', async () => {
@@ -6782,9 +6822,10 @@ describe('settings onSelfClose + mobile byte pin', () => {
     const page = createSettingsPage()
     parent.appendChild(page.root)
     expect(page.root.className).toBe('fixed inset-0 z-[60] overflow-y-auto bg-bg')
-    expect(page.root.children.length).toBe(2)
+    expect(page.root.children.length).toBe(1)
     expect(page.root.children[0].hasAttribute('data-json-sheet')).toBe(false)
-    expect(page.root.children[1].getAttribute('data-toast')).not.toBeNull()
+    // The toast anchors inside the frame (its relative positioning context).
+    expect((page.root.children[0] as HTMLElement).lastElementChild!.getAttribute('data-toast')).not.toBeNull()
     page.open()
     await flushMicrotasks()
     expect(page.root.classList.contains('pane-hosted-page')).toBe(false)

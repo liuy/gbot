@@ -280,6 +280,9 @@ export interface ComboButtonHandle {
 export function createComboButton(opts: {
 	label: string
 	className?: string
+	// Anchor the popup to the trigger's rect (placePopupAtTrigger) instead of
+	// the centered default — the header pickers use this.
+	anchorTrigger?: boolean
 	onOpen: (panel: HTMLElement) => void
 	onClose?: () => void
 	onClick?: (e: MouseEvent) => void
@@ -291,6 +294,7 @@ export function createComboButton(opts: {
 	const host = createPopupHost({
 		trigger: wrap,
 		panel,
+		anchorTrigger: opts.anchorTrigger,
 		onOpen: () => opts.onOpen(panel),
 		onClose: opts.onClose,
 	})

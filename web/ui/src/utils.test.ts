@@ -25,14 +25,17 @@ import {
   formatTokenCount,
   animateTokenValue,
   positionAnchoredPopup,
+  placePopupAtTrigger,
   createPopupPanel,
   createAnchoredPopup,
   setPopupBoundary,
+  clearPopupPlacement,
   stripAnsi,
   createOutsideClick,
   isImeKeyEvent,
   extractAgentBrief,
   agentToolDisplayName,
+  twoStepConfirm,
 } from './utils'
 import type { Block } from './model'
 
@@ -1615,5 +1618,220 @@ describe('animateTokenValue', () => {
     expect(animateTokenValue(500, 500)).toBe(500)
     expect(animateTokenValue(600, 500)).toBe(500)
     expect(animateTokenValue(1400, 1402)).toBe(1401)
+  })
+})
+
+describe('twoStepConfirm', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  function setup(timeoutMs?: number) {
+    const el = document.createElement('button')
+    const arm = vi.fn()
+    const disarm = vi.fn()
+    const confirm = vi.fn()
+    twoStepConfirm(
+      el,
+      timeoutMs === undefined ? { arm, disarm, confirm } : { arm, disarm, confirm, timeoutMs },
+    )
+    return { el, arm, disarm, confirm }
+  }
+
+  it('first click arms without confirming', () => {
+    const { el, arm, disarm, confirm } = setup()
+    el.click()
+    expect(arm).toHaveBeenCalledTimes(1)
+    expect(disarm).not.toHaveBeenCalled()
+    expect(confirm).not.toHaveBeenCalled()
+  })
+
+  it('second click disarms then confirms, each exactly once', () => {
+    const { el, arm, disarm, confirm } = setup()
+    el.click()
+    el.click()
+    expect(arm).toHaveBeenCalledTimes(1)
+    expect(disarm).toHaveBeenCalledTimes(1)
+    expect(confirm).toHaveBeenCalledTimes(1)
+  })
+
+  it('a third click re-arms after the confirm instead of confirming again', () => {
+    const { el, arm, disarm, confirm } = setup()
+    el.click()
+    el.click()
+    el.click()
+    expect(arm).toHaveBeenCalledTimes(2)
+    expect(disarm).toHaveBeenCalledTimes(1)
+    expect(confirm).toHaveBeenCalledTimes(1)
+    // The re-armed cycle confirms on its own second click.
+    el.click()
+    expect(confirm).toHaveBeenCalledTimes(2)
+  })
+
+  it('timeout after the default 5000ms disarms without confirming', () => {
+    vi.useFakeTimers()
+    const { el, arm, disarm, confirm } = setup()
+    el.click()
+    vi.advanceTimersByTime(4999)
+    expect(disarm).not.toHaveBeenCalled()
+    vi.advanceTimersByTime(1)
+    expect(disarm).toHaveBeenCalledTimes(1)
+    expect(arm).toHaveBeenCalledTimes(1)
+    expect(confirm).not.toHaveBeenCalled()
+  })
+
+  it('after a timeout the next click re-arms', () => {
+    vi.useFakeTimers()
+    const { el, arm, disarm, confirm } = setup()
+    el.click()
+    vi.advanceTimersByTime(5000)
+    expect(disarm).toHaveBeenCalledTimes(1)
+    el.click()
+    expect(arm).toHaveBeenCalledTimes(2)
+    expect(confirm).not.toHaveBeenCalled()
+    // The re-armed cycle still confirms on the next click.
+    el.click()
+    expect(disarm).toHaveBeenCalledTimes(2)
+    expect(confirm).toHaveBeenCalledTimes(1)
+  })
+
+  it('timeoutMs overrides the default window', () => {
+    vi.useFakeTimers()
+    const { el, disarm, confirm } = setup(1200)
+    el.click()
+    vi.advanceTimersByTime(1199)
+    expect(disarm).not.toHaveBeenCalled()
+    vi.advanceTimersByTime(1)
+    expect(disarm).toHaveBeenCalledTimes(1)
+    expect(confirm).not.toHaveBeenCalled()
+  })
+})
+
+// Trigger-anchored placement (M9): the header popovers open under their own
+// trigger (right edges aligned, 6px gap) instead of viewport-centered.
+describe('placePopupAtTrigger', () => {
+  const rect = (r: Partial<DOMRect>): DOMRect =>
+    ({ left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0, x: 0, y: 0, toJSON: () => ({}), ...r }) as DOMRect
+
+  function anchored(triggerRect: Partial<DOMRect>, panelW: number, panelH: number) {
+    const trigger = document.createElement('button')
+    trigger.getBoundingClientRect = () => rect(triggerRect)
+    const panel = document.createElement('div')
+    // The centered popupPanel marker classes: placement pre-compensates for
+    // the class-owned -50% shift, exactly like placePopupInBoundary.
+    panel.className = 'left-1/2 -translate-x-1/2'
+    Object.defineProperty(panel, 'offsetWidth', { value: panelW })
+    Object.defineProperty(panel, 'offsetHeight', { value: panelH })
+    return { trigger, panel }
+  }
+
+  it('right edge aligns to the trigger right; top is trigger bottom + 6px', () => {
+    vi.stubGlobal('innerWidth', 1200)
+    vi.stubGlobal('innerHeight', 800)
+    try {
+      const { trigger, panel } = anchored({ left: 700, right: 760, bottom: 40 }, 200, 300)
+      placePopupAtTrigger(panel, trigger)
+      // Unshifted left = 760 - 200/2 = 660: the class -50% shift then lands
+      // the panel's RIGHT edge on the trigger's right edge.
+      expect(panel.style.left).toBe('660px')
+      expect(panel.style.top).toBe('46px')
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('a trigger near the right viewport edge clamps the popover inside', () => {
+    vi.stubGlobal('innerWidth', 800)
+    vi.stubGlobal('innerHeight', 800)
+    try {
+      // Unshifted 795 - 150 = 645 → visual right 795 > 790 (10px inset):
+      // clamped to 800 - 10 - 150 = 640.
+      const { trigger, panel } = anchored({ left: 600, right: 795, bottom: 40 }, 300, 300)
+      placePopupAtTrigger(panel, trigger)
+      expect(panel.style.left).toBe('640px')
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('top clamps above the viewport bottom and floors at 10px', () => {
+    vi.stubGlobal('innerWidth', 1200)
+    vi.stubGlobal('innerHeight', 500)
+    try {
+      // maxTop = 500 - 300 - 12 = 188 < trigger bottom + 6.
+      const low = anchored({ right: 760, bottom: 490 }, 200, 300)
+      placePopupAtTrigger(low.panel, low.trigger)
+      expect(low.panel.style.top).toBe('188px')
+      // A trigger above the viewport edge floors the top at 10px.
+      const high = anchored({ right: 760, bottom: -4 }, 200, 300)
+      placePopupAtTrigger(high.panel, high.trigger)
+      expect(high.panel.style.top).toBe('10px')
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('a panel whose anchored spot falls below the inset floor pins the pre-compensated center', () => {
+    vi.stubGlobal('innerWidth', 400)
+    vi.stubGlobal('innerHeight', 800)
+    try {
+      // min(200 - 150, 400 - 10 - 150) = 50 drops below the lower bound
+      // max(10 + 150) = 160 — the wide-panel floor wins, not the clamped edge.
+      const { trigger, panel } = anchored({ left: 0, right: 200, bottom: 40 }, 300, 300)
+      placePopupAtTrigger(panel, trigger)
+      expect(panel.style.left).toBe('160px')
+      expect(panel.style.top).toBe('46px')
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('clearPopupPlacement strips the inline left/top of a centered panel', () => {
+    const panel = document.createElement('div')
+    panel.className = 'left-1/2 -translate-x-1/2'
+    panel.style.left = '660px'
+    panel.style.top = '46px'
+    panel.style.maxWidth = '384px'
+    clearPopupPlacement(panel)
+    expect(panel.style.left).toBe('')
+    expect(panel.style.top).toBe('')
+    expect(panel.style.maxWidth).toBe('')
+  })
+
+  it('createPopupHost with anchorTrigger places against the trigger and close clears it', () => {
+    vi.stubGlobal('innerWidth', 1200)
+    vi.stubGlobal('innerHeight', 800)
+    try {
+      document.body.innerHTML = ''
+      const trigger = document.createElement('button')
+      trigger.getBoundingClientRect = () => rect({ left: 700, right: 760, bottom: 40 })
+      document.body.appendChild(trigger)
+      const panel = document.createElement('div')
+      panel.className = 'left-1/2 -translate-x-1/2 hidden'
+      Object.defineProperty(panel, 'offsetWidth', { value: 200 })
+      Object.defineProperty(panel, 'offsetHeight', { value: 300 })
+      const host = createPopupHost({ trigger, panel, anchorTrigger: true })
+      host.open()
+      expect(panel.style.left).toBe('660px')
+      expect(panel.style.top).toBe('46px')
+      host.close()
+      expect(panel.style.left).toBe('')
+      expect(panel.style.top).toBe('')
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('createPopupHost without anchorTrigger keeps the boundary/centered path', () => {
+    document.body.innerHTML = ''
+    setPopupBoundary(null)
+    const trigger = document.createElement('button')
+    document.body.appendChild(trigger)
+    const panel = createPopupPanel()
+    const host = createPopupHost({ trigger, panel })
+    host.open()
+    expect(panel.style.left).toBe('')
+    expect(panel.style.top).toBe('')
+    host.close()
   })
 })

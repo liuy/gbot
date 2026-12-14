@@ -193,6 +193,13 @@ function createInputAsk(
     if (e.key === 'Enter') {
       e.preventDefault()
       submit()
+    } else if (e.key === 'Escape') {
+      // Esc dismisses the ask (same outcome as Cancel) and must not ALSO
+      // close the layer underneath — the unified layered-close listener in
+      // chat.ts sits further up the same event's bubble path.
+      e.preventDefault()
+      e.stopPropagation()
+      cancel()
     }
   })
 

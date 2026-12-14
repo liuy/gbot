@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { createChat, mapHistoryToChatMessages } from './chat'
+import { openAvatarCropper } from './avatar_crop'
 import { setLocale, t } from './i18n'
 import { refreshAvatar, resetAvatarStateForTest } from './avatar'
 import { TokenRate } from './token_rate'
@@ -4558,6 +4559,25 @@ describe('artifact integration', () => {
     // keydown handler for every later test in this file.
     document.querySelector('.share-dl-btn')?.click()
     expect(document.querySelectorAll('.share-dl, .share-dl-scrim')).toHaveLength(0)
+  })
+  it('the download confirm consumes Esc at window capture — settings underneath survives', () => {
+    stubFetchLength('68157440')
+    mount()
+    dispatch({ type: 'connect_status', connected: true })
+    setTextarea('package the apk')
+    pressEnter()
+    runWriteQuery('Write', 'w-esc', { path: '/home/u/.gbot/projects/abc/artifacts/app.apk' })
+    const settingsRoot = document.querySelector('.z-\\[60\\]') as HTMLElement
+    ;(document.querySelector('[data-settings-btn]') as HTMLElement).click()
+    expect(settingsRoot.style.display).toBe('')
+    artifactCards()[0].click()
+    expect(document.querySelectorAll('.share-dl')).toHaveLength(1)
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    // One press, one layer: the confirm resolves and tears down…
+    expect(document.querySelectorAll('.share-dl, .share-dl-scrim')).toHaveLength(0)
+    // …while the settings page below survives the same press — the confirm's
+    // window-capture handler stops the event before the document chain runs.
+    expect(settingsRoot.style.display).toBe('')
   })
   it('an html card still opens the sheet — the download gate does not swallow it', () => {
     stubFetchLength('14541')
@@ -9946,4 +9966,282 @@ it('input rides the total-input scale: estimate and cache-aware snap', () => {
   ])
   expect(inEl()?.textContent).toBe('↑680.8k')
   vi.useRealTimers()
+})
+
+// ---------------------------------------------------------------------------
+// Zero-message empty state (M22): brand mark + one headline, hidden the
+// moment the messages container gains a child.
+// ---------------------------------------------------------------------------
+
+describe('zero-message empty state', () => {
+  it('a fresh mount renders the empty state visible with the localized headline', () => {
+    const chat = mount()
+    const empty = chat.root.querySelector('[data-empty-state]') as HTMLElement
+    expect(empty).not.toBeNull()
+    expect(empty.classList.contains('hidden')).toBe(false)
+    // Exact attr value: a non-empty anchor breaks the retranslate lookup.
+    expect(empty.getAttribute('data-empty-state')).toBe('')
+    expect(empty.className).toBe('empty-state')
+    const headline = empty.querySelector('[data-i18n="emptyHeadline"]') as HTMLElement
+    expect(headline).not.toBeNull()
+    expect(headline.textContent).toBe(t('emptyHeadline'))
+    expect(headline.className).toBe('empty-headline')
+    expect(headline.getAttribute('data-i18n')).toBe('emptyHeadline')
+    // Colors come from CSS (dual-theme), never from shape attributes.
+    const path = empty.querySelector('svg path')
+    expect(path).not.toBeNull()
+    expect(path!.hasAttribute('fill')).toBe(false)
+    expect(path!.hasAttribute('stroke')).toBe(false)
+    const circles = empty.querySelectorAll('svg circle')
+    expect(circles).toHaveLength(3)
+  })
+
+  it('the first message hides it; removing the messages shows it again', async () => {
+    const chat = mount()
+    const empty = chat.root.querySelector('[data-empty-state]') as HTMLElement
+    const container = chat.root.querySelector('.space-y-7') as HTMLElement
+    expect(container).not.toBeNull()
+    // MutationObserver callbacks deliver on a microtask checkpoint.
+    const flush = async () => {
+      for (let i = 0; i < 10; i++) await Promise.resolve()
+    }
+    container.appendChild(document.createElement('div'))
+    await flush()
+    expect(empty.classList.contains('hidden')).toBe(true)
+    container.firstElementChild!.remove()
+    await flush()
+    expect(empty.classList.contains('hidden')).toBe(false)
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Esc layered close (M8): one document keydown closes the topmost open
+// surface, one layer per press.
+// ---------------------------------------------------------------------------
+
+describe('Escape layered close', () => {
+  const pressEsc = () =>
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+
+  function openEnginePicker(): HTMLElement {
+    const trigger = document.body.querySelector('button.text-\\[15px\\]:not(.hidden)') as HTMLButtonElement
+    trigger.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    const panels = document.querySelectorAll('[data-testid="engine-picker-panel"]')
+    for (const p of panels) {
+      if (!p.classList.contains('hidden')) return p as HTMLElement
+    }
+    throw new Error('engine picker panel not open')
+  }
+
+  // Both picker combos render button.text-[15px]; the context trigger also
+  // carries the class but starts hidden (no stats), so the model trigger is
+  // the LAST visible match (breadcrumb order: engine, then model).
+  function openModelPicker(): HTMLElement {
+    const triggers = document.body.querySelectorAll('button.text-\\[15px\\]:not(.hidden)')
+    ;(triggers[triggers.length - 1] as HTMLButtonElement).dispatchEvent(
+      new MouseEvent('click', { bubbles: true }),
+    )
+    return openPopupPanel('max-w-sm')
+  }
+
+  function openCtxPanel(): HTMLElement {
+    return openPopupPanel('max-w-md')
+  }
+
+  // Popup panels append to document.body on open; filter on direct children —
+  // chat.root descendants can carry the same width class.
+  function openPopupPanel(cls: string): HTMLElement {
+    for (const c of Array.from(document.body.children)) {
+      if (c instanceof HTMLElement && c.classList.contains(cls) && !c.classList.contains('hidden')) return c
+    }
+    throw new Error(`open ${cls} popup panel not found on body`)
+  }
+
+  it('Escape closes the open engine picker popover', () => {
+    mount()
+    const panel = openEnginePicker()
+    pressEsc()
+    expect(panel.classList.contains('hidden')).toBe(true)
+  })
+
+  it('Escape closes the settings page', () => {
+    mount()
+    const settingsRoot = document.querySelector('.z-\\[60\\]') as HTMLElement
+    expect(settingsRoot).not.toBeNull()
+    const gear = document.querySelector('[data-settings-btn]') as HTMLElement
+    gear.click()
+    expect(settingsRoot.style.display).toBe('')
+    pressEsc()
+    expect(settingsRoot.style.display).toBe('none')
+  })
+
+  it('one press closes one layer: the popover first, then the settings page', () => {
+    mount()
+    const panel = openEnginePicker()
+    const settingsRoot = document.querySelector('.z-\\[60\\]') as HTMLElement
+    const gear = document.querySelector('[data-settings-btn]') as HTMLElement
+    gear.click()
+    pressEsc()
+    expect(panel.classList.contains('hidden')).toBe(true)
+    expect(settingsRoot.style.display).toBe('')
+    pressEsc()
+    expect(settingsRoot.style.display).toBe('none')
+  })
+
+  it('Escape closes the artifact sheet hosting a launched game', async () => {
+    mount()
+    const row = document.querySelector('[data-game-row="chess"]') as HTMLElement
+    row.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    const frame = await vi.waitFor(() => {
+      const f = document.querySelector('.artifact-sheet iframe') as HTMLIFrameElement
+      expect(f).not.toBeNull()
+      expect(f.getAttribute('src')).not.toBe('about:blank')
+      return f
+    })
+    pressEsc()
+    expect(frame.getAttribute('src')).toBe('about:blank')
+  })
+
+  it('IME-composition Esc (keyCode 229) closes nothing', () => {
+    mount()
+    const panel = openEnginePicker()
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, keyCode: 229 }))
+    expect(panel.classList.contains('hidden')).toBe(false)
+  })
+
+  it('Escape closes the target picker popover', () => {
+    mount()
+    const trigger = document.querySelector('[data-testid="gbot-wordmark"]') as HTMLElement
+    trigger.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    const panel = document.querySelector('[data-testid="target-picker-panel"]') as HTMLElement
+    expect(panel.classList.contains('hidden')).toBe(false)
+    pressEsc()
+    expect(panel.classList.contains('hidden')).toBe(true)
+  })
+
+  it('Escape closes the context popover', () => {
+    mount()
+    dispatch({ type: 'stats', contextUsed: 5000, contextTotal: 200000 })
+    const trigger = document.querySelector('[data-testid="context-trigger"]') as HTMLElement
+    trigger.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    const panel = openCtxPanel()
+    expect(panel.classList.contains('hidden')).toBe(false)
+    pressEsc()
+    expect(panel.classList.contains('hidden')).toBe(true)
+  })
+
+  it('Escape closes the model picker popover', () => {
+    mount()
+    const panel = openModelPicker()
+    pressEsc()
+    expect(panel.classList.contains('hidden')).toBe(true)
+  })
+
+  it('non-Escape keys close nothing', () => {
+    mount()
+    const panel = openEnginePicker()
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    expect(panel.classList.contains('hidden')).toBe(false)
+    pressEsc()
+    expect(panel.classList.contains('hidden')).toBe(true)
+  })
+
+  it('a bare Esc with every surface closed closes nothing', () => {
+    mount()
+    pressEsc()
+    // The chain's sheet branch runs last: an unconditional close() would load
+    // about:blank into the never-opened frame — that src is the tell.
+    expect(document.querySelector('.artifact-sheet iframe')?.getAttribute('src')).toBeNull()
+    expect((document.querySelector('.artifact-sheet') as HTMLElement).style.height).toBe('0px')
+  })
+})
+
+describe('modal Esc vs the layered chain — capture ordering', () => {
+  it('the avatar cropper consumes Esc before the layered chain: settings survives one press', async () => {
+    // jsdom has no createObjectURL — same save/restore stub as avatar_crop.test.ts.
+    const had = 'createObjectURL' in URL
+    const orig = (URL as { createObjectURL?: (b: Blob) => string }).createObjectURL
+    Object.defineProperty(URL, 'createObjectURL', {
+      value: () => 'blob:esc-layer-reg',
+      configurable: true,
+    })
+    try {
+      mount()
+      const settingsRoot = document.querySelector('.z-\\[60\\]') as HTMLElement
+      const gear = document.querySelector('[data-settings-btn]') as HTMLElement
+      gear.click()
+      expect(settingsRoot.style.display).toBe('')
+      void openAvatarCropper(new File([new Uint8Array([1])], 'a.png', { type: 'image/png' }))
+      // Ordinary keys must not settle the cropper (the Escape guard).
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', bubbles: true }))
+      expect(document.querySelector('cropper-image')).not.toBeNull()
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+      // The cropper (topmost layer) is gone…
+      await vi.waitFor(() => expect(document.querySelector('cropper-image')).toBeNull())
+      // …and the settings page underneath survived the same press.
+      expect(settingsRoot.style.display).toBe('')
+    } finally {
+      if (had) (URL as { createObjectURL: (b: Blob) => string }).createObjectURL = orig
+      else delete (URL as { createObjectURL?: unknown }).createObjectURL
+    }
+  })
+})
+
+describe('Escape layered close — per-popover and flyout-order pins', () => {
+  const pressEscHere = () =>
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+  function openSettingsHere(chat: ReturnType<typeof createChat>): HTMLElement {
+    chat.root
+      .querySelector('[data-settings-btn]')!
+      .dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    const settingsRoot = chat.root.querySelector('.z-\\[60\\]') as HTMLElement
+    expect(settingsRoot.style.display).toBe('')
+    return settingsRoot
+  }
+  // Each popover flavor closes alone: one press must not also close the
+  // settings page underneath (closeTopPopover's per-layer `return true` is
+  // what stops the chain — its loss would double-close in one press).
+  it('context popover closes alone over settings', () => {
+    const chat = mount()
+    const settingsRoot = openSettingsHere(chat)
+    chat.root
+      .querySelector('[data-testid="context-trigger"]')!
+      .dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    pressEscHere()
+    expect(settingsRoot.style.display).toBe('')
+  })
+  it('target picker closes alone over settings', () => {
+    const chat = mount()
+    // Popover first, settings second — the engine-test order. (Settings
+    // first suppresses the popover: the outside-mousedown handler closes it.)
+    chat.root
+      .querySelector('[data-testid="gbot-wordmark"]')!
+      .dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    // The popup host lands on document.body, not inside chat.root.
+    const panel = document.querySelector('[data-testid="target-picker-panel"]') as HTMLElement
+    expect(panel.classList.contains('hidden')).toBe(false)
+    const settingsRoot = openSettingsHere(chat)
+    pressEscHere()
+    expect(panel.classList.contains('hidden')).toBe(true)
+    expect(settingsRoot.style.display).toBe('')
+  })
+  it('a rail flyout + settings: one press closes the flyout only', () => {
+    const chat = mount()
+    const settingsRoot = openSettingsHere(chat)
+    const sidebarRoot = chat.root.querySelector('[data-sidebar]') as HTMLElement
+    // Games needs no seeding — BUILTIN_GAMES always has an entry.
+    sidebarRoot
+      .querySelector('[data-rail-sec="games"]')!
+      .dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    const flyouts = document.body.querySelectorAll('[data-rail-flyout]')
+    const flyout = flyouts[flyouts.length - 1] as HTMLElement
+    expect(flyout.classList.contains('open')).toBe(true)
+    // Ordinary keys must not close it (the Escape guard in the sidebar's
+    // own listener).
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', bubbles: true }))
+    expect(flyout.classList.contains('open')).toBe(true)
+    pressEscHere()
+    expect(flyout.classList.contains('open')).toBe(false)
+    expect(settingsRoot.style.display).toBe('')
+  })
 })

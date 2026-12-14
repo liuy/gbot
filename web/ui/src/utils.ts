@@ -185,9 +185,31 @@ export function clearPopupPlacement(panel: HTMLElement) {
   if (panel.classList.contains('left-1/2')) {
     panel.style.left = ''
     panel.style.maxWidth = ''
+    // The trigger-anchored variant sets an inline top too; centered panels
+    // never do, so this is a no-op for them.
+    panel.style.top = ''
   } else if (panel.classList.contains('right-5') && panel.classList.contains('left-auto')) {
     panel.style.right = ''
   }
+}
+
+// Trigger-anchored placement for the header popovers (model/engine/context
+// pickers, target picker): the popover's RIGHT edge aligns to the trigger's
+// right edge and its top sits 6px below the trigger, both clamped into the
+// viewport (the rail flyout's clamp pattern). The centered classes still own
+// the horizontal shift, so the inline left is the pre-compensated center
+// point — same convention as placePopupInBoundary's centered branch. Call
+// AFTER removing `hidden` so offsetWidth/offsetHeight measure the laid-out
+// panel.
+export function placePopupAtTrigger(panel: HTMLElement, trigger: HTMLElement) {
+  const r = trigger.getBoundingClientRect()
+  const w = panel.offsetWidth
+  const h = panel.offsetHeight
+  // Right edge at the trigger's right edge, never past a 10px viewport inset
+  // (a panel wider than the viewport pins its left edge at the inset).
+  panel.style.left = `${Math.max(10 + w / 2, Math.min(r.right - w / 2, window.innerWidth - 10 - w / 2))}px`
+  const maxTop = window.innerHeight - h - 12
+  panel.style.top = `${Math.max(10, Math.min(r.bottom + 6, maxTop))}px`
 }
 
 export function createPopupPanel(opts?: { bottom?: boolean; className?: string }): HTMLDivElement {
@@ -219,6 +241,36 @@ export function positionAnchoredPopup(popup: HTMLElement, trigger: HTMLElement, 
   }
   popup.style.left = `${left}px`
   popup.style.bottom = `${window.innerHeight - rect.top + gap}px`
+}
+
+// ── Two-step destructive confirm ────────────────────────────────
+
+// Two-tap confirm for destructive rows (engine delete, provider delete —
+// the provider one replaced the app's only window.confirm). First click
+// arms (the caller paints the armed state), a second click inside the
+// window disarms then confirms, the timeout disarms alone. After a confirm
+// the cycle re-arms on the next click. The disarm timer may outlive a
+// detached element (harmless no-op — established engine idiom), so no
+// timer bookkeeping is kept.
+export function twoStepConfirm(
+  el: HTMLElement,
+  opts: { arm: () => void; disarm: () => void; confirm: () => void; timeoutMs?: number },
+): void {
+  let armed = false
+  el.addEventListener('click', () => {
+    if (!armed) {
+      armed = true
+      opts.arm()
+      setTimeout(() => {
+        armed = false
+        opts.disarm()
+      }, opts.timeoutMs ?? 5000)
+      return
+    }
+    armed = false
+    opts.disarm()
+    opts.confirm()
+  })
 }
 
 // ── Outside-click dismiss ───────────────────────────────────────
@@ -315,6 +367,10 @@ export function bindLongPress(
 export interface PopupHostOptions {
   trigger: HTMLElement
   panel: HTMLElement
+  // Anchor the panel to the trigger's rect (placePopupAtTrigger) instead of
+  // the viewport/column-centered popupPanel default. The header pickers set
+  // this; the task popover and friends keep the centered classes.
+  anchorTrigger?: boolean
   onOpen?: () => void
   onClose?: () => void
 }
@@ -334,7 +390,8 @@ export function createPopupHost(opts: PopupHostOptions): PopupHost {
     if (open) return
     if (!opts.panel.parentElement) document.body.appendChild(opts.panel)
     opts.panel.classList.remove('hidden')
-    placePopupInBoundary(opts.panel)
+    if (opts.anchorTrigger) placePopupAtTrigger(opts.panel, opts.trigger)
+    else placePopupInBoundary(opts.panel)
     open = true
     opts.onOpen?.()
     outside.add()

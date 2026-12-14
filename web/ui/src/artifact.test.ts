@@ -1307,8 +1307,10 @@ describe('confirmArtifactDownload', () => {
   ])('keydown is detached on the %s path', async (_label, dismiss) => {
     // Spy the ADD side too: detaching a different function than the one added
     // leaves the handler live, so the reference itself is what must match.
-    const addSpy = vi.spyOn(document, 'addEventListener')
-    const removeSpy = vi.spyOn(document, 'removeEventListener')
+    // The listener lives on window (capture phase beats the document-level
+    // layered-close chain for both real and synthetic presses).
+    const addSpy = vi.spyOn(window, 'addEventListener')
+    const removeSpy = vi.spyOn(window, 'removeEventListener')
     try {
       const pending = confirmArtifactDownload('app.apk')
       const added = addSpy.mock.calls.filter(([type]) => type === 'keydown')

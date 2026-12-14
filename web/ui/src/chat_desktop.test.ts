@@ -754,7 +754,7 @@ describe('chat desktop shell (integration)', () => {
     return main
   }
 
-  describe('header popups center on the chat column', () => {
+  describe('header popups anchor to their triggers', () => {
     const visibleModal = (): HTMLElement | null => {
       for (const p of document.body.querySelectorAll<HTMLElement>('.modal-enter')) {
         if (!p.classList.contains('hidden')) return p
@@ -769,112 +769,128 @@ describe('chat desktop shell (integration)', () => {
     }
     const outsideMousedown = () =>
       document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
-    // jsdom loads no Tailwind stylesheet, so a class-capped panel reports
-    // max-width "none" and the inline placement would only see the column
-    // bound. Feed the two caps the header popups carry; a later entry wins,
-    // as in Tailwind's generated order (the context popover stacks max-w-md
-    // on the base max-w-sm).
-    const TW_MAX_W: Array<[string, string]> = [['max-w-sm', '384px'], ['max-w-md', '448px']]
-    function stubTailwindMaxWidth(): () => void {
-      const real = window.getComputedStyle.bind(window)
-      const spy = vi.spyOn(window, 'getComputedStyle').mockImplementation(
-        ((el: Element) => {
-          const cs = real(el)
-          for (const [cls, px] of TW_MAX_W) {
-            if (el.classList.contains(cls)) Object.defineProperty(cs, 'maxWidth', { value: px, configurable: true })
-          }
-          return cs
-        }) as typeof window.getComputedStyle,
-      )
-      return () => spy.mockRestore()
+    // jsdom has no layout: the trigger wrap's rect is stubbed so the inline
+    // placement has real numbers to land on. jsdom offsetWidth/Height are 0,
+    // so the unshifted left IS the trigger's right edge and the clamps never
+    // bite.
+    function stubTriggerRect(trigger: HTMLElement) {
+      trigger.getBoundingClientRect = () =>
+        ({ left: 540, top: 10, right: 700, bottom: 46, width: 160, height: 36, x: 540, y: 10, toJSON: () => ({}) }) as DOMRect
     }
+    const modelWrap = (chat: { root: HTMLElement }): HTMLElement =>
+      modelTrigger(chat).parentElement as HTMLElement
 
-    it('desktop: the model picker panel is placed on the main column center, inline', async () => {
+    it('desktop: the model picker panel anchors to its trigger, inline', async () => {
       const h = await mountDesktop()
-      stubMainRect(h.chat)
-      const restore = stubTailwindMaxWidth()
-      try {
-        modelTrigger(h.chat).click()
-        const panel = visibleModal()
-        expect(panel).not.toBeNull()
-        expect(panel!.querySelector('textarea[placeholder="Search..."]')).not.toBeNull()
-        expect(panel!.style.left).toBe('528px')
-        expect(panel!.style.top).toBe('')
-        expect(panel!.style.maxWidth).toBe('384px')
-        outsideMousedown()
-        expect(panel!.classList.contains('hidden')).toBe(true)
-        expect(panel!.style.left).toBe('')
-        expect(panel!.style.maxWidth).toBe('')
-      } finally {
-        restore()
-      }
+      stubTriggerRect(modelWrap(h.chat))
+      modelTrigger(h.chat).click()
+      const panel = visibleModal()
+      expect(panel).not.toBeNull()
+      expect(panel!.querySelector('textarea[placeholder="Search..."]')).not.toBeNull()
+      // Right edge on the trigger's right (700), top 6px below its bottom.
+      expect(panel!.style.left).toBe('700px')
+      expect(panel!.style.top).toBe('52px')
+      outsideMousedown()
+      expect(panel!.classList.contains('hidden')).toBe(true)
+      expect(panel!.style.left).toBe('')
+      expect(panel!.style.top).toBe('')
     })
 
-    it('desktop: the context popover is placed on the main column center, on both show paths', async () => {
+    it('desktop: Esc closes the model picker alone over settings', async () => {
+      // closeTopPopover's model branch must STOP the chain: one press,
+      // popover only — the settings page underneath survives.
       const h = await mountDesktop()
-      stubMainRect(h.chat)
-      const restore = stubTailwindMaxWidth()
-      try {
-        const trigger = h.chat.root.querySelector('[data-testid="context-trigger"]') as HTMLElement
-        // No breakdown yet: the loading placeholder shows first.
-        trigger.click()
-        const panel = visibleModal()
-        expect(panel).not.toBeNull()
-        expect(panel!.style.left).toBe('528px')
-        expect(panel!.style.top).toBe('')
-        // max-w-md (448) outranks the base max-w-sm the model picker keeps.
-        expect(panel!.style.maxWidth).toBe('448px')
-        // The outside-click path hides it and must drop the placement with it.
-        outsideMousedown()
-        expect(panel!.classList.contains('hidden')).toBe(true)
-        expect(panel!.style.left).toBe('')
-        expect(panel!.style.maxWidth).toBe('')
-        // With breakdown data the panel renders through the showPanel path.
-        // context_breakdown is a top-level ws frame, not an `event` envelope.
-        listeners.forEach((fn) =>
-          fn({
-            type: 'context_breakdown',
-            model: 'm', contextWindow: 500000, totalTokens: 5000, percentage: 1, isAutoCompact: false,
-            categories: [], mcpToolsLoaded: [], mcpToolsDeferred: [], deferredBuiltinTools: [],
-            systemTools: [], agents: [], skills: [],
-            messageBreakdown: null,
-          }),
-        )
-        trigger.click()
-        expect(panel!.classList.contains('hidden')).toBe(false)
-        expect(panel!.querySelector('[data-testid="compact-btn"]')).not.toBeNull()
-        expect(panel!.style.left).toBe('528px')
-        expect(panel!.style.top).toBe('')
-        expect(panel!.style.maxWidth).toBe('448px')
-        // Click-while-open closes through closePanel: placement dropped there too.
-        trigger.click()
-        expect(panel!.classList.contains('hidden')).toBe(true)
-        expect(panel!.style.left).toBe('')
-        expect(panel!.style.maxWidth).toBe('')
-      } finally {
-        restore()
-      }
+      modelTrigger(h.chat).click()
+      const panel = visibleModal()
+      expect(panel).not.toBeNull()
+      h.chat.root
+        .querySelector('[data-settings-btn]')!
+        .dispatchEvent(new MouseEvent('click', { bubbles: true }))
+      const settingsRoot = h.chat.root.querySelector('.z-\\[60\\]') as HTMLElement
+      expect(settingsRoot.style.display).toBe('')
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+      expect(panel!.classList.contains('hidden')).toBe(true)
+      expect(settingsRoot.style.display).toBe('')
+    })
+    it('desktop: the context popover anchors to its trigger on both show paths', async () => {
+      const h = await mountDesktop()
+      const trigger = h.chat.root.querySelector('[data-testid="context-trigger"]') as HTMLElement
+      stubTriggerRect(trigger)
+      // No breakdown yet: the loading placeholder shows first.
+      trigger.click()
+      const panel = visibleModal()
+      expect(panel).not.toBeNull()
+      expect(panel!.style.left).toBe('700px')
+      expect(panel!.style.top).toBe('52px')
+      // The outside-click path hides it and must drop the placement with it.
+      outsideMousedown()
+      expect(panel!.classList.contains('hidden')).toBe(true)
+      expect(panel!.style.left).toBe('')
+      expect(panel!.style.top).toBe('')
+      // With breakdown data the panel renders through the showPanel path.
+      // context_breakdown is a top-level ws frame, not an `event` envelope.
+      listeners.forEach((fn) =>
+        fn({
+          type: 'context_breakdown',
+          model: 'm', contextWindow: 500000, totalTokens: 5000, percentage: 1, isAutoCompact: false,
+          categories: [], mcpToolsLoaded: [], mcpToolsDeferred: [], deferredBuiltinTools: [],
+          systemTools: [], agents: [], skills: [],
+          messageBreakdown: null,
+        }),
+      )
+      trigger.click()
+      expect(panel!.classList.contains('hidden')).toBe(false)
+      expect(panel!.querySelector('[data-testid="compact-btn"]')).not.toBeNull()
+      expect(panel!.style.left).toBe('700px')
+      expect(panel!.style.top).toBe('52px')
+      // Click-while-open closes through closePanel: placement dropped there too.
+      trigger.click()
+      expect(panel!.classList.contains('hidden')).toBe(true)
+      expect(panel!.style.left).toBe('')
+      expect(panel!.style.top).toBe('')
     })
 
-    it('desktop: closing the gate drops the boundary — the next open is class-only', async () => {
+    it('placement does not depend on the desktop gate — the boundary is out of the path', async () => {
       const h = await mountDesktop()
-      stubMainRect(h.chat)
+      stubTriggerRect(modelWrap(h.chat))
       h.mm.set(WIDE, false)
       modelTrigger(h.chat).click()
       const panel = visibleModal()
       expect(panel).not.toBeNull()
-      expect(panel!.style.left).toBe('')
-      expect(panel!.style.maxWidth).toBe('')
+      expect(panel!.style.left).toBe('700px')
+      expect(panel!.style.top).toBe('52px')
     })
 
-    it('mobile control group: the same rect stub leaves the panel to the viewport-centered classes', () => {
+    it('mobile control group: the trigger anchor applies on the phone layout too', () => {
       const h = mountChat({ [WIDE]: false, [FINE]: false })
-      stubMainRect(h.chat)
+      stubTriggerRect(modelWrap(h.chat))
       modelTrigger(h.chat).click()
       const panel = visibleModal()
       expect(panel).not.toBeNull()
-      expect(panel!.style.left).toBe('')
-      expect(panel!.style.maxWidth).toBe('')
+      expect(panel!.style.left).toBe('700px')
+      expect(panel!.style.top).toBe('52px')
+    })
+
+    it('desktop: the target picker anchors to the GBot wordmark trigger', async () => {
+      const h = await mountDesktop()
+      const wordmark = h.chat.root.querySelector('[data-testid="gbot-wordmark"]') as HTMLElement
+      // Same rect shape as the model-picker stub: jsdom offsetWidth/Height are
+      // 0, so the unshifted left IS the trigger's right edge and the clamps
+      // never bite.
+      wordmark.getBoundingClientRect = () =>
+        ({ left: 850, top: 20, right: 900, bottom: 48, width: 50, height: 28, x: 850, y: 20, toJSON: () => ({}) }) as DOMRect
+      wordmark.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+      const panel = document.querySelector('[data-testid="target-picker-panel"]') as HTMLElement
+      expect(panel).not.toBeNull()
+      expect(panel.classList.contains('hidden')).toBe(false)
+      // Right edge on the trigger's right (900), top 6px below its bottom.
+      expect(panel.style.left).toBe('900px')
+      expect(panel.style.top).toBe('54px')
+      // Close drops the placement with the panel, same as the other anchors.
+      wordmark.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+      expect(panel.classList.contains('hidden')).toBe(true)
+      expect(panel.style.left).toBe('')
+      expect(panel.style.top).toBe('')
     })
   })
 

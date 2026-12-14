@@ -680,6 +680,31 @@ describe('Header engine picker popover', () => {
     expect(panel).not.toBeNull()
   })
 
+  it('the panel anchors to the trigger rect, not the column center', () => {
+    vi.stubGlobal('innerWidth', 1200)
+    vi.stubGlobal('innerHeight', 800)
+    try {
+      // The anchor trigger is the combo wrap (the button's parent).
+      const wrap = engineTrigger().parentElement as HTMLElement
+      vi.spyOn(wrap, 'getBoundingClientRect').mockReturnValue(
+        ({ left: 100, top: 10, right: 260, bottom: 46, width: 160, height: 36, x: 100, y: 10, toJSON: () => ({}) }) as DOMRect,
+      )
+      engineTrigger().dispatchEvent(new MouseEvent('click', { bubbles: true }))
+      const panel = visibleEnginePanel() as HTMLElement
+      // jsdom offsetWidth is 0, so the unshifted left is exactly the
+      // trigger's right edge; top is trigger bottom + the 6px gap.
+      expect(panel.style.left).toBe('260px')
+      expect(panel.style.top).toBe('52px')
+      document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
+      expect(panel.classList.contains('hidden')).toBe(true)
+      expect(panel.style.left).toBe('')
+      expect(panel.style.top).toBe('')
+    } finally {
+      vi.unstubAllGlobals()
+      vi.restoreAllMocks()
+    }
+  })
+
   it('outside click closes panel', () => {
     engineTrigger().dispatchEvent(new MouseEvent('click', { bubbles: true }))
     const panel = visibleEnginePanel()
@@ -2635,8 +2660,9 @@ describe('Header engine picker delete', () => {
     for (const b of btns) {
       expect(b.querySelector('svg')!.getAttribute('width')).toBe('16')
       expect(b.className).not.toContain('w-full')
-      // Bare icon button spec: pad + round + hover wash, shared by + and −.
-      expect(b.className).toContain('p-1.5 rounded-md hover:bg-ink3/50')
+      // Bare icon button spec: compensated pad (36px hit) + round + hover
+      // wash, shared by + and −.
+      expect(b.className).toContain('p-2.5 -m-2.5 rounded-md hover:bg-ink3/50')
     }
   })
 

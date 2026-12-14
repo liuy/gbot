@@ -311,13 +311,42 @@ button:not(:disabled) {
 }
 /* No .code-lang-placeholder rule needed: button's ml-auto pushes it right. */
 .code-block-wrapper .copy-btn {
-  width: 24px;
-  height: 22px;
+  /* 34px hit box (audit M19). The negative margins keep the header row's
+     layout identical to the old 24×22 footprint; margin-left stays ml-auto
+     (the class owner), so the horizontal compensation rides margin-right. */
+  width: 34px;
+  height: 34px;
+  margin-top: -6px;
+  margin-bottom: -6px;
+  margin-right: -5px;
   opacity: 0.6;
   transition: opacity 0.15s ease;
 }
 .code-block-wrapper .copy-btn:hover { opacity: 1; }
 .code-block-wrapper pre { margin: 0; }
+
+/* ── Zero-message chat empty state ───────────────────────────── */
+/* The brand mark + one line (dual-theme colors mirror the favicon
+   data-URIs in index.html exactly). pointer-events none — decorative
+   only. bottom offset respects the pb-20 input-bar clearance. */
+.empty-state {
+  position: absolute;
+  inset: 0 0 5rem 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  pointer-events: none;
+}
+.empty-state.hidden { display: none; }
+.empty-state svg { width: 44px; height: 44px; }
+.empty-state svg path { stroke: #e8e8f0; }
+.empty-state svg circle { fill: #6c8cff; }
+[data-theme="light"] .empty-state svg path { stroke: #22243a; }
+[data-theme="light"] .empty-state svg circle { fill: #5a78e8; }
+/* Headline weight from the finalized demo (ui-empty-state-demo.html). */
+.empty-state .empty-headline { font-size: 15px; font-weight: 500; }
 
 /* ── Light theme ─────────────────────────────────────────────── */
 [data-theme="light"] {
@@ -877,7 +906,10 @@ model-viewer { --progress-bar-color: var(--color-blue); }
 .desktop-shell.nav-collapsed > [data-sidebar] > .sidebar-list-height,
 .desktop-shell.nav-collapsed > [data-sidebar] > [data-sessions-header],
 .desktop-shell.nav-collapsed > [data-sidebar] > [data-settings-btn] { display: none; }
-[data-sidebar] .docked { color: var(--color-t1); box-shadow: inset 2px 0 0 var(--color-blue); }
+/* .docked = the sidebar's selection language. Settings accordion rows opt
+   into the same class when their panel is open, so an expanded row reads
+   exactly like an open sidebar pane (left 2px --color-blue bar + t1). */
+[data-sidebar] .docked, .menu-row.docked { color: var(--color-t1); box-shadow: inset 2px 0 0 var(--color-blue); }
 
 /* Rail hover flyout: multi-item sections list their entries beside the
    shortcut icon (≤1-entry sections click straight through instead). The

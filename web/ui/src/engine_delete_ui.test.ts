@@ -107,6 +107,34 @@ describe('engine delete chat wiring', () => {
     }
   })
 
+  it('the collapse bridges from the row height: px start height, then zero, under the collapse transition', () => {
+    vi.useFakeTimers()
+    try {
+      mount()
+      const panel = openPanel()
+      enableDelMode(panel)
+      const trash = panel.querySelector('[data-engine-delete="e2"]') as HTMLElement
+      trash.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+      const row = panel.querySelector('[data-engine-id="e2"]') as HTMLElement
+      expect(row).not.toBeNull()
+      // The start height is immediately overwritten by the zero target, so
+      // the final style cannot tell them apart — record the assignment
+      // sequence instead.
+      const maxHeightWrites: string[] = []
+      vi.spyOn(row.style, 'maxHeight', 'set').mockImplementation((v: string) => {
+        maxHeightWrites.push(v)
+      })
+      trash.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+      // The bridge start height must carry a unit: a unitless max-height is
+      // dropped by the CSS parser and the row snaps shut instead of animating.
+      expect(maxHeightWrites[0]).toBe(row.offsetHeight + 'px')
+      expect(maxHeightWrites[1]).toBe('0px')
+      expect(row.style.transition).toBe('max-height .32s ease, opacity .32s ease, padding .32s ease')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('a scoped engine_delete error toasts and restores the collapsed row', () => {
     vi.useFakeTimers()
     try {

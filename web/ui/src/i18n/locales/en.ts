@@ -115,6 +115,9 @@ export const dict = {
     'Delete this provider?\nThe original settings.json was backed up and can be restored.',
   deleteDefaultConfirm:
     '⚠ This provider owns the current default model — deleting it breaks the default.\n\nDelete anyway?',
+  deleteArm: 'Click again to delete',
+  deleteArmDefault: '⚠ The default model will stop working · Click again to delete',
+  emptyHeadline: 'What can I do for you?',
   protocolSection: 'PROTOCOL',
   nameLabel: 'NAME',
   baseUrlLabel: 'BASE URL',

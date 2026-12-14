@@ -84,6 +84,11 @@ INSTALLER="${INSTALLER:-dist/gbot.exe}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 [ -f "$INSTALLER" ] || die "installer not found: $INSTALLER"
+# Sanity: dist/gbot.exe doubles as the NSIS installer output — a stray raw
+# build (observed: 3.2MB binary running '/S' as CLI args, NSIS-exit-2 lookalike)
+# must not be shipped. The real installer is solid-LZMA ~150MB+.
+INST_SIZE=$(stat -c%s "$INSTALLER")
+[ "$INST_SIZE" -gt 50000000 ] || die "installer looks wrong (${INST_SIZE} bytes) — run 'make package-windows' first"
 [ -d "$SHARE" ] || die "share dir not found: $SHARE"
 
 INSTALLER_MD5="$(md5sum "$INSTALLER" | cut -d' ' -f1)"

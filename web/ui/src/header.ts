@@ -1,6 +1,6 @@
 // @ts-expect-error fuzzysearch has no types
 import fuzzysearch from 'fuzzysearch'
-import { createPopupPanel, createPopupHost, createOutsideClick, formatTokenCount, isImeKeyEvent, placePopupInBoundary, clearPopupPlacement } from './utils'
+import { createPopupPanel, createPopupHost, createOutsideClick, formatTokenCount, isImeKeyEvent, placePopupAtTrigger, clearPopupPlacement, twoStepConfirm } from './utils'
 import type { ContextBreakdownData, ContextCategoryData, PromptSectionData } from './types'
 import { createElement, createNode, cx } from './dom'
 import { createIconButton, createTextButton, createComboButton } from './buttons'
@@ -21,6 +21,10 @@ export interface HeaderHandles {
   setContextBreakdown: (data: ContextBreakdownData | null) => void
   hideContextBreakdown: () => void
   setStreaming: (streaming: boolean) => void
+  // Esc layered close (chat.ts): closes the topmost open header popover
+  // (context, target picker, engine, model — one per call), true when one
+  // was open, false when none was.
+  closeTopPopover: () => boolean
 }
 
 interface ModelEntry {
@@ -40,7 +44,7 @@ interface EngineEntry {
 function createModelPicker(
   onSelect: (provider: string, model: string) => void,
   onRequestQuota?: () => void,
-): { wrap: HTMLElement; setLabel: (text: string) => void; setModels: (models: ModelEntry[], curProvider: string, curModel: string) => void; setQuota: (provider: string, quota: string) => void; setStreaming: (s: boolean) => void } {
+): { wrap: HTMLElement; setLabel: (text: string) => void; setModels: (models: ModelEntry[], curProvider: string, curModel: string) => void; setQuota: (provider: string, quota: string) => void; setStreaming: (s: boolean) => void; isOpen: () => boolean; close: () => void } {
   const searchWrap = createElement('div', 'flex items-center gap-2 mx-3 my-2 px-3 py-2 rounded-lg bg-ink3/40')
   searchWrap.appendChild(renderIcon('search', { size: 14, className: 'text-t3 shrink-0' }))
   const searchInput = createNode('textarea', {
@@ -124,6 +128,7 @@ function createModelPicker(
   const combo = createComboButton({
     label: '',
     className: 'text-[15px]',
+    anchorTrigger: true,
     onOpen: (panel) => {
       if (!panelSetup) {
         panel.appendChild(searchWrap)
@@ -161,7 +166,18 @@ function createModelPicker(
     if (open) renderList()
   }
 
-  return { wrap: combo.wrap, setLabel: combo.setLabel, setModels, setQuota, setStreaming }
+  return {
+    wrap: combo.wrap,
+    setLabel: combo.setLabel,
+    setModels,
+    setQuota,
+    setStreaming,
+    // Esc layered close (chat.ts) needs the popovers' state; the
+    // ComboButtonHandle itself does not leak isOpen (locked decision 6),
+    // so the caller-tracked flag and combo.close pass through here.
+    isOpen: () => open,
+    close: () => combo.close(),
+  }
 }
 
 function createEnginePicker(
@@ -170,7 +186,7 @@ function createEnginePicker(
   onRename?: (engineID: string, name: string) => void,
   onDelete?: (engineID: string) => void,
   onRequestEngines?: () => void,
-): { wrap: HTMLElement; setEngines: (engines: EngineEntry[], activeID: string) => void } {
+): { wrap: HTMLElement; setEngines: (engines: EngineEntry[], activeID: string) => void; isOpen: () => boolean; close: () => void } {
   const listContainer = createElement('div', 'max-h-[50dvh] overflow-y-auto p-1')
 
   let allEngines: EngineEntry[] = []
@@ -204,42 +220,40 @@ function createEnginePicker(
     trash.setAttribute('role', 'button')
     trash.setAttribute('aria-label', t('engineDelete'))
     trash.appendChild(renderIcon('trash', { size: 14 }))
-    // Two-tap confirm, sidebar Artifacts clear-all pattern: first tap
-    // arms (inline red — utilities resolve by stylesheet order, inline
-    // always wins), a 5s timer disarms, the second tap in the window
-    // executes.
-    let armed = false
-    const disarm = () => {
-      armed = false
-      trash.setAttribute('aria-pressed', 'false')
-      trash.style.color = ''
-    }
-    trash.addEventListener('click', (ev) => {
-      ev.stopPropagation()
-      if (!armed) {
-        armed = true
+    // Two-tap confirm via the shared twoStepConfirm helper (same idiom as
+    // the provider-delete row): first tap arms (inline red — utilities
+    // resolve by stylesheet order, inline always wins), a 5s timer
+    // disarms, the second tap in the window executes. The disarm timer
+    // may outlive its row (re-render removes the DOM); firing on a
+    // detached node is a harmless no-op, so no timer bookkeeping is kept.
+    // The click is stopped in its own listener so the row button (which
+    // switches the active engine) never sees it — stopPropagation must
+    // not live inside the shared helper's listener.
+    trash.addEventListener('click', (ev) => ev.stopPropagation())
+    twoStepConfirm(trash, {
+      arm: () => {
         trash.setAttribute('aria-pressed', 'true')
         trash.style.color = '#f85149'
-        // The disarm timer may outlive its row (re-render removes the
-        // DOM); firing on a detached node is a harmless no-op, so no
-        // timer bookkeeping is kept.
-        setTimeout(disarm, 5000)
-        return
-      }
-      disarm()
-      onDelete(entry.id)
-      // Collapse animation bridges the optimistic removal and the
-      // server's engine_list push: concrete start height so CSS can
-      // interpolate max-height down to zero.
-      item.style.overflow = 'hidden'
-      item.style.maxHeight = item.offsetHeight + 'px'
-      void item.offsetHeight
-      item.style.transition = 'max-height .32s ease, opacity .32s ease, padding .32s ease'
-      item.style.maxHeight = '0px'
-      item.style.opacity = '0'
-      item.style.paddingTop = '0'
-      item.style.paddingBottom = '0'
-      setTimeout(() => item.remove(), 320)
+      },
+      disarm: () => {
+        trash.setAttribute('aria-pressed', 'false')
+        trash.style.color = ''
+      },
+      confirm: () => {
+        onDelete(entry.id)
+        // Collapse animation bridges the optimistic removal and the
+        // server's engine_list push: concrete start height so CSS can
+        // interpolate max-height down to zero.
+        item.style.overflow = 'hidden'
+        item.style.maxHeight = item.offsetHeight + 'px'
+        void item.offsetHeight
+        item.style.transition = 'max-height .32s ease, opacity .32s ease, padding .32s ease'
+        item.style.maxHeight = '0px'
+        item.style.opacity = '0'
+        item.style.paddingTop = '0'
+        item.style.paddingBottom = '0'
+        setTimeout(() => item.remove(), 320)
+      },
     })
     item.appendChild(trash)
   }
@@ -326,6 +340,10 @@ function createEnginePicker(
         ev.preventDefault()
         finishRename(true)
       } else if (ev.key === 'Escape') {
+        // The rename edit is its own topmost layer: cancel it and KEEP the
+        // picker panel (delMode included) — the unified Esc layered-close
+        // listener in chat.ts sits further up this event's bubble path.
+        ev.stopPropagation()
         finishRename(false)
       }
     })
@@ -349,7 +367,8 @@ function createEnginePicker(
       variant: 'ghost',
       size: 'auto',
       iconSize: 16,
-      className: 'p-1.5 rounded-md hover:bg-ink3/50',
+      // p-2.5 -m-2.5: 16+20=36px hit box (audit M19), footprint the glyph.
+      className: 'p-2.5 -m-2.5 rounded-md hover:bg-ink3/50',
       onClick: () => {
         onNew()
         combo.close()
@@ -363,7 +382,7 @@ function createEnginePicker(
         variant: 'ghost',
         size: 'auto',
         iconSize: 16,
-        className: 'p-1.5 rounded-md hover:bg-ink3/50',
+        className: 'p-2.5 -m-2.5 rounded-md hover:bg-ink3/50',
         onClick: () => {
           delMode = !delMode
           renderList()
@@ -388,7 +407,8 @@ function createEnginePicker(
         // fills its whole 24×24 viewBox (coords 2..22) while +/− span 5..19,
         // so equal sizes render the pencil visibly larger.
         iconSize: 14,
-        className: 'p-1.5 rounded-md hover:bg-ink3/50',
+        // 14+20=34px hit box with the same compensation idiom.
+        className: 'p-2.5 -m-2.5 rounded-md hover:bg-ink3/50',
         onClick: () => {
           // No-op while already editing (prototype renameCurrent) — the
           // second pencil tap must not reset the user's half-typed text.
@@ -470,6 +490,7 @@ function createEnginePicker(
   const combo = createComboButton({
     label: '',
     className: 'text-[15px]',
+    anchorTrigger: true,
     onOpen: (panel) => {
       if (!panelSetup) {
         panel.dataset.testid = 'engine-picker-panel'
@@ -500,7 +521,8 @@ function createEnginePicker(
     if (open) renderList()
   }
 
-  return { wrap: combo.wrap, setEngines }
+  // isOpen/close: the Esc layered close in chat.ts (model picker mirror).
+  return { wrap: combo.wrap, setEngines, isOpen: () => open, close: () => combo.close() }
 }
 
 const ANSI_TO_CSS: Record<string, string> = {
@@ -923,6 +945,7 @@ function createContextPopover(onRequest: () => void, onCompact?: () => void): {
   trigger: HTMLButtonElement
   setBreakdown: (data: ContextBreakdownData | null) => void
   hide: () => void
+  isOpen: () => boolean
   setStreaming: (streaming: boolean) => void
 } {
   // contextPopover keeps its own 3-state click handler (close-if-open /
@@ -955,7 +978,7 @@ function createContextPopover(onRequest: () => void, onCompact?: () => void): {
     open = true
     if (!panel.parentElement) document.body.appendChild(panel)
     panel.classList.remove('hidden')
-    placePopupInBoundary(panel)
+    placePopupAtTrigger(panel, trigger)
     panel.innerHTML = ''
     if (breakdown) {
       renderBreakdownContent(panel, breakdown, onCompact, streaming)
@@ -971,7 +994,7 @@ function createContextPopover(onRequest: () => void, onCompact?: () => void): {
     open = true
     if (!panel.parentElement) document.body.appendChild(panel)
     panel.classList.remove('hidden')
-    placePopupInBoundary(panel)
+    placePopupAtTrigger(panel, trigger)
     panel.innerHTML = ''
     panel.appendChild(createNode('div', {
       className: 'px-4 py-6 text-center text-[13px] text-t3',
@@ -1023,7 +1046,7 @@ function createContextPopover(onRequest: () => void, onCompact?: () => void): {
     }
   }
 
-  return { trigger, setBreakdown, hide: closePanel, setStreaming }
+  return { trigger, setBreakdown, hide: closePanel, isOpen: () => open, setStreaming }
 }
 
 export function createHeader(opts: {
@@ -1127,7 +1150,7 @@ export function createHeader(opts: {
     return item
   }
 
-  const targetMenu = createPopupHost({ trigger: gbotWrap, panel: targetPanel })
+  const targetMenu = createPopupHost({ trigger: gbotWrap, panel: targetPanel, anchorTrigger: true })
   const renderTargetRows = (): number => {
     targetPanel.innerHTML = ''
     const model = store.picker()
@@ -1249,5 +1272,25 @@ export function createHeader(opts: {
     modelPicker.setStreaming(s)
   }
 
-  return { root, setStatus, setModel, onHamburgerClick, setModels, setQuota: modelPicker.setQuota, setEngines, setContext, setContextBreakdown: ctxPopover.setBreakdown, hideContextBreakdown: ctxPopover.hide, setStreaming }
+  const closeTopPopover = (): boolean => {
+    if (ctxPopover.isOpen()) {
+      ctxPopover.hide()
+      return true
+    }
+    if (targetMenu.isOpen()) {
+      targetMenu.close()
+      return true
+    }
+    if (enginePicker.isOpen()) {
+      enginePicker.close()
+      return true
+    }
+    if (modelPicker.isOpen()) {
+      modelPicker.close()
+      return true
+    }
+    return false
+  }
+
+  return { root, setStatus, setModel, onHamburgerClick, setModels, setQuota: modelPicker.setQuota, setEngines, setContext, setContextBreakdown: ctxPopover.setBreakdown, hideContextBreakdown: ctxPopover.hide, setStreaming, closeTopPopover }
 }

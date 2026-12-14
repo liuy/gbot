@@ -265,7 +265,8 @@ describe('openAvatarCropper', () => {
   it('reopening after close keeps exactly one overlay; a stale Escape is inert', async () => {
     // Teardown contract: every close removes its own keydown listener —
     // without the assertion a leaked listener stays green (settled no-op).
-    const rm = vi.spyOn(document, 'removeEventListener')
+    // The listener lives on window (capture phase — see avatar_crop.ts).
+    const rm = vi.spyOn(window, 'removeEventListener')
     const a = await openOverlay()
     expect(document.querySelectorAll('[data-avatar-crop-mask]').length).toBe(1)
     pressEscape()

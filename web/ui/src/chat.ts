@@ -5,7 +5,7 @@ import {
   newAssistantMessage,
   newUserMessage,
 } from './model'
-import { agentToolDisplayName, extractAgentBrief, isCollapsibleBlock, timeDividerLabel, unwrapQueuedReminder, unwrapEnvelopeDisplay, classifyReminderMessage, cronReminderEnvelope, formatTokenCount, animateTokenValue, VOICE_MSG_MARKER, stripVoiceMarker, type ReminderRow } from './utils'
+import { agentToolDisplayName, extractAgentBrief, isCollapsibleBlock, isImeKeyEvent, timeDividerLabel, unwrapQueuedReminder, unwrapEnvelopeDisplay, classifyReminderMessage, cronReminderEnvelope, formatTokenCount, animateTokenValue, VOICE_MSG_MARKER, stripVoiceMarker, type ReminderRow } from './utils'
 import { initShareMenu, type ShareSource } from './share_menu'
 import { renderMarkdown } from './markdown'
 import { morphHtml } from './morph'
@@ -689,7 +689,7 @@ export function createChat(initial: { connected: boolean }): ChatHandles {
 
   const scroll = createElement(
     'div',
-    'chat-scroll flex-1 min-h-0 overflow-y-auto overflow-x-hidden pb-20 h-full',
+    'chat-scroll relative flex-1 min-h-0 overflow-y-auto overflow-x-hidden pb-20 h-full',
   )
 
   // Theme engine FIRST: page-load side effects (data-theme, hljs, the
@@ -795,6 +795,28 @@ export function createChat(initial: { connected: boolean }): ChatHandles {
   wrapper.appendChild(messagesContainer)
   wrapper.appendChild(bottomSentinel)
   scroll.appendChild(wrapper)
+  // Zero-message empty state: the transparent dual-theme brand mark (the
+  // favicon artwork) + one headline, centered over the scroll area. Every
+  // render path — session switch, history replay, compact — funnels through
+  // messagesContainer childList, so one observer covers them all. The SVG
+  // string is a compile-time constant (BUILTIN_GAMES rule): innerHTML is
+  // safe for static markup only.
+  const emptyState = createElement('div', 'empty-state')
+  emptyState.setAttribute('data-empty-state', '')
+  emptyState.innerHTML =
+    '<svg viewBox="0 0 96 96" fill="none" aria-hidden="true">' +
+    '<path d="M 66.4 29.6 A 26 26 0 1 0 74 48" stroke-width="10" stroke-linecap="round"/>' +
+    '<circle cx="66" cy="44" r="7"/><circle cx="57" cy="42" r="5" opacity=".45"/>' +
+    '<circle cx="48" cy="40" r="3.5" opacity=".22"/></svg>'
+  const emptyHeadline = createElement('div', 'empty-headline')
+  emptyHeadline.setAttribute('data-i18n', 'emptyHeadline')
+  emptyHeadline.textContent = t('emptyHeadline')
+  emptyState.appendChild(emptyHeadline)
+  const syncEmptyState = () =>
+    emptyState.classList.toggle('hidden', messagesContainer.childElementCount > 0)
+  new MutationObserver(syncEmptyState).observe(messagesContainer, { childList: true })
+  syncEmptyState()
+  scroll.appendChild(emptyState)
   mainContent.appendChild(scroll)
 
   // Long-press share: dead on desktop — initShareMenu probes window.GBotShare
@@ -1059,6 +1081,23 @@ export function createChat(initial: { connected: boolean }): ChatHandles {
     },
   })
   shellRef = shell
+
+  // ── Esc layered close: ONE document listener closes the topmost open
+  // surface, one layer per press. Priority chain topmost-first: header
+  // popovers → settings page → artifact/games sheet. The rail flyout is
+  // owned by the sidebar's own Esc listener, which consumes the press
+  // (stopImmediatePropagation) when it closes — the chain never sees a
+  // flyout press, so no double-close.
+  const onEscLayered = (e: KeyboardEvent) => {
+    if (e.key !== 'Escape' || isImeKeyEvent(e)) return
+    if (header.closeTopPopover()) return
+    if (settingsPage.isOpen()) {
+      settingsPage.close()
+      return
+    }
+    if (artifactSheet.isOpen()) artifactSheet.close()
+  }
+  document.addEventListener('keydown', onEscLayered)
 
   // The pre-reload wuiHash check parks a marker in sessionStorage — the
   // only state surviving location.reload(); one marker buys one notice.
@@ -3271,6 +3310,7 @@ export function createChat(initial: { connected: boolean }): ChatHandles {
     // path ever ran cleanupStreamingRefs (a bare mount + query_start race).
     stopStatusSweep()
     if (refreshInterval !== null) clearInterval(refreshInterval)
+    document.removeEventListener('keydown', onEscLayered)
   }
 
   const lastMessageUsage = () => {

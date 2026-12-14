@@ -232,9 +232,11 @@ export function createInputBar(initial: {
     icon: 'plus',
     label: 'Attach file',
     variant: 'default',
-    size: 'sm',
+    // auto + p-2.5: hit box 24+20=44px (audit M19), -m-2.5 keeps the visual
+    // footprint at the bare icon.
+    size: 'auto',
     iconSize: 24,
-    className: 'flex-shrink-0 disabled:opacity-40 disabled:cursor-not-allowed',
+    className: 'p-2.5 -m-2.5 flex-shrink-0 disabled:opacity-40 disabled:cursor-not-allowed',
   })
   plusBtn.disabled = !connected
 
@@ -329,9 +331,10 @@ export function createInputBar(initial: {
     icon: 'send',
     label: 'Send',
     variant: 'default',
-    size: 'sm',
+    // auto + p-2.5 -m-2.5: 44px hit box, icon-only footprint (plusBtn twin).
+    size: 'auto',
     iconSize: 24,
-    className: 'flex-shrink-0 disabled:opacity-30',
+    className: 'p-2.5 -m-2.5 flex-shrink-0 disabled:opacity-30',
   })
   const renderSendIcon = (): SVGElement => renderIcon('send', { className: 'h-6 w-6' })
   let pressTimer: ReturnType<typeof setTimeout> | null = null

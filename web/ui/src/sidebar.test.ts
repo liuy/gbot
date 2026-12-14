@@ -466,7 +466,7 @@ describe('createSidebar', () => {
       const btn = sidebar.root.querySelector('[data-refresh-artifacts]') as HTMLElement
       expect(btn).not.toBeNull()
       expect(btn.getAttribute('data-refresh-artifacts')).toBe('')
-      expect(btn.className).toContain('p-1.5')
+      expect(btn.className).toContain('p-3 -m-3')
       // The two header buttons share a right-side group: the marker pins the
       // wrapper class the header layout depends on.
       const group = sidebar.root.querySelector('[data-artifacts-actions]') as HTMLElement
@@ -1200,7 +1200,7 @@ describe('sidebar section structure pins', () => {
     const artifactsHeader = artifactsTitle.parentElement as HTMLElement
     expect(artifactsHeader.className).toBe('flex items-center justify-between pl-1 pr-2 pt-4 pb-1')
     const clearBtn = artifactsHeader.querySelector('[data-clear-artifacts]') as HTMLElement
-    expect(clearBtn.className).toContain('p-1.5 -m-1.5')
+    expect(clearBtn.className).toContain('p-3 -m-3')
     expect(clearBtn.getAttribute('data-clear-artifacts')).toBe('')
     expect((sidebar.root.querySelector('.sidebar-artifacts') as HTMLElement).lastElementChild!.className).toBe('')
   })
@@ -1308,5 +1308,17 @@ describe('rail flyout — section scoping', () => {
     expect(flyout.querySelector('.rail-flyout-list')).not.toBeNull()
     expect(sidebar.root.querySelector('[data-rail-sec="games"]')?.classList.contains('open')).toBe(false)
     expect(sidebar.root.querySelector('[data-rail-sec="artifacts"]')?.classList.contains('open')).toBe(true)
+  })
+
+  it("a zero-entry section's icon click is a no-op — no flyout opens", () => {
+    const mainContent = document.createElement('div')
+    const sidebar = createSidebar({ mainContent })
+    // Fresh createSidebar has no remote devices (setRemoteDevices never ran),
+    // so the desktop shortcut owns zero entries and must stay inert.
+    const desktopBtn = sidebar.root.querySelector('[data-rail-sec="desktop"]') as HTMLElement
+    desktopBtn.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    const flyouts = document.body.querySelectorAll('[data-rail-flyout]')
+    const flyout = flyouts[flyouts.length - 1] as HTMLElement
+    expect(flyout.classList.contains('open')).toBe(false)
   })
 })

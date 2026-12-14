@@ -648,15 +648,22 @@ export function confirmArtifactDownload(name: string): Promise<boolean> {
       activeConfirm = null
       scrim.remove()
       card.remove()
-      document.removeEventListener('keydown', onKey)
+      window.removeEventListener('keydown', onKey, true)
       resolve(yes)
     }
     activeConfirm = done
     const onKey = (e: KeyboardEvent) => {
       if (isImeKeyEvent(e)) return
-      if (e.key === 'Escape') done(false)
+      if (e.key === 'Escape') {
+        // Consume the event: this confirm is the topmost layer. The window-
+        // capture phase runs before chat.ts's document-level layered-close listener
+        // in BOTH real keypresses and synthetic dispatches — so the consumption
+        // wins regardless of registration order; the surface underneath survives.
+        e.stopImmediatePropagation()
+        done(false)
+      }
     }
-    document.addEventListener('keydown', onKey)
+    window.addEventListener('keydown', onKey, true)
     scrim.addEventListener('click', () => done(false))
     cancel.addEventListener('click', () => done(false))
     ok.addEventListener('click', () => done(true))

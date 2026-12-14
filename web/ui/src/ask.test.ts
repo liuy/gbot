@@ -266,6 +266,67 @@ describe('createAsk', () => {
     expect(spy).toHaveBeenCalledWith({ text: '', aborted: true, timeout: false })
   })
 
+  it('input ask Escape dismisses exactly like Cancel and swallows the bubble', () => {
+    const spy = vi.fn()
+    const a = createAsk(
+      { id: '1', kind: 'input', tool_name: 'Bash', prompt: 'pw?' },
+      spy,
+    )
+    const input = a.root.querySelector('input') as HTMLInputElement
+    input.value = 'half-typed'
+    // The bubble-swallow proof needs the ask in the document tree: a detached
+    // root's propagation path never reaches document, so the spy would pass
+    // even with stopPropagation stripped.
+    document.body.appendChild(a.root)
+    const docSpy = vi.fn()
+    document.addEventListener('keydown', docSpy)
+    try {
+      const undelivered = input.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+      )
+      expect(spy).toHaveBeenCalledTimes(1)
+      expect(spy).toHaveBeenCalledWith({ text: '', aborted: true, timeout: false })
+      // preventDefault: dispatchEvent reports the cancelable event as handled,
+      // so the browser's own Esc behavior stays out of the picture.
+      expect(undelivered).toBe(false)
+      // The layered-close listener further up the bubble path must not see it.
+      expect(docSpy).not.toHaveBeenCalled()
+    } finally {
+      document.removeEventListener('keydown', docSpy)
+      a.root.remove()
+    }
+    // A second Esc (post-dismiss) does not re-respond.
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    expect(spy).toHaveBeenCalledTimes(1)
+  })
+
+  it('input ask ignores ordinary keydowns — only Escape cancels', () => {
+    const spy = vi.fn()
+    const a = createAsk(
+      { id: '1', kind: 'input', tool_name: 'Bash', prompt: 'pw?' },
+      spy,
+    )
+    const input = a.root.querySelector('input') as HTMLInputElement
+    input.value = 'half-typed'
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', bubbles: true }))
+    expect(spy).not.toHaveBeenCalled()
+    // The guard's other side: Escape still cancels exactly like Cancel.
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    expect(spy).toHaveBeenCalledTimes(1)
+    expect(spy).toHaveBeenCalledWith({ text: '', aborted: true, timeout: false })
+  })
+
+  it('input ask Escape during IME composition does not dismiss', () => {
+    const spy = vi.fn()
+    const a = createAsk(
+      { id: '1', kind: 'input', tool_name: 'Bash', prompt: 'q?' },
+      spy,
+    )
+    const input = a.root.querySelector('input') as HTMLInputElement
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', isComposing: true }))
+    expect(spy).not.toHaveBeenCalled()
+  })
+
   it('input ask deadline countdown auto-aborts at zero', () => {
     vi.useFakeTimers()
     const spy = vi.fn()

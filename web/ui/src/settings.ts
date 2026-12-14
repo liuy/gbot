@@ -1,4 +1,5 @@
 import { createElement, createNode } from './dom'
+import { twoStepConfirm } from './utils'
 import { renderIcon } from './icons'
 import { getThemePref, setThemePref, getResolvedTheme, type ThemePref } from './theme'
 import { HLJS_THEMES, getSavedHljsTheme, saveHljsTheme, applyHljsTheme } from './hljs_themes'
@@ -537,9 +538,12 @@ export function createSettingsPage(
   })
 
   // ------------------------------------------------------------------ toast
+  // Anchored INSIDE the settings frame (absolute): as a fixed window-bottom
+  // pill it landed on the chat input bar; the frame is the positioning
+  // context (relative), so the toast now hangs from the frame's top edge.
   const toastEl = createNode('div', {
     className:
-      'fixed left-1/2 bottom-10 -translate-x-1/2 z-[80] bg-ink3 border border-hairline text-t1 text-[12px] px-4 py-2 rounded-full opacity-0 transition-opacity duration-250 pointer-events-none whitespace-nowrap',
+      'absolute left-1/2 top-4 -translate-x-1/2 z-[80] bg-ink3 border border-hairline text-t1 text-[12px] px-4 py-2 rounded-full opacity-0 transition-opacity duration-250 pointer-events-none whitespace-nowrap',
     attrs: { 'data-toast': '' },
   })
   let toastTimer: number | undefined
@@ -614,7 +618,16 @@ export function createSettingsPage(
   // panel — so they stay one idiom. Panel items drop the horizontal pad: the
   // panel's own px-3.5 is what insets their hairlines from the card edge.
   const rowShell = (k: StaticKey, valueEl?: HTMLElement, pad = 'px-3.5 py-3') => {
-    const row = createElement('div', `flex items-center gap-2 ${pad} cursor-pointer select-none`)
+    // A real <button>, not a bare div: focus and Enter/Space activation come
+    // free (audit M7). w-full/text-left restore what a div gets implicitly —
+    // buttons are inline-block and center their text — and the hover/focus
+    // wash rides the sidebar item idiom (hover:bg-ink3/30, rounded by the
+    // card's overflow clipping).
+    const row = createElement(
+      'button',
+      `menu-row w-full flex items-center gap-2 rounded-lg text-left ${pad} cursor-pointer select-none hover:bg-ink3/30 focus-visible:bg-ink3/30 focus:outline-none`,
+    )
+    row.type = 'button'
     const n = createNode('span', { className: 'text-[13px] font-medium flex-1', ...L(k) })
     const chev = createNode('span', { className: 'text-t3 text-[15px] leading-none transition-transform', text: '›' })
     row.append(n)
@@ -801,6 +814,7 @@ export function createSettingsPage(
       if (kind === 'stt' || kind === 'tts') refreshAudioTasks()
       const open = panel.classList.toggle('hidden')
       chev.classList.toggle('rotate-90', !open)
+      rowEl.classList.toggle('docked', !open)
     })
     // Async task knowledge arrives after the first open — re-render only
     // still-open panels so the fetch never disturbs other UI state.
@@ -905,6 +919,10 @@ export function createSettingsPage(
     row.row.addEventListener('click', () => {
       const open = panel.classList.toggle('hidden')
       row.chev.classList.toggle('rotate-90', !open)
+      // Open state rides the sidebar's .docked selection language (left
+      // 2px --color-blue bar + t1) so an expanded row reads the same way
+      // an open sidebar pane does.
+      row.row.classList.toggle('docked', !open)
       if (!open) panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
     })
   }
@@ -993,6 +1011,7 @@ export function createSettingsPage(
   avatarRow.row.addEventListener('click', () => {
     const open = avatarPanel.classList.toggle('hidden')
     avatarRow.chev.classList.toggle('rotate-90', !open)
+    avatarRow.row.classList.toggle('docked', !open)
     if (!open) avatarPanel.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
   })
 
@@ -1063,6 +1082,7 @@ export function createSettingsPage(
   languageRow.row.addEventListener('click', () => {
     const open = languagePanel.classList.toggle('hidden')
     languageRow.chev.classList.toggle('rotate-90', !open)
+    languageRow.row.classList.toggle('docked', !open)
     // toggle('hidden') resolves false when the panel just opened — reveal it.
     if (!open) languagePanel.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
   })
@@ -1095,6 +1115,7 @@ export function createSettingsPage(
   themeRow.row.addEventListener('click', () => {
     const open = themePanel.classList.toggle('hidden')
     themeRow.chev.classList.toggle('rotate-90', !open)
+    themeRow.row.classList.toggle('docked', !open)
     // toggle('hidden') resolves false when the panel just opened — reveal it.
     if (!open) themePanel.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
   })
@@ -1133,6 +1154,7 @@ export function createSettingsPage(
   hljsRow.row.addEventListener('click', () => {
     const open = hljsPanel.classList.toggle('hidden')
     hljsRow.chev.classList.toggle('rotate-90', !open)
+    hljsRow.row.classList.toggle('docked', !open)
     // toggle('hidden') resolves false when the panel just opened — reveal it.
     if (!open) hljsPanel.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
   })
@@ -1386,6 +1408,9 @@ export function createSettingsPage(
     renderReloadOutcome(report)
     reloadPanel.classList.remove('hidden')
     reloadRow.chev.classList.add('rotate-90')
+    // Programmatic open pairs with the click handler's docked toggle —
+    // otherwise the 配置 row sits open with no highlight bar.
+    reloadRow.row.classList.add('docked')
     reloadPanel.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
   }
 
@@ -1400,6 +1425,7 @@ export function createSettingsPage(
   reloadRow.row.addEventListener('click', () => {
     const open = reloadPanel.classList.toggle('hidden')
     reloadRow.chev.classList.toggle('rotate-90', !open)
+    reloadRow.row.classList.toggle('docked', !open)
     if (!open) {
       void refreshReloadStatus()
       reloadPanel.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
@@ -2834,8 +2860,10 @@ export function createSettingsPage(
     btnRow(cancelBtn, saveBtn),
   )
 
-  frame.append(hdr, homeScreen, providersScreen, webScreen, webAddScreen, editScreen)
-  root.append(frame, toastEl)
+  // The toast anchors to the frame (its relative positioning context),
+  // not the root — a window-fixed toast overlapped the chat input bar.
+  frame.append(hdr, homeScreen, providersScreen, webScreen, webAddScreen, editScreen, toastEl)
+  root.append(frame)
 
   // --------------------------------------------------------------- screens
   const screenEls: Record<ScreenId, HTMLElement> = {
@@ -2989,7 +3017,36 @@ export function createSettingsPage(
         text: t('deleteProviderRow'),
         attrs: { 'data-delete-provider': '' },
       })
-      del.addEventListener('click', askDelete)
+      // Last-provider guard runs OUTSIDE the two-step helper, before any
+      // arming: it swallows the click the helper would arm on, so a vetoed
+      // tap toasts and leaves the row un-armed.
+      del.addEventListener('click', (ev) => {
+        if (payload.providers.length > 1) return
+        ev.stopImmediatePropagation()
+        toast(t('oneProviderRequired'))
+      })
+      // Two-tap confirm — replaces the app's only window.confirm: first
+      // tap arms (red + armed copy; the default-owner variant warns the
+      // default will break), a 5s timer disarms, the second tap executes.
+      // isDefault is computed at ARM time from the live name field.
+      twoStepConfirm(del, {
+        arm: () => {
+          const isDefault =
+            payload.default.provider !== '' && nameInput.value.trim() === payload.default.provider
+          del.style.color = '#f85149'
+          del.textContent = isDefault ? t('deleteArmDefault') : t('deleteArm')
+          del.setAttribute('aria-pressed', 'true')
+        },
+        disarm: () => {
+          del.style.color = ''
+          del.textContent = t('deleteProviderRow')
+          del.setAttribute('aria-pressed', 'false')
+        },
+        confirm: () => {
+          const next = payload.providers.filter((_, i) => i !== form.index)
+          void persist(next, t('deletedRestorable'))
+        },
+      })
       delZone.appendChild(del)
     }
     showScreen('edit')
@@ -3456,19 +3513,6 @@ export function createSettingsPage(
     else next[form.index] = edited
     void persist(next, t('savedBackedUp'))
   })
-
-  const askDelete = () => {
-    if (payload.providers.length <= 1) {
-      toast(t('oneProviderRequired'))
-      return
-    }
-    const isDefault =
-      payload.default.provider !== '' && nameInput.value.trim() === payload.default.provider
-    const msg = isDefault ? t('deleteDefaultConfirm') : t('deleteProviderConfirm')
-    if (!window.confirm(msg)) return
-    const next = payload.providers.filter((_, i) => i !== form.index)
-    void persist(next, t('deletedRestorable'))
-  }
 
   cancelBtn.addEventListener('click', () => showScreen('providers'))
   backBtn.addEventListener('click', () => {

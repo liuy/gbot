@@ -74,7 +74,7 @@ describe('desktop three-column shell CSS', () => {
 			).not.toBeNull()
 			expect(
 				css.match(
-					/\[data-sidebar\]\s*\.docked\s*\{[^}]*box-shadow:\s*inset 2px 0 0 var\(--color-blue\)/,
+					/\[data-sidebar\]\s*\.docked[^{]*\{[^}]*box-shadow:\s*inset 2px 0 0 var\(--color-blue\)/,
 				),
 			).not.toBeNull()
 		})

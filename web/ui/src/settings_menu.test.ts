@@ -375,7 +375,8 @@ describe('settings menu', () => {
       ['tools', 'TOOLS', 'toolsSection'],
     ] as const) {
       const row = rowOf(page, id)
-      expect(row.className).toBe('flex items-center gap-2 px-3.5 py-3 cursor-pointer select-none')
+      expect(row.tagName).toBe('BUTTON')
+      expect(row.className).toBe('menu-row w-full flex items-center gap-2 rounded-lg text-left px-3.5 py-3 cursor-pointer select-none hover:bg-ink3/30 focus-visible:bg-ink3/30 focus:outline-none')
       expect(row.hasAttribute('data-general-row')).toBe(false)
       expect(row.children[0].className).toBe('text-[13px] font-medium flex-1')
       expect(row.children[0].textContent).toBe(label)
@@ -435,7 +436,8 @@ describe('settings menu', () => {
     for (const [i, unit] of units.entries()) {
       expect(unit.className).toBe(wrap + (i === 0 ? '' : ' opacity-55'))
       const row = unit.children[0] as HTMLElement
-      expect(row.className).toBe('flex items-center gap-2 py-2.5 cursor-pointer select-none')
+      expect(row.tagName).toBe('BUTTON')
+      expect(row.className).toBe('menu-row w-full flex items-center gap-2 rounded-lg text-left py-2.5 cursor-pointer select-none hover:bg-ink3/30 focus-visible:bg-ink3/30 focus:outline-none')
       expect(row.children.length).toBe(3)
       expect(row.children[0].className).toBe('text-[13px] font-medium flex-1')
       expect(row.children[0].textContent).toBe(labels[i])
@@ -515,6 +517,8 @@ describe('settings menu', () => {
       expect(isHidden(panel)).toBe(false)
       expect(panel.className).toBe('px-3.5 pb-3')
       expect(chevOf(page, id).className).toBe(CHEV_OPEN)
+      // An open row rides the sidebar's .docked selection language.
+      expect(rowOf(page, id).classList.contains('docked')).toBe(true)
       // Opening reveals the panel like every other 配置 row.
       expect(spy).toHaveBeenCalledTimes(1)
       expect(spy.mock.instances[0]).toBe(panel)
@@ -526,6 +530,7 @@ describe('settings menu', () => {
       expect(isHidden(panel)).toBe(true)
       expect(panel.className).toBe('px-3.5 pb-3 hidden')
       expect(chevOf(page, id).className).toBe(CHEV_CLOSED)
+      expect(rowOf(page, id).classList.contains('docked')).toBe(false)
       expect(spy).not.toHaveBeenCalled()
     }
     // An empty plugins list leaves the open panel empty — no hint copy.
@@ -835,9 +840,12 @@ describe('settings menu', () => {
     expect(visibleScreens(page)).toEqual(['providers'])
     expect(puts()).toBe(putsBefore)
 
-    vi.stubGlobal('confirm', vi.fn(() => true))
+    // Two-tap confirm: first tap arms, second executes.
     q(page.root, '[data-provider-card]').click()
-    q(page.root, '[data-delete-provider]').click()
+    const del = q(page.root, '[data-delete-provider]')
+    del.click()
+    expect(del.textContent).toBe(t('deleteArm'))
+    del.click()
     await vi.waitFor(() => { expect(toastText(page)).toBe(t('deletedRestorable')) })
     expect(visibleScreens(page)).toEqual(['providers'])
     expect(valueOf(page, 'providers').textContent).toBe('2')
@@ -888,6 +896,30 @@ describe('settings menu', () => {
     expect(valueOf(page, 'plugins').textContent).toBe('2')
     expect(valueOf(page, 'desktop').textContent).toBe('2')
     expect(mock.mock.calls.length).toBe(before)
+  })
+
+  it('home menu and GENERAL rows are real buttons with the row hover token', async () => {
+    const page = await openPage(makeFetchHandler({ payload: PAYLOAD }), 2)
+    await flushMicrotasks()
+    const menuRows = page.root.querySelectorAll('[data-menu-row]')
+    expect(menuRows.length).toBe(6)
+    for (const r of menuRows) {
+      expect(r.tagName).toBe('BUTTON')
+      expect((r as HTMLButtonElement).type).toBe('button')
+      expect(r.className).toContain('hover:bg-ink3/30')
+    }
+    const generalRows = page.root.querySelectorAll('[data-general-row]')
+    expect(generalRows.length).toBe(5)
+    for (const r of generalRows) {
+      expect(r.tagName).toBe('BUTTON')
+      expect((r as HTMLButtonElement).type).toBe('button')
+      expect(r.className).toContain('hover:bg-ink3/30')
+    }
+    // The default-model rows share the row shell — same button idiom.
+    const defaultRow = (page.root.querySelector('[data-default-card]') as HTMLElement)
+      .firstElementChild as HTMLButtonElement
+    expect(defaultRow.tagName).toBe('BUTTON')
+    expect(defaultRow.className).toContain('hover:bg-ink3/30')
   })
 
   it('a language switch retranslates the menu row names and the collapsed panels copy', async () => {

@@ -33,6 +33,8 @@ export interface SidebarHandles {
   onOpenSettings: (handler: () => void) => void
   onOpen: (handler: () => void) => void
   setDesktop: (on: boolean) => void
+  // Esc layered close (chat.ts): true when a flyout was open and is now
+  // closed, false when there was nothing to close.
 }
 
 function formatRelativeTime(unixMs: number): string {
@@ -242,7 +244,8 @@ export function createSidebar(opts: { mainContent: HTMLElement }): SidebarHandle
     variant: 'ghost',
     size: 'auto',
     iconSize: 12,
-    className: 'p-1.5 -m-1.5',
+    // p-3 -m-3: 12+24=36px hit box (audit M19), footprint stays the glyph.
+    className: 'p-3 -m-3',
   })
   clearArtifactsBtn.setAttribute('data-clear-artifacts', '')
   const refreshArtifactsBtn = createIconButton({
@@ -251,7 +254,7 @@ export function createSidebar(opts: { mainContent: HTMLElement }): SidebarHandle
     variant: 'ghost',
     size: 'auto',
     iconSize: 12,
-    className: 'p-1.5 -m-1.5',
+    className: 'p-3 -m-3',
   })
   refreshArtifactsBtn.setAttribute('data-refresh-artifacts', '')
   refreshArtifactsBtn.addEventListener('click', () => {
@@ -445,11 +448,12 @@ export function createSidebar(opts: { mainContent: HTMLElement }): SidebarHandle
   let hoverInTimer: ReturnType<typeof setTimeout> | undefined
   let hoverOutTimer: ReturnType<typeof setTimeout> | undefined
 
-  const closeRailFlyout = () => {
-    if (flyoutSec === null) return
+  const closeRailFlyout = (): boolean => {
+    if (flyoutSec === null) return false
     flyoutSec = null
     railFlyout.classList.remove('open')
     for (const btn of Object.values(railBtnOf)) btn.classList.remove('open')
+    return true
   }
 
   const placeRailFlyout = (btn: HTMLButtonElement) => {
@@ -545,7 +549,14 @@ export function createSidebar(opts: { mainContent: HTMLElement }): SidebarHandle
     closeRailFlyout()
   })
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') closeRailFlyout()
+    // Consume the press when this listener is the one that closed the
+    // flyout: chat.ts's layered chain sits on the same node (document) and
+    // would otherwise see an already-empty flyout, fall through, and close
+    // the settings page in the same press. isConnected: a torn-down sidebar
+    // (detached root, leaked listener) must not consume the press meant for
+    // the live UI.
+    if (e.key === 'Escape' && closeRailFlyout() && railFlyout.isConnected)
+      e.stopImmediatePropagation()
   })
 
   const overlay = createNode('div', {
@@ -863,6 +874,9 @@ export function createSidebar(opts: { mainContent: HTMLElement }): SidebarHandle
         e.preventDefault()
         commit()
       } else if (e.key === 'Escape') {
+        // Cancel the rename only — chat.ts's unified Esc layered-close
+        // listener sits further up this event's bubble path.
+        e.stopPropagation()
         titleSpan.textContent = originalText
         input.replaceWith(titleSpan)
       }

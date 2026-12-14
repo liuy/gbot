@@ -139,7 +139,13 @@ export function openAvatarCropper(file: File): Promise<Blob | null> {
     let settled = false
     const onKey = (e: KeyboardEvent) => {
       if (isImeKeyEvent(e)) return
-      if (e.key === 'Escape') done(null)
+      if (e.key === 'Escape') {
+        // Consume the event: the cropper is the topmost layer (it opens over
+        // the settings page). The window-capture phase runs before the
+        // document-level layered listener in both real and synthetic presses.
+        e.stopImmediatePropagation()
+        done(null)
+      }
     }
     // v2 has no destroy(): disconnectedCallback unbinds the pointer/wheel/
     // action listeners, so removing the overlay is the complete teardown.
@@ -147,7 +153,7 @@ export function openAvatarCropper(file: File): Promise<Blob | null> {
       mask.remove()
       card.remove()
       URL.revokeObjectURL(url)
-      document.removeEventListener('keydown', onKey)
+      window.removeEventListener('keydown', onKey, true)
       settleActive = null
     }
     const done = (r: Blob | null) => {
@@ -163,7 +169,7 @@ export function openAvatarCropper(file: File): Promise<Blob | null> {
       reject(err)
     }
     settleActive = done
-    document.addEventListener('keydown', onKey)
+    window.addEventListener('keydown', onKey, true)
     mask.addEventListener('click', () => done(null))
     cancelBtn.addEventListener('click', () => done(null))
 

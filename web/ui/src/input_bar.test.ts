@@ -116,6 +116,16 @@ describe('createInputBar', () => {
     expect(ib.root.textContent).not.toContain('STOP')
   })
 
+  it('send and + buttons carry the 44px hit-area classes', () => {
+    const ib = mount()
+    const send = ib.root.querySelector('button[aria-label="Send"]') as HTMLButtonElement
+    expect(send.className).toContain('p-2.5')
+    expect(send.className).toContain('-m-2.5')
+    const plus = ib.root.querySelector('button[aria-label="Attach file"]') as HTMLButtonElement
+    expect(plus.className).toContain('p-2.5')
+    expect(plus.className).toContain('-m-2.5')
+  })
+
   it('streaming + typing text flips button from Stop to Send', () => {
     const ib = mount()
     ib.setStreaming(true)
