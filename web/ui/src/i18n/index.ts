@@ -51,6 +51,10 @@ let cur: Locale = 'en'
 
 export const setLocale = (l: Locale): void => {
   cur = l
+  // <html lang> must follow the UI language — screen-reader voice, the
+  // translate prompt, and CJK glyph selection all read it. documentElement
+  // exists in every environment this runs in (browser + jsdom).
+  document.documentElement.lang = l
 }
 
 export const currentLocale = (): Locale => cur

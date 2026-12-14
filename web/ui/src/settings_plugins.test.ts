@@ -61,7 +61,7 @@ const PLUGINS: SettingsPlugin[] = [
 ]
 
 const ITEM_NAME = 'font-mono text-[12px] font-semibold text-t1 opacity-80 break-all'
-const ITEM_DESC = 'text-t3 text-[11.5px] leading-[1.55]'
+const ITEM_DESC = 'text-t3 text-[11px] leading-[1.55]'
 
 interface PluginsMockOptions {
   plugins?: SettingsPlugin[]
@@ -214,7 +214,7 @@ describe('plugins section', () => {
     expect(ver.className).toBe('text-t3 text-[11px] font-normal ml-1.5')
     const desc = q(apps, '[data-plugin-desc]')
     expect(desc.textContent).toBe(APPS_DESC)
-    expect(desc.className).toBe('text-t3 text-[11.5px] leading-[1.5] mt-0.5 truncate')
+    expect(desc.className).toBe('text-t3 text-[11px] leading-[1.5] mt-0.5 truncate')
     // Scoped to the menu row: it is the only node carrying the anchor now
     // that the section label is gone.
     const label = q(q(page.root, '[data-menu-row="plugins"]'), '[data-i18n="pluginsSection"]')
@@ -404,7 +404,7 @@ describe('plugins section', () => {
     expect(head.className).toBe('flex items-center gap-1.5 py-[9px] cursor-pointer select-none')
     const label = q(head, '[data-i18n="pluginSecSkills"]')
     expect(label.textContent).toBe('Skills')
-    expect(label.className).toBe('text-[12.5px] text-t2')
+    expect(label.className).toBe('text-[12px] text-t2')
     expect(q(head, ':scope > span:nth-child(2)').className).toBe('text-t3 text-[11px]')
     const chev = head.lastElementChild as HTMLElement
     expect(chev.textContent).toBe('›')

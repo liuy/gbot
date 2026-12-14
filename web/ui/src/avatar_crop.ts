@@ -92,13 +92,13 @@ export function openAvatarCropper(file: File): Promise<Blob | null> {
     })
     const cancelBtn = createNode('button', {
       className:
-        'px-4 py-1.5 text-[12.5px] rounded-lg cursor-pointer border bg-ink3 text-t2 border-transparent',
+        'px-4 py-1.5 text-[12px] rounded-lg cursor-pointer border bg-ink3 text-t2 border-transparent',
       text: t('cancelBtn'),
       attrs: { 'data-avatar-crop-cancel': '' },
     })
     const confirmBtn = createNode('button', {
       className:
-        'px-4 py-1.5 text-[12.5px] rounded-lg cursor-pointer border text-blue border-blue/40 bg-blue/10',
+        'px-4 py-1.5 text-[12px] rounded-lg cursor-pointer border text-blue border-blue/40 bg-blue/10',
       text: t('avatarCropConfirm'),
       attrs: { 'data-avatar-crop-confirm': '' },
     })

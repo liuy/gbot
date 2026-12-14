@@ -961,7 +961,7 @@ export function createSettingsPage(
     })
     const removeBtn = createNode('button', {
       className:
-        'text-[11.5px] px-2.5 py-1 rounded-full border border-hairline bg-ink3 text-red cursor-pointer',
+        'text-[11px] px-2.5 py-1 rounded-full border border-hairline bg-ink3 text-red cursor-pointer',
       ...L('avatarRemove', { type: 'button', 'data-avatar-remove': who }),
     })
     // Success is silent — the rewrite IS the feedback (every holder with a
@@ -1210,14 +1210,14 @@ export function createSettingsPage(
     const key = RELOAD_STATE_KEY[state]
     if (state === 'builtin' || state === 'missing') {
       return createNode('span', {
-        className: 'ml-auto text-[11.5px] text-t3 whitespace-nowrap',
+        className: 'ml-auto text-[11px] text-t3 whitespace-nowrap',
         ...L(key, { 'data-reload-state-label': '' }),
       })
     }
     const stale = state === 'stale'
     const el = createElement(
       'span',
-      'ml-auto flex items-center gap-1.5 text-[11.5px] whitespace-nowrap ' + (stale ? 'text-amber' : 'text-t3'),
+      'ml-auto flex items-center gap-1.5 text-[11px] whitespace-nowrap ' + (stale ? 'text-amber' : 'text-t3'),
     )
     el.append(
       createElement('span', 'w-[6px] h-[6px] rounded-full flex-none ' + (stale ? 'bg-amber' : 'bg-green')),
@@ -1240,14 +1240,14 @@ export function createSettingsPage(
         createNode('span', { className: 'text-[12px] text-amber', text: s.name }),
         createNode('span', {
           className:
-            'text-[10.5px] text-t3 bg-ink3 border border-hairline rounded px-1.5 py-px whitespace-nowrap',
+            'text-[10px] text-t3 bg-ink3 border border-hairline rounded px-1.5 py-px whitespace-nowrap',
           ...L(RELOAD_SCOPE_KEY[s.scope], { 'data-reload-scope': '' }),
         }),
       )
       frag.append(line)
     }
     const summaryLine = (key: 'configSkillsUnchanged' | 'configSkillsSynced', n: number) => {
-      const el = createElement('div', 'text-[11.5px] text-t3 pt-1')
+      const el = createElement('div', 'text-[11px] text-t3 pt-1')
       el.setAttribute('data-skill-summary', '')
       el.setAttribute('data-i18n', key)
       el.setAttribute('data-i18n-arg', String(n))
@@ -1296,17 +1296,17 @@ export function createSettingsPage(
       row.title = s.paths.join('\n')
       const view = createNode('pre', {
         className:
-          'hidden mt-0.5 mb-2.5 bg-ink3 border border-hairline rounded-lg px-2.5 py-2 font-mono text-[11.5px] leading-relaxed text-t2 whitespace-pre-wrap break-words max-h-[200px] overflow-auto',
+          'hidden mt-0.5 mb-2.5 bg-ink3 border border-hairline rounded-lg px-2.5 py-2 font-mono text-[11px] leading-relaxed text-t2 whitespace-pre-wrap break-words max-h-[200px] overflow-auto',
         attrs: { 'data-reload-view': s.id },
       })
-      row.append(createNode('span', { className: 'font-mono text-[12.5px] text-t1', text: s.name }))
+      row.append(createNode('span', { className: 'font-mono text-[12px] text-t1', text: s.name }))
       // A cross-level row (skills) carries no scope: no chip at all, never an
       // empty one — the level rides on the delta entries inside the view.
       if (s.scope) {
         row.append(
           createNode('span', {
             className:
-              'text-[10.5px] text-t3 bg-ink3 border border-hairline rounded px-1.5 py-px whitespace-nowrap',
+              'text-[10px] text-t3 bg-ink3 border border-hairline rounded px-1.5 py-px whitespace-nowrap',
             ...L(RELOAD_SCOPE_KEY[s.scope], { 'data-reload-scope': '' }),
           }),
         )
@@ -1365,7 +1365,7 @@ export function createSettingsPage(
       row.setAttribute('data-config-file', '')
       row.setAttribute('data-config-file-status', f.status)
       const body = createElement('div', 'flex-1 min-w-0')
-      body.append(createNode('div', { className: 'font-mono text-[11.5px] text-t1 break-all', text: f.path }))
+      body.append(createNode('div', { className: 'font-mono text-[11px] text-t1 break-all', text: f.path }))
       if (f.errLine) {
         body.append(
           createNode('span', {
@@ -2088,7 +2088,7 @@ export function createSettingsPage(
 
     const body = createElement(
       'div',
-      'max-h-[280px] overflow-y-auto px-3.5 py-2 font-mono text-[10.5px] leading-relaxed text-t2',
+      'max-h-[280px] overflow-y-auto px-3.5 py-2 font-mono text-[10px] leading-relaxed text-t2',
     )
     body.setAttribute('data-applog-lines', '')
 
@@ -2473,7 +2473,7 @@ export function createSettingsPage(
       tile.append(
         createNode('div', { className: 'text-xs font-semibold mb-0.5', text: engine.name }),
         createNode('div', {
-          className: 'text-[9px] text-t3 font-mono',
+          className: 'text-[10px] text-t3 font-mono',
           text: dim ? t('webEngineAdded') : engine.sub ? t(engine.sub) : '',
         }),
       )
@@ -2531,7 +2531,7 @@ export function createSettingsPage(
   }
   const SVC_FALLBACK = { key: 'pluginSvcUnavailable' as StaticKey, glyph: '○', cls: 'text-t3' }
   const ITEM_NAME = 'font-mono text-[12px] font-semibold text-t1 opacity-80 break-all'
-  const ITEM_DESC = 'text-t3 text-[11.5px] leading-[1.55]'
+  const ITEM_DESC = 'text-t3 text-[11px] leading-[1.55]'
   let pluginsSeq = 0
   // The lazy update check's result: stale plugins as name → disk hash,
   // recomputed on every fresh plugin list (the check runs only when Settings
@@ -2572,7 +2572,7 @@ export function createSettingsPage(
       prow.setAttribute('data-plugin', p.name)
       if (p.enabled) prow.setAttribute('data-plugin-enabled', '')
       const titles = createElement('div', 'min-w-0')
-      const nameLine = createElement('div', 'text-[13.5px] font-semibold text-t1')
+      const nameLine = createElement('div', 'text-[13px] font-semibold text-t1')
       nameLine.append(p.displayName)
       if (p.version) {
         const ver = createNode('span', { className: 'text-t3 text-[11px] font-normal ml-1.5', text: 'v' + p.version })
@@ -2598,7 +2598,7 @@ export function createSettingsPage(
         })
         nameLine.append(upd)
       }
-      const desc = createNode('div', { className: 'text-t3 text-[11.5px] leading-[1.5] mt-0.5 truncate', text: p.description, attrs: { 'data-plugin-desc': '' } })
+      const desc = createNode('div', { className: 'text-t3 text-[11px] leading-[1.5] mt-0.5 truncate', text: p.description, attrs: { 'data-plugin-desc': '' } })
       titles.append(nameLine, desc)
       const sw = createNode('button', { className: 'plugin-switch' + (p.enabled ? ' on' : ''), attrs: { type: 'button', role: 'switch', 'aria-checked': String(p.enabled), 'aria-label': p.displayName, 'data-plugin-switch': '' } }) as HTMLButtonElement
       const chev = createNode('span', { className: 'text-t3 text-[15px] leading-none transition-transform', text: '›' })
@@ -2614,7 +2614,7 @@ export function createSettingsPage(
         const head = createElement('div', 'flex items-center gap-1.5 py-[9px] cursor-pointer select-none')
         head.setAttribute('data-plugin-section', p.name + ':' + sec.id)
         const headChev = createNode('span', { className: 'ml-auto text-t3 text-[15px] leading-none transition-transform', text: '›' })
-        head.append(createNode('span', { ...L(sec.key), className: 'text-[12.5px] text-t2' }), createNode('span', { className: 'text-t3 text-[11px]', text: String(sectionCount(p, sec.id)) }), headChev)
+        head.append(createNode('span', { ...L(sec.key), className: 'text-[12px] text-t2' }), createNode('span', { className: 'text-t3 text-[11px]', text: String(sectionCount(p, sec.id)) }), headChev)
         const secEl = createElement('div', 'border-t border-hairline')
         secEl.append(head, items)
         panel.append(secEl)
@@ -2717,7 +2717,7 @@ export function createSettingsPage(
     })
     tile.append(
       createNode('div', { className: 'text-xs font-semibold mb-0.5', text: p.name }),
-      createNode('div', { className: 'text-[9px] text-t3 font-mono', text: p.path }),
+      createNode('div', { className: 'text-[10px] text-t3 font-mono', text: p.path }),
     )
     tile.addEventListener('click', () => selectProto(p.id))
     protoSel.appendChild(tile)
@@ -3151,13 +3151,13 @@ export function createSettingsPage(
       mods.replaceChildren()
       const sorted = [...(m.input ?? [])].sort((a, b) => modalityRank(a) - modalityRank(b))
       for (const mod of sorted) {
-        mods.appendChild(createNode('span', { className: 'text-[9px] text-[#9D5CFF] bg-ink3 rounded px-1.5 py-0.5', text: mod }))
+        mods.appendChild(createNode('span', { className: 'text-[10px] text-[#9D5CFF] bg-ink3 rounded px-1.5 py-0.5', text: mod }))
       }
     }
     if (!isAudio) {
       renderMods()
       mrow.appendChild(mods)
-      mrow.appendChild(createNode('span', { className: 'text-[9px] text-t3 bg-ink3 rounded px-1.5 py-0.5', text: `${m.context ?? ''}` }))
+      mrow.appendChild(createNode('span', { className: 'text-[10px] text-t3 bg-ink3 rounded px-1.5 py-0.5', text: `${m.context ?? ''}` }))
     }
     // STT tag when this row IS the configured stt default (audio provider):
     // the one marker that says which voice model the mic actually uses.
@@ -3168,7 +3168,7 @@ export function createSettingsPage(
     ) {
       mrow.appendChild(
         createNode('span', {
-          className: 'text-[9px] text-[#7fd4ff] bg-blue/10 rounded-full px-1.5 py-0.5 font-semibold',
+          className: 'text-[10px] text-[#7fd4ff] bg-blue/10 rounded-full px-1.5 py-0.5 font-semibold',
           text: 'STT',
           attrs: { 'data-stt-badge': '' },
         }),
@@ -3181,7 +3181,7 @@ export function createSettingsPage(
     ) {
       mrow.appendChild(
         createNode('span', {
-          className: 'text-[9px] text-[#7fd4ff] bg-blue/10 rounded-full px-1.5 py-0.5 font-semibold',
+          className: 'text-[10px] text-[#7fd4ff] bg-blue/10 rounded-full px-1.5 py-0.5 font-semibold',
           text: 'TTS',
           attrs: { 'data-tts-badge': '' },
         }),

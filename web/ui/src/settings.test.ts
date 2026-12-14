@@ -2693,6 +2693,7 @@ describe('STT settings surface', () => {
     const page = await openPage(makeFetchHandler({ payload: STT_PAYLOAD }), STT_PAYLOAD)
     const protos = page.root.querySelectorAll('[data-proto]')
     expect(protos.length).toBe(4)
+    expect((protos[0] as HTMLElement).children[1].className).toBe('text-[10px] text-t3 font-mono')
     expect(page.root.querySelector('[data-proto="audio"]')!.textContent).toContain('OpenAI Audio API')
     const grid = (page.root.querySelector('[data-proto="audio"]') as HTMLElement).parentElement!
     expect(grid.className).toContain('grid-cols-2')
@@ -3066,6 +3067,9 @@ describe('avatar row', () => {
     // The remove click re-probes; flipping the mock to 404 makes the refresh
     // fall back to defaults.
     opts.avatarHead = 404
+    expect(
+      (page.root.querySelector('[data-avatar-remove="user"]') as HTMLElement).className,
+    ).toBe('text-[11px] px-2.5 py-1 rounded-full border border-hairline bg-ink3 text-red cursor-pointer')
     ;(page.root.querySelector('[data-avatar-remove="user"]') as HTMLElement).click()
 
     await vi.waitFor(() => {
@@ -5195,9 +5199,9 @@ describe('edit screen', () => {
     expect(mods.className).toBe('flex items-center gap-1')
     const chips = Array.from(mods.children) as HTMLElement[]
     expect(chips.map((c) => c.textContent)).toEqual(['text', 'image'])
-    expect(chips[0].className).toBe('text-[9px] text-[#9D5CFF] bg-ink3 rounded px-1.5 py-0.5')
+    expect(chips[0].className).toBe('text-[10px] text-[#9D5CFF] bg-ink3 rounded px-1.5 py-0.5')
     const ctx = rows[0].children[3] as HTMLElement
-    expect(ctx.className).toBe('text-[9px] text-t3 bg-ink3 rounded px-1.5 py-0.5')
+    expect(ctx.className).toBe('text-[10px] text-t3 bg-ink3 rounded px-1.5 py-0.5')
     expect(ctx.textContent).toBe('1M')
     // A model without context renders an empty counter, not "undefined".
     const ctx2 = rows[1].children[2] as HTMLElement
@@ -5281,7 +5285,7 @@ describe('edit screen', () => {
     const sttBadge = page.root.querySelector('[data-stt-badge]') as HTMLElement
     const ttsBadge = page.root.querySelector('[data-tts-badge]') as HTMLElement
     expect(sttBadge.textContent).toBe('STT')
-    expect(sttBadge.className).toBe('text-[9px] text-[#7fd4ff] bg-blue/10 rounded-full px-1.5 py-0.5 font-semibold')
+    expect(sttBadge.className).toBe('text-[10px] text-[#7fd4ff] bg-blue/10 rounded-full px-1.5 py-0.5 font-semibold')
     expect(sttBadge.getAttribute('data-stt-badge')).toBe('')
     expect(ttsBadge.textContent).toBe('TTS')
     expect(ttsBadge.getAttribute('data-tts-badge')).toBe('')
@@ -5440,6 +5444,8 @@ describe('web screen', () => {
       .nextElementSibling!.nextElementSibling as HTMLElement
     expect(addDel.textContent).toBe('✕')
     expect(addDel.getAttribute('aria-label')).toBe(t('clearKey'))
+    const webTile = page.root.querySelector('[data-web-tile]') as HTMLElement
+    expect(webTile.children[1].className).toBe('text-[10px] text-t3 font-mono')
   })
 })
 
@@ -6264,7 +6270,7 @@ describe('mutate round two', () => {
     expect(tabsRow.getAttribute('data-applog-tabs')).toBe('')
     expect((page.root.querySelector('[data-applog-copy]') as HTMLElement).getAttribute('data-applog-copy')).toBe('')
     expect(body0(page).className).toBe(
-      'max-h-[280px] overflow-y-auto px-3.5 py-2 font-mono text-[10.5px] leading-relaxed text-t2',
+      'max-h-[280px] overflow-y-auto px-3.5 py-2 font-mono text-[10px] leading-relaxed text-t2',
     )
     expect(body0(page).getAttribute('data-applog-lines')).toBe('')
   })
@@ -6392,7 +6398,7 @@ describe('mutate round two', () => {
     const bare = rows[1] as HTMLElement
     // Non-audio row: chev, name, mods, ctx — the ctx chip is the LAST span before delete.
     const ctx = bare.children[bare.children.length - 2] as HTMLElement
-    expect(ctx.className).toBe('text-[9px] text-t3 bg-ink3 rounded px-1.5 py-0.5')
+    expect(ctx.className).toBe('text-[10px] text-t3 bg-ink3 rounded px-1.5 py-0.5')
     expect(ctx.textContent).toBe('')
   })
 
@@ -6412,7 +6418,7 @@ describe('mutate round two', () => {
     expect(page.root.querySelector('[data-tts-badge]')).toBeNull()
     await openEdit(page, 1) // audiocpp — the real default owner
     const ttsBadge = page.root.querySelector('[data-tts-badge]') as HTMLElement
-    expect(ttsBadge.className).toBe('text-[9px] text-[#7fd4ff] bg-blue/10 rounded-full px-1.5 py-0.5 font-semibold')
+    expect(ttsBadge.className).toBe('text-[10px] text-[#7fd4ff] bg-blue/10 rounded-full px-1.5 py-0.5 font-semibold')
     expect(page.root.querySelectorAll('[data-stt-badge]').length).toBe(1)
     expect(page.root.querySelectorAll('[data-tts-badge]').length).toBe(1)
   })
@@ -6804,23 +6810,23 @@ describe('config files row', () => {
     expect(meta.getAttribute('data-i18n')).toBe('configStateSynced')
     const settingsRow = page.root.querySelector('[data-reload-file="settings_json"]') as HTMLElement
     expect((settingsRow.children[0] as HTMLElement).textContent).toBe('settings.json')
-    expect((settingsRow.children[0] as HTMLElement).className).toBe('font-mono text-[12.5px] text-t1')
+    expect((settingsRow.children[0] as HTMLElement).className).toBe('font-mono text-[12px] text-t1')
     expect(settingsRow.className).toBe('flex items-center gap-3 py-2.5 cursor-pointer select-none')
     expect((settingsRow.parentElement as HTMLElement).className).toBe('border-b border-hairline last:border-b-0')
     const chip = settingsRow.querySelector('[data-reload-scope=""]') as HTMLElement
     expect(chip.textContent).toBe('Global')
-    expect(chip.className).toBe('text-[10.5px] text-t3 bg-ink3 border border-hairline rounded px-1.5 py-px whitespace-nowrap')
+    expect(chip.className).toBe('text-[10px] text-t3 bg-ink3 border border-hairline rounded px-1.5 py-px whitespace-nowrap')
     expect(chip.getAttribute('data-i18n')).toBe('configScopeGlobal')
     expect(settingsRow.getAttribute('data-reload-state')).toBe('synced')
     expect(settingsRow.title).toBe('~/.gbot/settings.json')
     const syncedState = settingsRow.querySelector('span.ml-auto') as HTMLElement
-    expect(syncedState.className).toBe('ml-auto flex items-center gap-1.5 text-[11.5px] whitespace-nowrap text-t3')
+    expect(syncedState.className).toBe('ml-auto flex items-center gap-1.5 text-[11px] whitespace-nowrap text-t3')
     const systemRow = page.root.querySelector('[data-reload-file="system_md"]') as HTMLElement
     expect(systemRow.getAttribute('data-reload-state')).toBe('builtin')
     expect(systemRow.querySelector('.bg-green, .bg-amber')).toBe(null)
     const builtinLabel = systemRow.querySelector('[data-reload-state-label=""]') as HTMLElement
     expect(builtinLabel.textContent).toBe('Built-in')
-    expect(builtinLabel.className).toBe('ml-auto text-[11.5px] text-t3 whitespace-nowrap')
+    expect(builtinLabel.className).toBe('ml-auto text-[11px] text-t3 whitespace-nowrap')
     const dot = settingsRow.querySelector('span.bg-green') as HTMLElement
     expect(dot.className).toBe('w-[6px] h-[6px] rounded-full flex-none bg-green')
     // The outcome block ships hidden; only a reload response reveals it.
@@ -6848,7 +6854,7 @@ describe('config files row', () => {
       'w-[6px] h-[6px] rounded-full flex-none bg-amber',
     )
     expect((claudeRow.querySelector('span.ml-auto') as HTMLElement).className).toBe(
-      'ml-auto flex items-center gap-1.5 text-[11.5px] whitespace-nowrap text-amber',
+      'ml-auto flex items-center gap-1.5 text-[11px] whitespace-nowrap text-amber',
     )
     expect((claudeRow.querySelector('[data-reload-scope=""]') as HTMLElement).textContent).toBe('Project')
     expect(page.root.querySelector('[data-reload-file="agents_md_global"]')).toBe(null)

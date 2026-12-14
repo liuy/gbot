@@ -360,7 +360,7 @@ export function createInputBar(initial: {
     }
   }, true)
   const stopIcon =
-    '<span class="text-[8px] mono font-bold tracking-wide">STOP</span>'
+    '<span class="text-[10px] mono font-bold tracking-wide">STOP</span>'
 
   // Thinking-effort pill. Local state exists only for immediate visual
   // feedback on click; authority lives server-side and arrives via

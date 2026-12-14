@@ -101,6 +101,9 @@ describe('createInputBar', () => {
     expect(ib.root.textContent).toContain('STOP')
     const btn = ib.root.querySelector('button[aria-label="Stop"]')!
     expect(btn.classList.contains('pulse-blue')).toBe(true)
+    expect((btn.querySelector('span') as HTMLElement).className).toBe(
+      'text-[10px] mono font-bold tracking-wide',
+    )
   })
 
   it('setStreaming(false) reverts button to send state', () => {

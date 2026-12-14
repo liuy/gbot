@@ -406,7 +406,7 @@ describe('apps card ui', () => {
       expect(noauthGroup(m).className).toBe('mt-1.5 border-t border-hairline')
       expect(Array.from(noauthGroup(m).children).map((c) => c.tagName)).toEqual(['BUTTON', 'DIV'])
       expect(noauthHead(m).type).toBe('button')
-      expect(noauthHead(m).className).toBe('flex items-center gap-1.5 w-full px-3 py-2.5 text-t2 text-[12.5px] cursor-pointer select-none hover:bg-ink3/50')
+      expect(noauthHead(m).className).toBe('flex items-center gap-1.5 w-full px-3 py-2.5 text-t2 text-[12px] cursor-pointer select-none hover:bg-ink3/50')
       expect(Array.from(noauthHead(m).children).map((c) => c.tagName)).toEqual(['SPAN', 'SPAN', 'svg'])
       expect(noauthHead(m).children[0].textContent).toBe('No login needed')
       expect(noauthCount(m)).toBe('1')

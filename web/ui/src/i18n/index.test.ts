@@ -499,3 +499,14 @@ describe('locale template pins — task panel entries', () => {
     expect(t('taskRunning')).toBe('執行中')
   })
 })
+
+describe('document lang follows the UI locale', () => {
+  it('setLocale syncs <html lang> so screen readers and font selection follow the UI language', () => {
+    setLocale('en')
+    expect(document.documentElement.lang).toBe('en')
+    setLocale('zh')
+    expect(document.documentElement.lang).toBe('zh')
+    setLocale('zh-TW')
+    expect(document.documentElement.lang).toBe('zh-TW')
+  })
+})

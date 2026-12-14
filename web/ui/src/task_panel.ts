@@ -140,7 +140,7 @@ export function createTaskPanel(opts?: Partial<TaskPanelOptions>): TaskPanelHand
       subject.className += ' text-t2/70'
       subject.textContent = task.subject
       if (task.blockedBy && task.blockedBy.length > 0) {
-        const bl = createElement('span', 'mono text-[9px] text-t3')
+        const bl = createElement('span', 'mono text-[10px] text-t3')
         bl.textContent = t('taskBlockedBy')(task.blockedBy.join(', '))
         row.append(icon, subject, bl)
       } else {
