@@ -1042,7 +1042,7 @@ describe('Header model picker list', () => {
     const children = list(panel).children
     expect(children.length).toBe(5)
     expect(children[0].textContent).toBe('openai')
-    expect(children[0].className).toBe('px-3 pt-2 pb-1 mono text-[13px] text-t3 uppercase tracking-wider')
+    expect(children[0].className).toBe('px-3 pt-2 pb-1 text-[13px] text-t3 uppercase tracking-wider')
     expect(children[3].textContent).toBe('anthropic')
   })
 

@@ -83,7 +83,7 @@ function createModelPicker(
     for (const entry of filtered) {
       if (entry.provider !== lastProvider) {
         lastProvider = entry.provider
-        const header = createElement('div', 'px-3 pt-2 pb-1 mono text-[13px] text-t3 uppercase tracking-wider')
+        const header = createElement('div', 'px-3 pt-2 pb-1 text-[13px] text-t3 uppercase tracking-wider')
         header.textContent = entry.provider
         listContainer.appendChild(header)
       }
