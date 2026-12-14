@@ -83,6 +83,13 @@ body {
   background: var(--color-card);
   backdrop-filter: blur(4px);
 }
+/* Custom class used by 17 call sites (header/input_bar/task_panel/jobs_render):
+   numbers and code tokens must render monospace. Before 2026-12-14 this class
+   had NO definition — every site silently rendered proportional. Keep it as an
+   alias of the font-mono stack; the custom-class gate test enforces it. */
+@utility mono {
+  font-family: var(--font-mono);
+}
 
 .scroll-ring { opacity: 0.15; }
 .diff-add { background: rgba(61,214,140,0.1); margin-top: 0; }
