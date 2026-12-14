@@ -494,7 +494,8 @@ describe('chat desktop shell (integration)', () => {
     ;(h.chat.root.querySelector('[data-plugin-row="terminal"]') as HTMLElement).click()
     expect(navFolded(h.chat)).toBe(true)
     const rail = h.chat.root.querySelector('[data-sidebar-mini]') as HTMLElement
-    expect(rail.querySelectorAll('button').length).toBe(5)
+    // New-session slot + four section shortcuts + the gear.
+    expect(rail.querySelectorAll('button').length).toBe(6)
     expect(rail.querySelector('[data-rail-expand]')).toBeNull()
     expect(h.chat.root.querySelectorAll('button[aria-label="Menu"]').length).toBe(1)
     ;(h.chat.root.querySelector('button[aria-label="Menu"]') as HTMLElement).click()

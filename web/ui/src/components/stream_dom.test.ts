@@ -23,7 +23,9 @@ import {
   setToolBodyVisible,
   appendToolBrief,
   finishThinking,
+  refreshThinkingLabel,
 } from './stream_dom'
+import { setLocale } from '../i18n'
 import { stopStatusSweep } from './status_sweep'
 
 function newParent(): HTMLElement {
@@ -121,6 +123,22 @@ describe('appendThinkingBlock', () => {
     expect(p.tagName).toBe('P')
     expect(labelEl.textContent).toContain('Thinking')
     expect(parent.querySelector('p')).toBe(p)
+  })
+
+  it('label copy follows the locale (zh: 思考中 active / 思考了 finished)', () => {
+    setLocale('zh')
+    try {
+      const parent = newParent()
+      const startedAt = Date.now() - 3000
+      const { p, labelEl } = appendThinkingBlock(parent, startedAt)
+      expect(labelEl.textContent).toBe('思考中（0s）')
+      refreshThinkingLabel(labelEl, startedAt)
+      expect(labelEl.textContent).toBe('思考中（3s）')
+      finishThinking(p, labelEl, 5_000_000_000)
+      expect(labelEl.textContent).toBe('思考了 5s')
+    } finally {
+      setLocale('en')
+    }
   })
 
   it('auto-expanded by default; clicking header collapses the <p>', () => {

@@ -2,6 +2,7 @@
 // legacy textarea + execCommand path when non-secure context or old browsers.
 import { createNode } from '../dom'
 import { createIconButton } from '../buttons'
+import { t } from '../i18n'
 
 export async function copyText(text: string): Promise<void> {
   if (navigator.clipboard?.writeText) {
@@ -29,7 +30,7 @@ const RESET_MS = 1500
 export function createCopyButton(getText: () => string): HTMLButtonElement {
   return createIconButton({
     icon: 'copy',
-    label: 'Copy',
+    label: t('copy'),
     size: 'sm',
     variant: 'ghost',
     iconSize: 14,

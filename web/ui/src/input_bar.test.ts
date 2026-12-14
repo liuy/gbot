@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import { createInputBar } from './input_bar'
+import { setLocale } from './i18n'
 
 afterEach(() => {
   document.body.innerHTML = ''
@@ -90,20 +91,84 @@ function cancelableKeydown(el: HTMLElement, key: string, init: KeyboardEventInit
 }
 
 describe('createInputBar', () => {
-  it('renders textarea placeholder Sup?', () => {
+  it('textarea ships without placeholder copy', () => {
     const ib = mount()
-    expect(ib.textarea.placeholder).toBe('Sup?')
+    expect(ib.textarea.placeholder).toBe('')
+  })
+
+  it('icon-button labels follow the locale', () => {
+    const ib = mount()
+    const en = (l: string) => ib.root.querySelector(`button[aria-label="${l}"]`)
+    expect(en('Attach file')).toBeTruthy()
+    expect(en('Send')).toBeTruthy()
+    expect(en('Voice input')).toBeTruthy()
+    // Camera/Image/File ride the attach popup — body-level, revealed on open.
+    ib.root.querySelector<HTMLButtonElement>('button[aria-label="Attach file"]')!.click()
+    const enPanel = (l: string) => document.body.querySelector(`button[aria-label="${l}"]`)
+    expect(enPanel('Camera')).toBeTruthy()
+    expect(enPanel('Image')).toBeTruthy()
+    expect(enPanel('File')).toBeTruthy()
+    setLocale('zh')
+    try {
+      // The en pass left its body-level attach panel behind — drop it so the
+      // zh queries below cannot hit the stale 'Attach file' button.
+      document.body.innerHTML = ''
+      const ib2 = mount()
+      const zh = (l: string) => ib2.root.querySelector(`button[aria-label="${l}"]`)
+      expect(zh('添加附件')).toBeTruthy()
+      expect(zh('发送')).toBeTruthy()
+      expect(zh('语音输入')).toBeTruthy()
+      ib2.root.querySelector<HTMLButtonElement>('button[aria-label="添加附件"]')!.click()
+      const zhPanel = (l: string) => document.body.querySelector(`button[aria-label="${l}"]`)
+      expect(zhPanel('相机')).toBeTruthy()
+      expect(zhPanel('图片')).toBeTruthy()
+      expect(zhPanel('文件')).toBeTruthy()
+      expect(zhPanel('Attach file')).toBeNull()
+    } finally {
+      setLocale('en')
+    }
+  })
+
+  it('chip retry/remove labels follow the locale', () => {
+    const ib = mount()
+    const file = new File(['x'], 'a.txt', { type: 'text/plain' })
+    dropFiles(ib, [file])
+    expect(ib.root.querySelector('button[aria-label="Remove attachment"]')).toBeTruthy()
+    setLocale('zh')
+    try {
+      const ib2 = mount()
+      dropFiles(ib2, [new File(['x'], 'a.txt', { type: 'text/plain' })])
+      expect(ib2.root.querySelector('button[aria-label="移除附件"]')).toBeTruthy()
+    } finally {
+      setLocale('en')
+    }
   })
 
   it('setStreaming(true) shows STOP button', () => {
     const ib = mount()
     ib.setStreaming(true)
     expect(ib.root.textContent).toContain('STOP')
-    const btn = ib.root.querySelector('button[aria-label="Stop"]')!
+    const btn = ib.root.querySelector('button[aria-label="STOP"]')!
     expect(btn.classList.contains('pulse-blue')).toBe(true)
     expect((btn.querySelector('span') as HTMLElement).className).toBe(
       'text-[10px] mono font-bold tracking-wide',
     )
+  })
+
+  it('STOP caption and aria-label follow the locale', () => {
+    const ib = mount()
+    ib.setStreaming(true)
+    expect(ib.root.textContent).toContain('STOP')
+    expect(ib.root.querySelector('button[aria-label="STOP"]')).toBeTruthy()
+    setLocale('zh')
+    try {
+      ib.setStreaming(true)
+      expect(ib.root.textContent).toContain('停止')
+      expect(ib.root.textContent).not.toContain('STOP')
+      expect(ib.root.querySelector('button[aria-label="停止"]')).toBeTruthy()
+    } finally {
+      setLocale('en')
+    }
   })
 
   it('setStreaming(false) reverts button to send state', () => {
@@ -130,14 +195,14 @@ describe('createInputBar', () => {
     const ib = mount()
     ib.setStreaming(true)
     // Initially empty input → Stop button
-    expect(ib.root.querySelector('button[aria-label="Stop"]')).toBeTruthy()
+    expect(ib.root.querySelector('button[aria-label="STOP"]')).toBeTruthy()
     // User types → button must flip to Send
     ib.textarea.value = 'follow-up question'
     ib.textarea.dispatchEvent(new Event('input', { bubbles: true }))
     const sendBtn = ib.root.querySelector('button[aria-label="Send"]')
     expect(sendBtn).toBeTruthy()
     expect(sendBtn!.classList.contains('pulse-blue')).toBe(false)
-    expect(ib.root.querySelector('button[aria-label="Stop"]')).toBeNull()
+    expect(ib.root.querySelector('button[aria-label="STOP"]')).toBeNull()
   })
 
   it('streaming + clear text reverts button from Send back to Stop', () => {
@@ -149,7 +214,7 @@ describe('createInputBar', () => {
     // Clear the text → button flips back to Stop
     ib.textarea.value = ''
     ib.textarea.dispatchEvent(new Event('input', { bubbles: true }))
-    expect(ib.root.querySelector('button[aria-label="Stop"]')).toBeTruthy()
+    expect(ib.root.querySelector('button[aria-label="STOP"]')).toBeTruthy()
     expect(ib.root.querySelector('button[aria-label="Send"]')).toBeNull()
   })
 
@@ -317,7 +382,7 @@ describe('createInputBar', () => {
     const spy = vi.fn()
     ib.onStop(spy)
     ib.setStreaming(true)
-    const stopBtn = ib.root.querySelector('button[aria-label="Stop"]')!
+    const stopBtn = ib.root.querySelector('button[aria-label="STOP"]')!
     stopBtn.click()
     expect(spy).toHaveBeenCalledOnce()
   })
@@ -1185,7 +1250,7 @@ describe('input bar mutation kills: send click routing and history picker gating
     ib.setStreaming(true)
     // Whitespace without an input event keeps the STOP affordance mounted.
     ib.textarea.value = '   '
-    const stopBtn = ib.root.querySelector('button[aria-label="Stop"]') as HTMLButtonElement
+    const stopBtn = ib.root.querySelector('button[aria-label="STOP"]') as HTMLButtonElement
     stopBtn.click()
     expect(stopSpy).toHaveBeenCalledTimes(1)
     expect(sendSpy).not.toHaveBeenCalled()
@@ -1194,7 +1259,7 @@ describe('input bar mutation kills: send click routing and history picker gating
   it('the STOP click preventDefaults the event', () => {
     const ib = mount()
     ib.setStreaming(true)
-    const btn = ib.root.querySelector('button[aria-label="Stop"]') as HTMLButtonElement
+    const btn = ib.root.querySelector('button[aria-label="STOP"]') as HTMLButtonElement
     const ev = new MouseEvent('click', { bubbles: true, cancelable: true })
     btn.dispatchEvent(ev)
     expect(ev.defaultPrevented).toBe(true)

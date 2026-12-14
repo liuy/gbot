@@ -305,7 +305,7 @@ export function createVNCSheet(opts: { onSelfClose?: () => void } = {}): VNCShee
   }
   const kbdToast = createElement(
     'div',
-    'fixed left-1/2 -translate-x-1/2 bottom-24 z-[70] rounded-full bg-ink3 border border-hairline px-4 py-1.5 text-[12px] text-t2 shadow-lg opacity-0 transition-opacity duration-300 pointer-events-none',
+    'fixed left-1/2 -translate-x-1/2 bottom-24 z-[70] rounded-full bg-ink3 border border-hairline px-4 py-1.5 text-[12px] text-t2 shadow-[var(--shadow-popover)] opacity-0 transition-opacity duration-300 pointer-events-none',
   )
   kbdToast.setAttribute('data-vnc-toast', '')
   sheet.append(kbdToast)

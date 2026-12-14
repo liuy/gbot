@@ -107,7 +107,7 @@ describe('stream_dom className snapshot guards', () => {
       expect(nameEl.className).toBe("font-mono text-sm text-blue break-all")
       expect(summaryEl.className).toBe('text-sm text-t2 font-light break-all whitespace-pre-wrap')
       expect(h.durEl.className).toBe('font-mono text-xs text-blue')
-      expect(h.body.className).toBe('md-body ml-6 font-mono text-sm leading-relaxed text-t2 overflow-x-auto break-words hidden')
+      expect(h.body.className).toBe('md-body ml-6 font-mono text-sm leading-relaxed text-t2 overflow-x-auto hidden')
       expect(h.childrenContainer.className).toBe('ml-6 mt-1 space-y-1 border-l border-t3/30 pl-2 hidden')
     })
   })
@@ -300,27 +300,27 @@ describe('task_panel.ts className snapshot guards', () => {
 describe('utils.ts className snapshot guards', () => {
   it('createPopupPanel (top, no class) matches current literal', () => {
     const panel = createPopupPanel()
-    expect(panel.className).toBe('bg-ink2/75 backdrop-blur-[20px] backdrop-saturate-[1.5] border border-hairline rounded-xl shadow-2xl modal-enter z-40 hidden w-[90vw] max-w-sm fixed left-1/2 -translate-x-1/2 top-[calc(env(safe-area-inset-top,0px)+3rem)]')
+    expect(panel.className).toBe('bg-ink2/75 backdrop-blur-[20px] backdrop-saturate-[1.5] border border-hairline rounded-[var(--radius-popover)] shadow-[var(--shadow-popover)] modal-enter z-40 hidden w-[90vw] max-w-sm fixed left-1/2 -translate-x-1/2 top-[calc(env(safe-area-inset-top,0px)+3rem)]')
   })
 
   it('createPopupPanel (bottom, no class) matches current literal', () => {
     const panel = createPopupPanel({ bottom: true })
-    expect(panel.className).toBe('bg-ink2/75 backdrop-blur-[20px] backdrop-saturate-[1.5] border border-hairline rounded-xl shadow-2xl modal-enter z-40 hidden w-[90vw] max-w-sm fixed left-1/2 -translate-x-1/2 bottom-20')
+    expect(panel.className).toBe('bg-ink2/75 backdrop-blur-[20px] backdrop-saturate-[1.5] border border-hairline rounded-[var(--radius-popover)] shadow-[var(--shadow-popover)] modal-enter z-40 hidden w-[90vw] max-w-sm fixed left-1/2 -translate-x-1/2 bottom-20')
   })
 
   it('createPopupPanel (bottom, className) — tailwind-merge drops left-1/2 -translate-x-1/2', () => {
     const panel = createPopupPanel({ bottom: true, className: 'right-5 left-auto translate-x-0' })
-    expect(panel.className).toBe('bg-ink2/75 backdrop-blur-[20px] backdrop-saturate-[1.5] border border-hairline rounded-xl shadow-2xl modal-enter z-40 hidden w-[90vw] max-w-sm fixed bottom-20 right-5 left-auto translate-x-0')
+    expect(panel.className).toBe('bg-ink2/75 backdrop-blur-[20px] backdrop-saturate-[1.5] border border-hairline rounded-[var(--radius-popover)] shadow-[var(--shadow-popover)] modal-enter z-40 hidden w-[90vw] max-w-sm fixed bottom-20 right-5 left-auto translate-x-0')
   })
 
   it('createAnchoredPopup (no class) matches current literal', () => {
     const panel = createAnchoredPopup()
-    expect(panel.className).toBe('fixed hidden z-40 bg-ink2/75 backdrop-blur-[20px] backdrop-saturate-[1.5] border border-hairline rounded-xl shadow-2xl')
+    expect(panel.className).toBe('fixed hidden z-40 bg-ink2/75 backdrop-blur-[20px] backdrop-saturate-[1.5] border border-hairline rounded-[var(--radius-popover)] shadow-[var(--shadow-popover)]')
   })
 
   it('createAnchoredPopup (with class) matches current literal', () => {
     const panel = createAnchoredPopup('extra-class')
-    expect(panel.className).toBe('fixed hidden z-40 bg-ink2/75 backdrop-blur-[20px] backdrop-saturate-[1.5] border border-hairline rounded-xl shadow-2xl extra-class')
+    expect(panel.className).toBe('fixed hidden z-40 bg-ink2/75 backdrop-blur-[20px] backdrop-saturate-[1.5] border border-hairline rounded-[var(--radius-popover)] shadow-[var(--shadow-popover)] extra-class')
   })
 })
 

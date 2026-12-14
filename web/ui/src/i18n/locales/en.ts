@@ -11,8 +11,6 @@
 //   - glyphs and data strings (› ✕ … ✓ …ms ✗ …)
 //   - locale endonyms English/简体中文/繁體中文 (each locale file's endonym export)
 //   - the sidebar "Artifacts" heading and the builtin game name
-//   - sidebar formatRelativeTime's compact units (now/30s/5m/1h/3mo —
-//     data strings, like the …ms glyph above)
 //   - interpolation data fallbacks 'provider' and 'error' passed from
 //     settings.ts call sites (not UI copy)
 
@@ -294,6 +292,20 @@ export const dict = {
   shareDlCancel: 'Cancel',
   artifactDownload: 'Download',
   artifactClose: 'Close',
+
+  thoughtFor: (s: string) => `Thought for ${s}`,
+  thinking: (s: string) => `Thinking (${s})`,
+  attachFile: 'Attach file',
+  camera: 'Camera',
+  image: 'Image',
+  file: 'File',
+  send: 'Send',
+  voiceInput: 'Voice input',
+  copy: 'Copy',
+  retryUpload: 'Retry upload',
+  removeAttachment: 'Remove attachment',
+  // Matches the visible STOP caption — aria-label must mirror rendered text.
+  stop: 'STOP',
 } as const
 
 export const endonym = 'English'

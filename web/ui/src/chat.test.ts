@@ -8895,6 +8895,25 @@ describe('chat mutation kills: final residuals', () => {
     expect(label.textContent).toBe('Thought for 5s')
   })
 
+  it('the thought label follows the locale through the chat pipeline (zh)', () => {
+    vi.useFakeTimers()
+    setLocale('zh')
+    try {
+      mount()
+      dispatch({ type: 'connect_status', connected: true })
+      page0([{
+        kind: 'thinking', id: '', text: '冻结推理', durationNs: 5_000_000_000,
+        active: true, startedAt: Date.now() - 1000,
+      }], true)
+      dispatchEvents([{ type: 'query_end' }])
+      const label = Array.from(document.querySelectorAll('.text-amber'))
+        .find((el) => (el.textContent ?? '').startsWith('思考了 ')) as HTMLElement
+      expect(label.textContent).toBe('思考了 5s')
+    } finally {
+      setLocale('en')
+    }
+  })
+
   it('an error after the turn closed opens a fresh assistant shell and disarms STOP', () => {
     mount()
     dispatch({ type: 'connect_status', connected: true })

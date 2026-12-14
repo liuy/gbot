@@ -10,6 +10,7 @@ import { formatDurationNs, formatTokenCount, summarize } from '../utils'
 import { renderToolOutput } from '../tool_render'
 import { renderMarkdown } from '../markdown'
 import { morphHtml } from '../morph'
+import { t } from '../i18n'
 import hljs from 'highlight.js'
 import {
   toolHeaderBtn,
@@ -235,7 +236,7 @@ export function appendThinkingBlock(
   header.appendChild(prefix)
 
   const labelEl = createElement('span', thinkingLabel())
-  labelEl.textContent = `Thinking (${formatDurationNs(0)})`
+  labelEl.textContent = t('thinking')(formatDurationNs(0))
   header.appendChild(labelEl)
 
   wrap.appendChild(header)
@@ -314,7 +315,7 @@ function appendThinkingTail(p: HTMLParagraphElement, text: string): void {
 
 export function refreshThinkingLabel(labelEl: HTMLSpanElement, startedAt: number): void {
   const seconds = (Date.now() - startedAt) / 1000
-  labelEl.textContent = `Thinking (${formatDurationNs(seconds * 1e9)})`
+  labelEl.textContent = t('thinking')(formatDurationNs(seconds * 1e9))
 }
 
 export function finishThinking(
@@ -322,7 +323,7 @@ export function finishThinking(
   labelEl: HTMLSpanElement,
   durationNs: number,
 ): void {
-  labelEl.textContent = `Thought for ${formatDurationNs(durationNs)}`
+  labelEl.textContent = t('thoughtFor')(formatDurationNs(durationNs))
   // Only the glyph carries the heartbeat in a thinking block; the dot is
   // a separate concern handled by finishTool.
   const glyph = labelEl.parentElement?.querySelector('.heartbeat')

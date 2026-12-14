@@ -5,7 +5,7 @@ import { bindLongPress, isImeKeyEvent } from './utils'
 import { createElement, createNode } from './dom'
 import { createIconButton } from './buttons'
 import { renderIcon, type IconName } from './icons'
-import { t, type StaticKey } from './i18n'
+import { t, currentLocale, type StaticKey } from './i18n'
 
 export interface SidebarHandles {
   root: HTMLElement
@@ -37,20 +37,31 @@ export interface SidebarHandles {
   // closed, false when there was nothing to close.
 }
 
+// Compact relative-time unit suffixes per locale family, read at call time
+// so callers keep the plain (unixMs) signature. en keeps the historical
+// short units; zh/zh-TW use native unit chars. An unknown stem falls back
+// to the en row (same rule as t()'s en fallback).
+const REL_UNITS: Record<string, Record<string, string>> = {
+  en: { now: 'now', s: 's', m: 'm', h: 'h', d: 'd', mo: 'mo', y: 'y' },
+  zh: { now: '现在', s: '秒', m: '分', h: '小时', d: '天', mo: '个月', y: '年' },
+  'zh-TW': { now: '現在', s: '秒', m: '分', h: '小時', d: '天', mo: '個月', y: '年' },
+}
+
 function formatRelativeTime(unixMs: number): string {
+  const u = REL_UNITS[currentLocale()] ?? REL_UNITS.en
   const diffMs = Date.now() - unixMs
-  if (diffMs < 0) return 'now'
+  if (diffMs < 0) return u.now
   const sec = Math.floor(diffMs / 1000)
-  if (sec < 60) return sec + 's'
+  if (sec < 60) return sec + u.s
   const min = Math.floor(sec / 60)
-  if (min < 60) return min + 'm'
+  if (min < 60) return min + u.m
   const hr = Math.floor(min / 60)
-  if (hr < 24) return hr + 'h'
+  if (hr < 24) return hr + u.h
   const day = Math.floor(hr / 24)
-  if (day < 30) return day + 'd'
+  if (day < 30) return day + u.d
   const mon = Math.floor(day / 30)
-  if (mon < 12) return mon + 'mo'
-  return Math.floor(mon / 12) + 'y'
+  if (mon < 12) return mon + u.mo
+  return Math.floor(mon / 12) + u.y
 }
 
 // Builtin games render as a persistent group above Artifacts: they launch the

@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { renderStreamBlock, type LiveStreamSink } from './stream_blocks'
+import { setLocale } from '../i18n'
 import type { Block } from '../model'
 
 function toolBlock(id: string, name: string, over: Partial<Extract<Block, { kind: 'tool' }>> = {}): Block {
@@ -35,6 +36,20 @@ describe('renderStreamBlock — pure rendering (no sink)', () => {
     const divs = parent.querySelectorAll('.md-body')
     expect(divs).toHaveLength(1)
     expect(divs[0].innerHTML).toContain('<strong>bold</strong>')
+  })
+
+  it('code copy buttons carry the localized Copy label', () => {
+    const parent = mount()
+    renderStreamBlock(parent, { kind: 'text', id: '', text: '```js\nconst a = 1\n```' }, null, null)
+    expect(parent.querySelector('.copy-btn')!.getAttribute('aria-label')).toBe('Copy')
+    setLocale('zh')
+    try {
+      const zh = mount()
+      renderStreamBlock(zh, { kind: 'text', id: '', text: '```js\nconst a = 1\n```' }, null, null)
+      expect(zh.querySelector('.copy-btn')!.getAttribute('aria-label')).toBe('复制')
+    } finally {
+      setLocale('en')
+    }
   })
 
   it('renders a done thinking block labeled with its duration and a collapsed paragraph', () => {

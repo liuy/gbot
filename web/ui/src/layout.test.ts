@@ -220,3 +220,65 @@ describe('one 44px bar standard', () => {
 		expect(m![1]).toContain('animation: none')
 	})
 })
+
+// ── M10: elevation tokens ───────────────────────────────────────────────────
+describe('elevation tokens', () => {
+	it('defines the two shadow tiers and the popover radius in :root', () => {
+		expect(css.match(/--shadow-popover:\s*0 8px 24px rgba\(0,\s*0,\s*0,\s*0?\.35\)/)).not.toBeNull()
+		expect(css.match(/--shadow-modal:\s*0 16px 48px rgba\(0,\s*0,\s*0,\s*0?\.4\)/)).not.toBeNull()
+		expect(css.match(/--radius-popover:\s*12px/)).not.toBeNull()
+	})
+
+	it('ad-hoc shadows are gone from the stylesheet', () => {
+		expect(css).not.toContain('0 14px 40px')
+		expect(css).not.toContain('0 20px 56px')
+		expect(css).not.toContain('0 12px 32px')
+	})
+
+	it('flyout and share surfaces reference the tokens', () => {
+		expect(css).toContain('box-shadow: var(--shadow-popover)')
+		expect(css).toContain('box-shadow: var(--shadow-modal)')
+		expect(css).toContain('border-radius: var(--radius-popover)')
+	})
+})
+
+// ── M1: tertiary text must clear WCAG AA on the page background ────────────
+describe('--color-t3 contrast', () => {
+	const lin = (v: number) => (v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4))
+	const lum = (hex: string) => {
+		const c = hex.replace('#', '')
+		const [r, g, b] = [0, 2, 4].map((i) => lin(parseInt(c.slice(i, i + 2), 16) / 255))
+		return 0.2126 * r + 0.7152 * g + 0.0722 * b
+	}
+	const ratio = (a: string, b: string) => {
+		const [l1, l2] = [lum(a), lum(b)].sort((x, y) => y - x)
+		return (l1 + 0.05) / (l2 + 0.05)
+	}
+	const t3Of = (block: string) => {
+		const m = css.match(new RegExp(block.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '[^}]*--color-t3:\\s*(#[0-9A-Fa-f]{6})'))
+		expect(m, `no --color-t3 found in ${block}`).not.toBeNull()
+		return m![1]
+	}
+
+	it('dark t3 clears 4.5:1 on the dark page background', () => {
+		expect(ratio(t3Of('@theme'), '#0B0F17')).toBeGreaterThanOrEqual(4.5)
+	})
+
+	it('light t3 clears 4.5:1 on the light page background', () => {
+		expect(ratio(t3Of('[data-theme="light"]'), '#FAFAFA')).toBeGreaterThanOrEqual(4.5)
+	})
+})
+
+// ── M11: tool bodies share the fenced-block overflow pattern (scroll, never
+//    break identifiers mid-token) ────────────────────────────────────────────
+describe('tool-body line strategy', () => {
+	const recipes = fs.readFileSync(path.resolve(__dirname, 'styles/recipes.ts'), 'utf-8')
+
+	it('the tool-body class scrolls horizontally and carries no word-breaker', () => {
+		const m = recipes.match(/export const toolBody = tv\(\{\s*base:\s*'([^']*)'/)
+		expect(m).not.toBeNull()
+		const cls = m![1]
+		expect(cls).toContain('overflow-x-auto')
+		expect(cls).not.toMatch(/break-(all|words)/)
+	})
+})

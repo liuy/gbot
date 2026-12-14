@@ -18,7 +18,9 @@
   --color-glass-solid: rgba(12, 16, 24, 0.92);
   --color-t1: #E8ECF4;
   --color-t2: #8A93A6;
-  --color-t3: #4A5266;
+  /* 4.63:1 on the #0B0F17 page (WCAG AA small-text floor 4.5:1); dimmer
+     than t2 #8A93A6 (6.21:1) so the hierarchy survives the lift. */
+  --color-t3: #747D8E;
   --color-green: #3DD68C;
   /* Engine picker status green (user ruling 2026-11-18, visual authority
      engine-picker-upgrade.html): #3fb950 dark / #1a7f37 light. Distinct from
@@ -31,6 +33,16 @@
   --color-violet: #9D5CFF;
   --color-hairline: rgba(120, 180, 255, 0.08);
   --color-line2: rgba(120, 180, 255, 0.04);
+}
+
+/* Elevation tokens (audit M10): two shadow tiers + one popover radius,
+   replacing five ad-hoc shadow systems and mixed 12/13/16px radii.
+   Theme-neutral on purpose: every consumer sits on dark glass in both
+   themes, so one tier per elevation reads right in both. */
+:root {
+  --shadow-popover: 0 8px 24px rgba(0, 0, 0, 0.35);
+  --shadow-modal: 0 16px 48px rgba(0, 0, 0, 0.4);
+  --radius-popover: 12px;
 }
 
 html {
@@ -311,9 +323,10 @@ button:not(:disabled) {
 }
 /* No .code-lang-placeholder rule needed: button's ml-auto pushes it right. */
 .code-block-wrapper .copy-btn {
-  /* 34px hit box (audit M19). The negative margins keep the header row's
-     layout identical to the old 24×22 footprint; margin-left stays ml-auto
-     (the class owner), so the horizontal compensation rides margin-right. */
+  /* 34px hit box (audit M19). Vertical: -6/-6 lands exactly on the old
+     22px row footprint. Horizontal: -5px shrinks the row cost to 29px
+     (5px wider than the old 24px — the price of the hit area; margin-left
+     stays ml-auto with the class owner, compensation rides margin-right). */
   width: 34px;
   height: 34px;
   margin-top: -6px;
@@ -360,7 +373,9 @@ button:not(:disabled) {
   --color-glass-solid: rgba(250, 250, 250, 0.9);
   --color-t1: #111111;
   --color-t2: #666666;
-  --color-t3: #999999;
+  /* 4.61:1 on the #FAFAFA page (#767676 only clears AA on pure white);
+     lighter than t2 #666666 so the hierarchy survives the lift. */
+  --color-t3: #727272;
   --color-white: #333333;
   --color-blue: #333333;
   --color-green: #3CAD72;
@@ -679,13 +694,13 @@ model-viewer { --progress-bar-color: var(--color-blue); }
    source-text assertions in share_menu.test.ts. */
 .share-root { user-select: text; -webkit-user-select: text; }
 .share-root.share-holding > *:not(.share-lifted) { opacity: 0.32; }
-.share-lifted { transform: scale(1.025) translateY(-2px); box-shadow: 0 14px 40px rgba(0,0,0,0.55), 0 0 0 1px rgba(120,180,255,0.14); z-index: 5; }
+.share-lifted { transform: scale(1.025) translateY(-2px); box-shadow: var(--shadow-modal), 0 0 0 1px rgba(120,180,255,0.14); z-index: 5; }
 .share-menu, .share-mini { position: absolute; z-index: 20; display: flex; align-items: stretch;
   /* Theme-adaptive glass: wui surfaces swap via --color-* tokens, so a
      hardcoded dark capsule reads as a smudge on the light theme. */
   background: var(--color-glass-solid); -webkit-backdrop-filter: blur(28px) saturate(1.8); backdrop-filter: blur(28px) saturate(1.8);
-  border: 1px solid var(--color-hairline); border-radius: 13px; padding: 3px;
-  box-shadow: 0 14px 40px rgba(0,0,0,0.35);
+  border: 1px solid var(--color-hairline); border-radius: var(--radius-popover); padding: 3px;
+  box-shadow: var(--shadow-popover);
   transform-origin: bottom center; animation: share-pop .26s cubic-bezier(.34,1.56,.64,1); }
 .share-menu.share-below, .share-mini.share-below { transform-origin: top center; }
 .share-menu.share-closing, .share-mini.share-closing { animation: share-fadeout .12s ease forwards; }
@@ -704,8 +719,8 @@ model-viewer { --progress-bar-color: var(--color-blue); }
 .share-dl { position: fixed; z-index: 40; left: 50%; top: 50%; transform: translate(-50%, -50%);
   width: min(320px, calc(100vw - 48px)); background: var(--color-glass-solid);
   -webkit-backdrop-filter: blur(28px) saturate(1.8); backdrop-filter: blur(28px) saturate(1.8);
-  border: 1px solid var(--color-hairline); border-radius: 16px; padding: 20px;
-  box-shadow: 0 20px 56px rgba(0,0,0,0.4); }
+  border: 1px solid var(--color-hairline); border-radius: var(--radius-popover); padding: 20px;
+  box-shadow: var(--shadow-modal); }
 .share-dl-name { font-size: 14.5px; font-weight: 600; color: var(--color-t1);
   word-break: break-all; line-height: 1.45; }
 .share-dl-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 18px; }
@@ -718,7 +733,7 @@ model-viewer { --progress-bar-color: var(--color-blue); }
 .share-toast { position: absolute; left: 50%; bottom: 64px; transform: translateX(-50%);
   background: var(--color-glass-solid); border: 1px solid var(--color-hairline); color: var(--color-t1);
   -webkit-backdrop-filter: blur(28px) saturate(1.8); backdrop-filter: blur(28px) saturate(1.8);
-  font-size: 13px; padding: 9px 16px; border-radius: 13px; z-index: 40;
+  font-size: 13px; padding: 9px 16px; border-radius: var(--radius-popover); z-index: 40;
   transition: opacity .3s; pointer-events: none; white-space: nowrap; }
 /* No border-radius on the card: domToPng bakes the corners in as transparent
    pixels, which leak whatever background the receiving app composites over. */
@@ -921,8 +936,8 @@ model-viewer { --progress-bar-color: var(--color-blue); }
    modals on top. Surface tokens mirror share-menu (glass-solid + hairline
    + soft shadow); colors are theme vars only, so both themes work. */
 .rail-flyout { position: fixed; width: 248px; padding: 6px; z-index: 44;
-  background: var(--color-glass-solid); border: 1px solid var(--color-hairline); border-radius: 12px;
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
+  background: var(--color-glass-solid); border: 1px solid var(--color-hairline); border-radius: var(--radius-popover);
+  box-shadow: var(--shadow-popover);
   opacity: 0; visibility: hidden; transform: translateX(-6px) scale(.98); transform-origin: 0 20px;
   transition: opacity .16s cubic-bezier(.2,.8,.2,1), transform .16s cubic-bezier(.2,.8,.2,1), visibility 0s .16s; }
 .rail-flyout.open { opacity: 1; visibility: visible; transform: translateX(0) scale(1);

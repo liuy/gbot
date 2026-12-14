@@ -214,7 +214,7 @@ export function createInputBar(initial: {
   const textarea = createNode('textarea', {
     className:
       'bg-transparent text-[15px] text-t1 placeholder-t3 resize-none outline-none text-center disabled:opacity-40 w-fit max-w-full max-h-[120px] overflow-hidden',
-    props: { rows: 1, placeholder: 'Sup?', disabled: !connected },
+    props: { rows: 1, disabled: !connected },
     style: { wordBreak: 'break-all' },
   })
   // fieldSizing is non-standard TS lib type; cast via setProperty.
@@ -230,7 +230,7 @@ export function createInputBar(initial: {
   // at the call site exactly as before.
   const plusBtn = createIconButton({
     icon: 'plus',
-    label: 'Attach file',
+    label: t('attachFile'),
     variant: 'default',
     // sm 28px box + 21px glyph = the mic twin. M19's padding-based hit
     // compensation sat the ＋ 4px below the mic/send boxes in the flex row
@@ -247,7 +247,7 @@ export function createInputBar(initial: {
 
   const cameraBtn = createIconButton({
     icon: 'camera',
-    label: 'Camera',
+    label: t('camera'),
     variant: 'subtle',
     size: 'lg',
     iconSize: 20,
@@ -261,7 +261,7 @@ export function createInputBar(initial: {
 
   const imageBtn = createIconButton({
     icon: 'image',
-    label: 'Image',
+    label: t('image'),
     variant: 'subtle',
     size: 'lg',
     iconSize: 20,
@@ -275,7 +275,7 @@ export function createInputBar(initial: {
 
   const docBtn = createIconButton({
     icon: 'file',
-    label: 'File',
+    label: t('file'),
     variant: 'subtle',
     size: 'lg',
     iconSize: 20,
@@ -330,7 +330,7 @@ export function createInputBar(initial: {
   // / innerHTML = stopIcon) replaces the factory-installed svg directly.
   const sendBtn = createIconButton({
     icon: 'send',
-    label: 'Send',
+    label: t('send'),
     variant: 'default',
     // sm = fixed w-7 h-7 (28px box): the STOP square needs a stable box to
     // center its text in, and M19's p-2.5/-m-2.5 hit-area compensation is
@@ -366,8 +366,10 @@ export function createInputBar(initial: {
       ev.preventDefault()
     }
   }, true)
-  const stopIcon =
-    '<span class="text-[10px] mono font-bold tracking-wide">STOP</span>'
+  // Built at call time (not a construct-time const) so a mid-session locale
+  // switch lands with the next state flip.
+  const stopIcon = () =>
+    `<span class="text-[10px] mono font-bold tracking-wide">${t('stop')}</span>`
 
   // Thinking-effort pill. Local state exists only for immediate visual
   // feedback on click; authority lives server-side and arrives via
@@ -437,7 +439,7 @@ export function createInputBar(initial: {
   // across config reloads); listening state is pure CSS.
   const micBtn = createIconButton({
     icon: 'mic',
-    label: 'Voice input',
+    label: t('voiceInput'),
     variant: 'default',
     size: 'sm',
     // 21 not the siblings' 24: the mic glyph's full-height capsule+stem
@@ -818,7 +820,7 @@ export function createInputBar(initial: {
         // retry.disabled, which requires the button reference.
         const retry = createIconButton({
           icon: 'refresh',
-          label: 'Retry upload',
+          label: t('retryUpload'),
           variant: 'solid',
           size: 'xs',
           iconSize: 9,
@@ -844,7 +846,7 @@ export function createInputBar(initial: {
       }
       const x = createIconButton({
         icon: 'x',
-        label: 'Remove attachment',
+        label: t('removeAttachment'),
         variant: 'ghost',
         size: 'xs',
         iconSize: 10,
@@ -936,11 +938,11 @@ export function createInputBar(initial: {
       if (hasText || hasAttachments) {
         sendBtn.replaceChildren(renderSendIcon())
         sendBtn.classList.remove('pulse-blue', 'bg-blue/12')
-        sendBtn.setAttribute('aria-label', 'Send')
+        sendBtn.setAttribute('aria-label', t('send'))
       } else {
-        sendBtn.innerHTML = stopIcon
+        sendBtn.innerHTML = stopIcon()
         sendBtn.classList.add('pulse-blue', 'bg-blue/12')
-        sendBtn.setAttribute('aria-label', 'Stop')
+        sendBtn.setAttribute('aria-label', t('stop'))
       }
     }
   }
@@ -1159,7 +1161,7 @@ export function createInputBar(initial: {
       } else {
         sendBtn.replaceChildren(renderSendIcon())
         sendBtn.classList.remove('pulse-blue', 'bg-blue/12')
-        sendBtn.setAttribute('aria-label', 'Send')
+        sendBtn.setAttribute('aria-label', t('send'))
         queuedMsgs = []
         // Re-evaluate opacity-50: query end with empty input should dim.
         recomputeCanSend()

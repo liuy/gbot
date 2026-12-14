@@ -267,6 +267,19 @@ export const dict: Dict = {
   shareDlCancel: '取消',
   artifactDownload: '下载',
   artifactClose: '关闭',
+
+  thoughtFor: (s) => `思考了 ${s}`,
+  thinking: (s) => `思考中（${s}）`,
+  attachFile: '添加附件',
+  camera: '相机',
+  image: '图片',
+  file: '文件',
+  send: '发送',
+  voiceInput: '语音输入',
+  copy: '复制',
+  retryUpload: '重试上传',
+  removeAttachment: '移除附件',
+  stop: '停止',
 }
 
 export const endonym = '简体中文'

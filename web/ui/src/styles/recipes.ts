@@ -15,12 +15,12 @@ export const floatingButton = tv({
 })
 
 export const popupPanel = tv({
-  base: 'bg-ink2/75 backdrop-blur-[20px] backdrop-saturate-[1.5] border border-hairline rounded-xl shadow-2xl modal-enter z-40 hidden w-[90vw] max-w-sm fixed',
+  base: 'bg-ink2/75 backdrop-blur-[20px] backdrop-saturate-[1.5] border border-hairline rounded-[var(--radius-popover)] shadow-[var(--shadow-popover)] modal-enter z-40 hidden w-[90vw] max-w-sm fixed',
   variants: { position: { top: 'left-1/2 -translate-x-1/2 top-[calc(env(safe-area-inset-top,0px)+3rem)]', bottom: 'left-1/2 -translate-x-1/2 bottom-20' } },
 })
 
 export const anchoredPopup = tv({
-  base: 'fixed hidden z-40 bg-ink2/75 backdrop-blur-[20px] backdrop-saturate-[1.5] border border-hairline rounded-xl shadow-2xl',
+  base: 'fixed hidden z-40 bg-ink2/75 backdrop-blur-[20px] backdrop-saturate-[1.5] border border-hairline rounded-[var(--radius-popover)] shadow-[var(--shadow-popover)]',
 })
 
 // Shared between tool header and thinking header
@@ -58,7 +58,11 @@ export const toolDuration = tv({
   base: 'font-mono text-xs',
   variants: { state: { running: 'text-blue', done: 'text-t3', error: 'text-red' } },
 })
-export const toolBody = tv({ base: 'md-body ml-6 font-mono text-sm leading-relaxed text-t2 overflow-x-auto break-words hidden' })
+// Body carries the fenced-block overflow pattern (audit M11): no word
+// breaker — long identifiers extend and the body scrolls horizontally. No
+// whitespace-pre here: markdown-it emits `<br>` + a literal newline, so pre
+// would double-space every soft break in prose output.
+export const toolBody = tv({ base: 'md-body ml-6 font-mono text-sm leading-relaxed text-t2 overflow-x-auto hidden' })
 export const toolChildren = tv({ base: 'ml-6 mt-1 space-y-1 border-l border-t3/30 pl-2 hidden' })
 // Agent brief: a one-line "Prompt" fold bar + a quoted prompt body, both
 // mounted/hidden together with the tool block's expansion via the wrapper.

@@ -872,6 +872,51 @@ describe('formatRelativeTime boundaries (via session rows)', () => {
   })
 })
 
+describe('formatRelativeTime zh/zh-TW units', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+    setLocale('en')
+  })
+
+  it.each([
+    ['zh', 'future 5s', -5000, '现在'],
+    ['zh', '45s', 45_000, '45秒'],
+    ['zh', '5m', 5 * 60_000, '5分'],
+    ['zh', '2h', 2 * 3600_000, '2小时'],
+    ['zh', '1d', 24 * 3600_000, '1天'],
+    ['zh', '3d', 3 * 24 * 3600_000, '3天'],
+    ['zh', '40d', 40 * 24 * 3600_000, '1个月'],
+    ['zh', '400d', 400 * 24 * 3600_000, '1年'],
+    ['zh-TW', '1d', 24 * 3600_000, '1天'],
+    ['zh-TW', '2h', 2 * 3600_000, '2小時'],
+    ['zh-TW', '400d', 400 * 24 * 3600_000, '1年'],
+  ])('%s %s renders %s', (locale, _label, agoMs, want) => {
+    vi.useFakeTimers()
+    const now = new Date(2026, 10, 4, 12, 0).getTime()
+    vi.setSystemTime(now)
+    setLocale(locale)
+    const { sidebar } = setup()
+    sidebar.setSessions([{ id: 's1', title: 'T', updatedAt: now - agoMs }], '')
+    const row = sidebar.root.querySelector('[data-session-row]') as HTMLElement
+    expect(row.children[1].textContent).toBe(want)
+  })
+
+  it('an unknown locale stem falls back to the en units', () => {
+    vi.useFakeTimers()
+    const now = new Date(2026, 10, 4, 12, 0).getTime()
+    vi.setSystemTime(now)
+    setLocale('fr')
+    try {
+      const { sidebar } = setup()
+      sidebar.setSessions([{ id: 's1', title: 'T', updatedAt: now - 24 * 3600_000 }], '')
+      const row = sidebar.root.querySelector('[data-session-row]') as HTMLElement
+      expect(row.children[1].textContent).toBe('1d')
+    } finally {
+      setLocale('en')
+    }
+  })
+})
+
 describe('artifact tree structure pins', () => {
   it('nested rows indent one step per depth with the pinned pixel ladder', () => {
     const { sidebar } = setup()

@@ -24,7 +24,7 @@ export function createCapsule(): CapsuleHandle {
   const root = createNode(
     'div',
     {
-      className: 'fixed left-1/2 -translate-x-1/2 top-[calc(2.75rem+env(safe-area-inset-top,0px)+0.75rem)] z-[70] pointer-events-none rounded-full bg-ink3 border border-hairline px-4 py-1.5 flex items-center gap-2 text-[12px] text-t2 shadow-lg opacity-0 transition-opacity duration-300',
+      className: 'fixed left-1/2 -translate-x-1/2 top-[calc(2.75rem+env(safe-area-inset-top,0px)+0.75rem)] z-[70] pointer-events-none rounded-full bg-ink3 border border-hairline px-4 py-1.5 flex items-center gap-2 text-[12px] text-t2 shadow-[var(--shadow-popover)] opacity-0 transition-opacity duration-300',
       attrs: { 'data-status-capsule': '' },
     },
     renderIcon('refresh', { size: 12, className: 'spin' }),
