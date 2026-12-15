@@ -10135,7 +10135,7 @@ describe('Escape layered close', () => {
     expect(settingsRoot.style.display).toBe('none')
   })
 
-  it('Escape closes the artifact sheet hosting a launched game', async () => {
+  it('Escape does not close the artifact sheet hosting a launched game (click-only close)', async () => {
     mount()
     const row = document.querySelector('[data-game-row="chess"]') as HTMLElement
     row.dispatchEvent(new MouseEvent('click', { bubbles: true }))
@@ -10146,7 +10146,7 @@ describe('Escape layered close', () => {
       return f
     })
     pressEsc()
-    expect(frame.getAttribute('src')).toBe('about:blank')
+    expect(frame.getAttribute('src')).not.toBe('about:blank')
   })
 
   it('IME-composition Esc (keyCode 229) closes nothing', () => {

@@ -830,6 +830,16 @@ describe('chat desktop shell (integration)', () => {
       expect(panel!.classList.contains('hidden')).toBe(true)
       expect(settingsRoot.style.display).toBe('')
     })
+    it('desktop: Esc never closes the artifact pane', async () => {
+      const h = await mountDesktop()
+      dispatchEvents([
+        { type: 'artifacts', items: [{ name: 'game.html', size: 1, mtime: Date.now() }] },
+      ])
+      clickArtifactRow(h.chat, 'game.html')
+      expect(artifactProbe.sheet!.isOpen()).toBe(true)
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+      expect(artifactProbe.sheet!.isOpen()).toBe(true)
+    })
     it('desktop: the context popover anchors to its trigger on both show paths', async () => {
       const h = await mountDesktop()
       const trigger = h.chat.root.querySelector('[data-testid="context-trigger"]') as HTMLElement

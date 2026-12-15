@@ -1110,8 +1110,10 @@ export function createChat(initial: { connected: boolean }): ChatHandles {
 
   // ── Esc layered close: ONE document listener closes the topmost open
   // surface, one layer per press. Priority chain topmost-first: header
-  // popovers → settings page → artifact/games sheet. The rail flyout is
-  // owned by the sidebar's own Esc listener, which consumes the press
+  // popovers → settings page. The artifact/games sheet is deliberately NOT
+  // a layer (user ruling 2026-12-15): Esc inside the pane must not close
+  // it — closing is click-only (X / scrim). The rail flyout is owned by
+  // the sidebar's own Esc listener, which consumes the press
   // (stopImmediatePropagation) when it closes — the chain never sees a
   // flyout press, so no double-close.
   const onEscLayered = (e: KeyboardEvent) => {
@@ -1121,7 +1123,6 @@ export function createChat(initial: { connected: boolean }): ChatHandles {
       settingsPage.close()
       return
     }
-    if (artifactSheet.isOpen()) artifactSheet.close()
   }
   document.addEventListener('keydown', onEscLayered)
 
