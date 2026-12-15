@@ -7,24 +7,27 @@
 @custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
 
 @theme {
-  --color-bg: rgb(4 6 12);
+  /* Neutral charcoal ground (WeChat dark #111111, user-picked 2026-12-15):
+     true-grey surface steps — bg → ink2 → ink3 — no hue cast anywhere,
+     ink-white hairlines carry the outlines. */
+  --color-bg: #111111;
   --color-white: #FFFFFF;
-  --color-ink: #06080F;
-  --color-ink2: #0C1018;
-  --color-ink3: #121826;
-  --color-card: rgba(12, 16, 24, 0.5);
-  --color-glass: rgba(6, 8, 15, 0.3);
-  --color-glass-header: rgba(6, 8, 15, 0.1);
-  --color-glass-solid: rgba(12, 16, 24, 0.92);
+  --color-ink: #0D0D0D;
+  --color-ink2: #171717;
+  --color-ink3: #1C1C1C;
+  --color-card: rgba(28, 28, 28, 0.6);
+  --color-glass: rgba(17, 17, 17, 0.4);
+  --color-glass-header: rgba(17, 17, 17, 0.2);
+  --color-glass-solid: rgba(23, 23, 23, 0.95);
   /* Opaque flyout surface (rail flyout reads as a popover, not frosted
      glass — content bled through the 0.92 alpha). Glass idiom consumers
      (share-menu/mini/dl/toast) keep --color-glass-solid + their blur. */
-  --color-flyout-solid: #0C1018;
+  --color-flyout-solid: #171717;
   --color-t1: #E8ECF4;
   --color-t2: #8A93A6;
-  /* 4.63:1 on the #0B0F17 page (WCAG AA small-text floor 4.5:1); dimmer
-     than t2 #8A93A6 (6.21:1) so the hierarchy survives the lift. */
-  --color-t3: #747D8E;
+  /* 5.4:1 on the #111111 page (WCAG AA small-text floor 4.5:1); dimmer
+     than t2 #8A93A6 (6.2:1) so the hierarchy survives the lift. */
+  --color-t3: #8C8C8C;
   --color-green: #3DD68C;
   /* Engine picker status green (user ruling 2026-11-18, visual authority
      engine-picker-upgrade.html): #3fb950 dark / #1a7f37 light. Distinct from
@@ -32,11 +35,15 @@
      shifts when the app-wide green gets retuned. */
   --color-engine-busy: #3fb950;
   --color-red: #FF5C5C;
+  /* Sky blue — indigo #5C7CFA read as violet on the dark ground. */
   --color-blue: #00B4FF;
   --color-amber: #FFB547;
   --color-violet: #9D5CFF;
-  --color-hairline: rgba(120, 180, 255, 0.08);
-  --color-line2: rgba(120, 180, 255, 0.04);
+  --color-hairline: rgba(255, 255, 255, 0.09);
+  --color-line2: rgba(255, 255, 255, 0.05);
+  /* html/body otherwise fall back to #080d18 + a blue halo. */
+  --bg-page: #111111;
+  --bg-body: #111111;
   /* Destructive-action accent (armed two-step confirms, failed upload
      chips, context meter ≥90%): GitHub danger red. 5.67:1 on ink2 —
      clears AA small-text even on the glass-solid popover surface. */
@@ -374,6 +381,18 @@ button:not(:disabled) {
   position: relative;
   margin: 0.5em 0;
 }
+/* Dark v2: the code block is a RECESSED panel — one step below the card
+   surface (ink), dark inset edge, rounded. The wrapper owns the surface;
+   hljs keeps supplying only syntax colors, its baked-in github background
+   is stripped so the block reads on the new warm palette. */
+[data-theme="dark"] .code-block-wrapper {
+  background: var(--color-ink);
+  border: 1px solid rgba(0, 0, 0, 0.5);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.35);
+  border-radius: 10px;
+  overflow: hidden;
+}
+[data-theme="dark"] .code-block-wrapper .hljs { background: transparent !important; }
 .code-header {
   display: flex;
   align-items: center;

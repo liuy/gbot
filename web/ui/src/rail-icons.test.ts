@@ -142,7 +142,7 @@ describe('rail icon shortcuts → direct action / hover flyout', () => {
     // Opaque surface: the glass-solid alpha let live chat bleed through the
     // flyout. Both themes must define the opaque token.
     expect(css).toContain('background: var(--color-flyout-solid); border: 1px solid var(--color-hairline); border-radius: var(--radius-popover);')
-    expect(css).toMatch(/--color-flyout-solid:\s*#0C1018/)
+    expect(css).toMatch(/--color-flyout-solid:\s*#171717/)
     expect(css).toMatch(/--color-flyout-solid:\s*#FAFAFA/)
   })
 
