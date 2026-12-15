@@ -4,7 +4,8 @@ import { createElement } from './dom'
 import { renderIcon } from './icons'
 import { createIconButton } from './buttons'
 import { loadModelViewer } from './model_viewer_loader'
-import { t, type StaticKey } from './i18n'
+import { t } from './i18n'
+import { builtinGame, GAME_TITLE_KEYS } from './games'
 import { isImeKeyEvent } from './utils'
 
 // Tool summaries carry the raw Write/Edit file_path. The current convention
@@ -68,13 +69,10 @@ export function artifactURL(name: string): string {
 
 // Display-name mapping for builtin games (L22): opening a game shows its
 // localized name (中国象棋 / Chinese Chess), never the file-ish id — the
-// sidebar rows and the rail flyout render the same key for the same entry.
-// Keys mirror BUILTIN_GAMES ids (sidebar.ts); anything else passes through
+// Display names come from games.ts (GAME_TITLE_KEYS) — every surface
+// renders the same key for the same entry; anything else passes through
 // verbatim, and the id (not this title) stays the artifact key for URLs,
-// downloads and docked-row highlighting. Exported so the sidebar's game
-// labels derive from the same map (a second game must not inherit chess's
-// title).
-export const GAME_TITLE_KEYS: Record<string, StaticKey> = { chess: 'sidebarGameChess' }
+// downloads and docked-row highlighting.
 const artifactDisplayName = (name: string): string => {
   const key = GAME_TITLE_KEYS[name]
   return key === undefined ? name : t(key)
@@ -450,6 +448,7 @@ export function createArtifactSheet(opts: { onSelfClose?: () => void } = {}): Ar
   // undock from here.
   barBack.addEventListener('click', () => close())
   const barIcon = createElement('span', 'flex shrink-0 items-center text-t3')
+  barIcon.setAttribute('data-artifact-bar-icon', '')
   barIcon.append(renderIcon('file', { size: 15 }))
   const barName = createElement('span', 'min-w-0 truncate text-[13px] font-semibold text-t1')
   barName.setAttribute('data-artifact-name', '')
@@ -477,13 +476,26 @@ export function createArtifactSheet(opts: { onSelfClose?: () => void } = {}): Ar
     setHosted(opts.hosted === true)
     currentName = name
     barName.textContent = artifactDisplayName(name)
+    // Games open as a game panel, not a file view: the bar carries the
+    // game's own glyph and the download affordance hides (a built-in game
+    // is not a downloadable product). Plain files keep the file icon and
+    // the download chip on every re-open.
+    const game = builtinGame(name)
+    if (game) {
+      barIcon.innerHTML = game.icon
+      downloadBtn.classList.add('hidden')
+      downloadName = ''
+    } else {
+      barIcon.replaceChildren(renderIcon('file', { size: 15 }))
+      downloadBtn.classList.remove('hidden')
+      downloadName = name
+    }
     // Game titles carry a data-i18n anchor so a locale switch rewrites the
     // open sheet's title in place; plain file names have no key and must
     // NOT carry the attribute (retranslate would overwrite the name).
     const titleKey = GAME_TITLE_KEYS[name]
     if (titleKey !== undefined) barName.setAttribute('data-i18n', titleKey)
     else barName.removeAttribute('data-i18n')
-    downloadName = name
     opened = true
     root.classList.remove('dragging')
     setHeight(SHEET_DEFAULT_H)

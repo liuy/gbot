@@ -2,7 +2,10 @@ import type { ArtifactListItem, SessionListItem } from './types'
 import type { RemoteDevice } from './vnc'
 import type { PluginCard } from './plugin_host'
 import { bindLongPress, isImeKeyEvent } from './utils'
-import { GAME_TITLE_KEYS } from './artifact'
+import { BUILTIN_GAMES, GAME_TITLE_KEYS } from './games'
+
+// Re-exports keep the old import surface (tests, rail-icons) stable.
+export { BUILTIN_GAMES, GAME_TITLE_KEYS } from './games'
 import { createElement, createNode } from './dom'
 import { createIconButton } from './buttons'
 import { renderIcon, type IconName } from './icons'
@@ -71,9 +74,6 @@ function formatRelativeTime(unixMs: number): string {
 // Sidebar icon is the board's red general piece scaled 0.5 (24 viewBox vs
 // the 48 cell): same radii, stroke widths and text baseline ratios as the
 // piece drawn in games/chess.html renderBoard.
-const XHQ_PIECE = `<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><circle cx="12" cy="12" r="10.5" fill="#D54F4F" stroke="#A03030" stroke-width="0.75"/><circle cx="12" cy="12" r="8.75" fill="none" stroke="#FFFFFF" stroke-width="0.5" opacity="0.3"/><text x="12" y="15.5" text-anchor="middle" font-size="10.5" font-weight="700" fill="#FFF5F2" font-family='"Kaiti SC","STKaiti","KaiTi",serif'>帅</text></svg>`
-
-export const BUILTIN_GAMES = [{ id: 'chess', icon: XHQ_PIECE }] as const
 
 type RailSec = 'sessions' | 'games' | 'desktop' | 'plugins' | 'artifacts'
 
@@ -108,9 +108,9 @@ const RAIL_DESKTOP_ICON = railGlyph(DESKTOP_PATHS)
 // tightened viewBox (full tighten overshot: "slightly too big") evens out
 // the optical weight. The tighter box also magnifies the stroke, so the
 // width scales down by the same ratio to keep the rendered weight equal
-// (1.7 × 18.5/24 ≈ 1.31).
-const PLUGINS_VIEWBOX = '3.5 1.5 17 18.5'
-const PLUGINS_STROKE = (1.7 * 18.5) / 24
+// (scale 22/19.5 ≈ 1.13, stroke 1.7 × 19.5/24 ≈ 1.38).
+const PLUGINS_VIEWBOX = '3 1 18 19.5'
+const PLUGINS_STROKE = (1.7 * 19.5) / 24
 const RAIL_PLUGINS_ICON = railGlyph(PLUGINS_PATHS, PLUGINS_VIEWBOX, PLUGINS_STROKE)
 const RAIL_ARTIFACTS_ICON = railGlyph(ARTIFACTS_PATHS)
 
@@ -458,7 +458,7 @@ export function createSidebar(opts: { mainContent: HTMLElement }): SidebarHandle
         return latestSessions.map((s) => ({
           label: s.title || t('untitledSession'),
           activate: () => handlers.sessionClick(s.id),
-          cls: s.id === latestCurrentID ? 'text-blue font-medium' : undefined,
+          cls: s.id === latestCurrentID ? 'docked' : undefined,
           disabled: busy,
         }))
       case 'games':
@@ -759,7 +759,9 @@ export function createSidebar(opts: { mainContent: HTMLElement }): SidebarHandle
         'div',
         'flex items-center gap-2 px-3 py-2 rounded-lg cursor-pointer ' +
           (isCurrent
-            ? 'bg-blue/15 border border-blue/20 text-blue font-medium'
+            // Current session rides the same .docked selection language as
+            // every other selected row (left 2px blue bar + t1) — R9 ruling.
+            ? 'docked'
             : 'hover:bg-ink3/30 text-t2'),
       )
       row.setAttribute('data-session-row', '')

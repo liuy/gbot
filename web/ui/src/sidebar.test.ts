@@ -86,8 +86,9 @@ describe('createSidebar', () => {
     // (the plugin updates badge likewise — a clickable node, not a session row).
     const rows = sidebar.root.querySelectorAll('[class*="cursor-pointer"]:not([data-game-row]):not([data-plugin-updates])')
     expect(rows.length).toBe(2)
-    expect(rows[0].className).toContain('bg-blue/15')
-    expect(rows[1].className).not.toContain('bg-blue/15')
+    // Current session rides the .docked selection language (R9 ruling).
+    expect(rows[0].className).toContain('docked')
+    expect(rows[1].className).not.toContain('docked')
   })
 
   it('setStreaming(true) grays session rows and survives setSessions rebuild', () => {

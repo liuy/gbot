@@ -122,6 +122,9 @@ export interface ToolDomHandles {
   // exactly once when the body next becomes visible, then null.
   pendingOutput: string | null
   pendingSkipHighlight: boolean
+  // Tool-output routing input (Write/Edit → diff, everything else →
+  // markdown). Kept in lockstep with root.dataset.toolName by setToolName.
+  toolName: string
 }
 
 export interface ProgressDomHandles {
@@ -463,6 +466,7 @@ export function appendToolBlock(parent: HTMLElement, name: string, before?: Node
     userTouched: false,
     pendingOutput: null,
     pendingSkipHighlight: false,
+    toolName: name,
   }
   if (collapsible) {
     const sibling = findPrevToolSibling(before ?? null, parent)
@@ -567,11 +571,13 @@ export function appendToolBrief(handles: ToolDomHandles, brief: string): void {
   handles.briefEl = el
 }
 
-// Keeps the data attribute and the visible header in lockstep: walkers and
-// tests select on [data-tool-name], readers see nameEl.
+// Keeps the data attribute, the visible header, and the routing field in
+// lockstep: walkers and tests select on [data-tool-name], readers see nameEl,
+// setToolOutput routes by handles.toolName.
 export function setToolName(handles: ToolDomHandles, name: string): void {
   handles.root.dataset.toolName = name
   handles.nameEl.textContent = name
+  handles.toolName = name
 }
 
 export function setToolSummary(handles: ToolDomHandles, summary: string, toolName?: string): void {
@@ -600,7 +606,10 @@ export function setToolOutput(handles: ToolDomHandles, output: string, skipHighl
     return
   }
   handles.pendingOutput = null
-  const html = renderToolOutput(output, skipHighlight)
+  // The name is read at render time, never frozen into the pending snapshot:
+  // tool_start may render a bare/empty name before tool_run corrects it
+  // (patchTool's setToolName), and the flush must route by the corrected name.
+  const html = renderToolOutput(output, skipHighlight, handles.toolName)
   // Same shape as writeThinkingText: first frame takes a plain innerHTML
   // write; re-renders morph so progressive tool output patches the changed
   // text nodes instead of destroying the subtree on every delta.

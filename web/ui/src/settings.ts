@@ -3082,11 +3082,19 @@ export function createSettingsPage(
     testResult.className = 'text-[11px] text-t2'
     delZone.replaceChildren()
     if (!isNew) {
-      const del = createNode('div', {
-        className: 'text-[11px] text-red/85 text-center pt-2 cursor-pointer',
+      // Danger pill from the button factory (same conversion as the avatar
+      // remove button): variant classes carry the danger token family,
+      // className keeps the 11px centered row inside the card (twMerge drops
+      // the conflicting variant text-sm/padding). Arming paints via inline
+      // style.color — an inline style beats the variant's text-red class, so
+      // the two-step arm below reads correctly on the factory button.
+      const del = createTextButton({
         text: t('deleteProviderRow'),
-        attrs: { 'data-delete-provider': '' },
+        variant: 'danger',
+        size: 'sm',
+        className: 'text-[11px] text-center pt-2 w-full cursor-pointer',
       })
+      del.setAttribute('data-delete-provider', '')
       // Last-provider guard runs OUTSIDE the two-step helper, before any
       // arming: it swallows the click the helper would arm on, so a vetoed
       // tap toasts and leaves the row un-armed.

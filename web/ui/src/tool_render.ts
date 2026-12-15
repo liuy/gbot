@@ -3,37 +3,41 @@ import DOMPurify from 'dompurify'
 import { stripAnsi } from './utils'
 import { renderMarkdown, renderMarkdownNoHighlight } from './markdown'
 
-const DIFF_LINE_RE = /^\s*\d+\s([+-])/m
-
-export function isDiffOutput(output: string): boolean {
-  return DIFF_LINE_RE.test(output)
-}
-
-export function renderToolOutput(output: string, skipHighlight = false): string {
+// Diff vs markdown is routed by tool NAME (Write/Edit only) and never sniffed
+// from the body: Repl/Bash emit "N +expr" lines that the old shape heuristic
+// shredded into diff rows, mangling identifiers mid-token (user-visible).
+export function renderToolOutput(output: string, skipHighlight = false, toolName = ''): string {
   if (!output) return ''
   const clean = stripAnsi(output)
-  if (isDiffOutput(clean)) {
+  if (toolName === 'Write' || toolName === 'Edit') {
     return renderDiff(clean, skipHighlight)
   }
   return skipHighlight ? renderMarkdownNoHighlight(clean) : renderMarkdown(clean)
 }
 
 function renderDiff(output: string, skipHighlight = false): string {
+  // Row-level +/- classifier for COLORING only — routing to the diff renderer
+  // already happened by tool name, so this cannot resurrect shape sniffing.
+  const ROW_RE = /^\s*\d+\s([+-])/
   const lines = output.split('\n')
   const html = lines.map((line) => {
-    const m = line.match(DIFF_LINE_RE)
+    const m = line.match(ROW_RE)
     const cls = m
       ? m[1] === '+'
         ? 'diff-add text-green/90'
         : 'diff-del text-red/90'
       : 'text-t2'
     const content = skipHighlight ? escapeHtml(line) : highlightLine(line)
-    return `<div class="${cls} whitespace-pre-wrap break-all font-mono text-[11px] leading-relaxed">${content}</div>`
+    // whitespace-pre (not pre-wrap/break-all): a long diff line scrolls the
+    // block horizontally instead of shredding identifiers at every wrap.
+    return `<div class="${cls} whitespace-pre font-mono text-[11px] leading-relaxed">${content}</div>`
   })
   // Wrap in a container so diff rows are grandchildren of .md-body, not direct
   // children — .md-body > * + * adds margin-top:0.4em between siblings, which
-  // would gap diff lines apart. The wrapper absorbs that single margin.
-  return `<div class="diff-block">${DOMPurify.sanitize(html.join(''), { USE_PROFILES: { html: true } })}</div>`
+  // would gap diff lines apart. The wrapper absorbs that single margin and
+  // carries the horizontal scroll (no .diff-block rule in index.css, so the
+  // Tailwind class here is the single source of the overflow behavior).
+  return `<div class="diff-block overflow-x-auto">${DOMPurify.sanitize(html.join(''), { USE_PROFILES: { html: true } })}</div>`
 }
 
 function highlightLine(line: string): string {

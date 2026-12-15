@@ -5036,7 +5036,9 @@ describe('edit screen', () => {
     expect(probe.className).toBe('text-[11px] text-t2')
     const del = page.root.querySelector('[data-delete-provider]') as HTMLElement
     expect(del.textContent).toBe(t('deleteProviderRow'))
-    expect(del.className).toBe('text-[11px] text-red/85 text-center pt-2 cursor-pointer')
+    expect(del.className).toBe(
+      'transition-colors rounded-lg bg-red/10 text-red hover:bg-red/20 btn-press px-3 py-1.5 text-[11px] text-center pt-2 w-full cursor-pointer',
+    )
     expect(del.getAttribute('data-delete-provider')).toBe('')
     ;(page.root.querySelector('[data-back]') as HTMLElement).click()
     ;(page.root.querySelector('[data-add-provider]') as HTMLElement).click()

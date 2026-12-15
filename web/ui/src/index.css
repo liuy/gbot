@@ -16,6 +16,10 @@
   --color-glass: rgba(6, 8, 15, 0.3);
   --color-glass-header: rgba(6, 8, 15, 0.1);
   --color-glass-solid: rgba(12, 16, 24, 0.92);
+  /* Opaque flyout surface (rail flyout reads as a popover, not frosted
+     glass — content bled through the 0.92 alpha). Glass idiom consumers
+     (share-menu/mini/dl/toast) keep --color-glass-solid + their blur. */
+  --color-flyout-solid: #0C1018;
   --color-t1: #E8ECF4;
   --color-t2: #8A93A6;
   /* 4.63:1 on the #0B0F17 page (WCAG AA small-text floor 4.5:1); dimmer
@@ -432,6 +436,7 @@ button:not(:disabled) {
   --color-glass: rgba(255, 255, 255, 0.6);
   --color-glass-header: rgba(255, 255, 255, 0.7);
   --color-glass-solid: rgba(250, 250, 250, 0.9);
+  --color-flyout-solid: #FAFAFA;
   --color-t1: #111111;
   --color-t2: #666666;
   /* 4.61:1 on the #FAFAFA page (#767676 only clears AA on pure white);
@@ -996,10 +1001,12 @@ model-viewer { --progress-bar-color: var(--color-blue); }
    so position is fixed and left/top arrive from JS per open. z-44 sits
    above the body-level popups (40) and the chat/pane columns (5), below
    the VNC sheet (45/46) and the settings page (60): normal content first,
-   modals on top. Surface tokens mirror share-menu (glass-solid + hairline
-   + soft shadow); colors are theme vars only, so both themes work. */
+   modals on top. Hairline + soft shadow mirror share-menu, but the surface
+   is the OPAQUE --color-flyout-solid (not share-menu's glass-solid): the
+   flyout hovers live chat content and the 0.9/0.92 alpha let it bleed
+   through — verified on-device. */
 .rail-flyout { position: fixed; width: 248px; padding: 6px; z-index: 44;
-  background: var(--color-glass-solid); border: 1px solid var(--color-hairline); border-radius: var(--radius-popover);
+  background: var(--color-flyout-solid); border: 1px solid var(--color-hairline); border-radius: var(--radius-popover);
   box-shadow: var(--shadow-popover);
   opacity: 0; visibility: hidden; transform: translateX(-6px) scale(.98); transform-origin: 0 20px;
   transition: opacity var(--dur-normal) cubic-bezier(.2,.8,.2,1), transform var(--dur-normal) cubic-bezier(.2,.8,.2,1), visibility 0s var(--dur-normal); }
@@ -1021,7 +1028,7 @@ model-viewer { --progress-bar-color: var(--color-blue); }
 .rail-flyout-item.text-blue { color: var(--color-blue); font-weight: 500; }
 /* Hover rides the sidebar's existing .docked paradigm: the ink brightens and
    a 2px blue bar insets at the left edge — no new background language. */
-.rail-flyout-item:hover, .rail-flyout-item:focus-visible { color: var(--color-t1); box-shadow: inset 2px 0 0 var(--color-blue); }
+.rail-flyout-item:hover, .rail-flyout-item:focus-visible, .rail-flyout-item.docked { color: var(--color-t1); box-shadow: inset 2px 0 0 var(--color-blue); }
 /* Trigger tint while its flyout is open (the demo's .rail-btn.open). */
 .sidebar-mini [data-rail-sec].open { color: var(--color-t1); background: var(--color-card); }
 

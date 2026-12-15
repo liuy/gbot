@@ -64,13 +64,13 @@ describe('rail icon shortcuts → direct action / hover flyout', () => {
     expect(rows.length).toBe(2)
     expect(rows[0].textContent).toBe('New chat')
     expect(rows[1].textContent).toBe('Fix login')
-    expect(rows[1].className).toContain('text-blue')
+    expect(rows[1].className).toContain('docked')
     // A session row switches and closes the flyout.
     ;(rows[1] as HTMLButtonElement).click()
     expect(flyout.classList.contains('open')).toBe(false)
     btn.dispatchEvent(new MouseEvent('click', { bubbles: true }))
     expect(flyout.classList.contains('open')).toBe(true)
-    expect(flyout.querySelector('.rail-flyout-item.text-blue')?.textContent).toBe('Fix login')
+    expect(flyout.querySelector('.rail-flyout-item.docked')?.textContent).toBe('Fix login')
     // Streaming grays and disables the rows live — rerenderFlyout rebuilds
     // the list, so re-query rather than holding the old nodes.
     sidebar.setStreaming(true)
@@ -103,6 +103,10 @@ describe('rail icon shortcuts → direct action / hover flyout', () => {
     expect(btns[1].querySelector('svg path')?.getAttribute('d')).toContain('M6 12h4M8 10v4')
     expect(btns[2].querySelector('svg rect')?.getAttribute('x')).toBe('3')
     expect(btns[3].querySelector('svg path')?.getAttribute('d')).toContain('M10 3v3M14 3v3')
+    // Optical-size adjustment (eyeballed vs siblings): partially tightened
+    // viewBox magnifies the plug; stroke scales down to keep rendered weight.
+    expect(btns[3].querySelector('svg')?.getAttribute('viewBox')).toBe('3 1 18 19.5')
+    expect(btns[3].querySelector('svg')?.getAttribute('stroke-width')).toBe(String(1.7 * 19.5 / 24))
     expect(btns[4].querySelector('svg path')?.getAttribute('d')).toContain('m12 3 8.5 4.5L12 12')
     const kids = Array.from(rail.children)
     const separator = rail.querySelector('[data-rail-separator]') as HTMLElement
@@ -134,6 +138,11 @@ describe('rail icon shortcuts → direct action / hover flyout', () => {
     expect(css).toContain('z-index: 44;')
     expect(css).toContain('.rail-flyout.open { opacity: 1; visibility: visible;')
     expect(css).toContain('.rail-flyout-item { width: 100%; display: block;')
+    // Opaque surface: the glass-solid alpha let live chat bleed through the
+    // flyout. Both themes must define the opaque token.
+    expect(css).toContain('background: var(--color-flyout-solid); border: 1px solid var(--color-hairline); border-radius: var(--radius-popover);')
+    expect(css).toMatch(/--color-flyout-solid:\s*#0C1018/)
+    expect(css).toMatch(/--color-flyout-solid:\s*#FAFAFA/)
   })
 
   it('games click opens the flyout with the single builtin; the row click launches chess', () => {

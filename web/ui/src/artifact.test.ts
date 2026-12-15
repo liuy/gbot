@@ -397,7 +397,7 @@ describe('createArtifactSheet', () => {
     expect(btn.getAttribute('data-i18n-aria')).toBe('artifactDownload')
   })
 
-  it('every open type keeps the download button visible', () => {
+  it('every FILE open keeps the download button visible', () => {
     stubViewportHeight(768)
     const { sheet } = makeSheet()
     const btn = () => sheet.root.querySelector('[data-artifact-download]') as HTMLElement
@@ -547,11 +547,26 @@ describe('createArtifactSheet', () => {
     // Game titles carry the i18n anchor so a locale switch rewrites the
     // open sheet's title in place.
     expect(name.getAttribute('data-i18n')).toBe('sidebarGameChess')
+    // A game panel: the bar carries the game's own glyph and the download
+    // affordance hides (a built-in game is not a downloadable product).
+    const icon = sheet.root.querySelector('[data-artifact-bar-icon]') as HTMLElement
+    expect(icon.innerHTML).toContain('<svg')
+    expect(icon.innerHTML).toContain('帅')
+    // Exact attr value: the anchor doubles as a stable query key.
+    expect(icon.getAttribute('data-artifact-bar-icon')).toBe('')
+    const dl = sheet.root.querySelector('[data-artifact-download]') as HTMLElement
+    expect(dl.classList.contains('hidden')).toBe(true)
     // A plain file name has no anchor (retranslate must not clobber it).
     sheet.open('notes.txt')
     expect(name.getAttribute('data-i18n')).toBeNull()
     expect(name.textContent).toBe('notes.txt')
+    // File branch of the panel-state swap: file icon back, download back.
+    expect(icon.innerHTML).not.toContain('帅')
+    expect(dl.classList.contains('hidden')).toBe(false)
     sheet.open('chess')
+    // And back to the game panel: glyph + hidden download again.
+    expect(icon.innerHTML).toContain('帅')
+    expect(dl.classList.contains('hidden')).toBe(true)
     // Only the title derives a display name: the id stays the artifact key
     // for the URL, downloads and docked-row highlighting.
     expect(sheet.current()).toBe('chess')

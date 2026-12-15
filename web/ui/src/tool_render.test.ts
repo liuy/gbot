@@ -1,19 +1,39 @@
 import { describe, it, expect } from 'vitest'
-import { isDiffOutput, renderToolOutput } from './tool_render'
+import { renderToolOutput } from './tool_render'
 
-// ── A. isDiffOutput — diff detection ─────────────────────────────────
+// ── A. routing — diff by tool NAME, never by output shape ────────────
 
-describe('isDiffOutput', () => {
-  it('detects single-line diff', () => {
-    expect(isDiffOutput(' 5 -const x')).toBe(true)
+describe('renderToolOutput routing', () => {
+  it('Write output with diff lines renders as a diff block', () => {
+    const html = renderToolOutput(' 1 +foo', false, 'Write')
+    expect(html).toContain('diff-block')
+    expect(html).toContain('diff-add')
   })
 
-  it('detects diff with summary prefix', () => {
-    expect(isDiffOutput('Added 1 line\n 5 -const x')).toBe(true)
+  it('Edit output with diff lines renders as a diff block', () => {
+    const html = renderToolOutput(' 2 -old\n 3 +new', false, 'Edit')
+    expect(html).toContain('diff-block')
+    expect(html).toContain('diff-del')
+    expect(html).toContain('diff-add')
   })
 
-  it('rejects plain text', () => {
-    expect(isDiffOutput('clean output')).toBe(false)
+  it('Repl output with diff-looking lines does NOT render as a diff block', () => {
+    const html = renderToolOutput('10 +xxx', false, 'Repl')
+    expect(html).not.toContain('diff-block')
+    expect(html).not.toContain('diff-add')
+    expect(html).toContain('xxx')
+  })
+
+  it('Bash output with diff-looking lines does NOT render as a diff block', () => {
+    const html = renderToolOutput('10 +xxx', false, 'Bash')
+    expect(html).not.toContain('diff-block')
+    expect(html).toContain('xxx')
+  })
+
+  it('unknown/absent tool name routes to markdown', () => {
+    const html = renderToolOutput(' 1 +foo')
+    expect(html).not.toContain('diff-block')
+    expect(html).toContain('foo')
   })
 })
 
@@ -24,9 +44,9 @@ describe('renderToolOutput', () => {
     expect(renderToolOutput('')).toBe('')
   })
 
-  it('strips ANSI codes from diff before rendering', () => {
+  it('strips ANSI codes from Write diff before rendering', () => {
     const ansiDiff = '\x1b[1m 5 -const x\x1b[0m'
-    const html = renderToolOutput(ansiDiff)
+    const html = renderToolOutput(ansiDiff, false, 'Write')
     expect(html).not.toContain('\x1b[')
     expect(html).toContain('diff-del')
   })
@@ -64,16 +84,16 @@ const x = 1;
   })
 })
 
-// ── C. renderDiff — line-level rendering ──────────────────────────────
+// ── C. renderDiff — line-level rendering (routed via Write/Edit) ─────
 
 describe('renderDiff output', () => {
   it('applies green background to added lines', () => {
-    const html = renderToolOutput(' 5 +const x = 1;')
+    const html = renderToolOutput(' 5 +const x = 1;', false, 'Write')
     expect(html).toContain('diff-add')
   })
 
   it('applies red background to removed lines', () => {
-    const html = renderToolOutput(' 5 -const x = 1;')
+    const html = renderToolOutput(' 5 -const x = 1;', false, 'Edit')
     expect(html).toContain('diff-del')
   })
 
@@ -82,7 +102,7 @@ describe('renderDiff output', () => {
     // A standalone context line without +/- is not a diff → goes to markdown.
     const diff = ` 3  import hljs
  5 -old line`
-    const html = renderToolOutput(diff)
+    const html = renderToolOutput(diff, false, 'Edit')
     expect(html).toContain('text-t2')
     expect(html).toContain('diff-del')
   })
@@ -93,7 +113,7 @@ describe('renderDiff output', () => {
  4  import DOMPurify
  5 -const OLD = 1
  5 +const NEW = 2`
-    const html = renderToolOutput(diff)
+    const html = renderToolOutput(diff, false, 'Write')
     // hljs wraps text in <span> tags, so check for raw text presence via regex
     expect(html).toMatch(/Added/)
     expect(html).toMatch(/removed/)
@@ -104,6 +124,16 @@ describe('renderDiff output', () => {
     expect(html).toContain('diff-add')
     // removed line → red
     expect(html).toContain('diff-del')
+  })
+
+  it('rows keep whitespace-pre (no break-all shredding) and the block scrolls horizontally', () => {
+    const html = renderToolOutput(' 5 -const aVeryLongIdentifierName = computeSomething(x, y);', false, 'Write')
+    // Negative lookahead: whitespace-pre-wrap would still match bare
+    // 'whitespace-pre', so pin the exact class token.
+    expect(html).toMatch(/whitespace-pre(?![\w-])/)
+    expect(html).not.toContain('break-all')
+    expect(html).not.toContain('whitespace-pre-wrap')
+    expect(html).toContain('diff-block overflow-x-auto')
   })
 })
 
@@ -125,7 +155,7 @@ describe('renderToolOutput integration', () => {
     const diff = ` 3  import hljs
  5 -old line
  5 +new line`
-    const html = renderToolOutput(diff)
+    const html = renderToolOutput(diff, false, 'Edit')
     // Each line in its own div with correct class
     expect(html).toContain('diff-del')
     expect(html).toContain('diff-add')

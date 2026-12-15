@@ -6129,7 +6129,9 @@ describe('chat mutation kills: committed history rendering', () => {
     const inner = document.querySelector('[data-tool-root][data-tool-name="Edit"]') as HTMLElement
     expect(inner).toBeTruthy()
     const innerBody = inner.querySelector('.md-body') as HTMLElement
-    expect(innerBody.textContent).toBe('file contents here\n')
+    // Edit routes to the diff renderer by NAME: the row div carries the text
+    // verbatim (no markdown trailing-newline artifact).
+    expect(innerBody.textContent).toBe('file contents here')
     // The Edit row finalized: duration element leaves the running style.
     const dur = inner.querySelector('.text-t3, .text-red') as HTMLElement
     expect(dur.className).not.toContain('text-blue')
@@ -9226,7 +9228,9 @@ describe('chat mutation kills: closing stragglers', () => {
     dispatchEvents([{ type: 'tool_end', tool_result: { tool_use_id: 't-old', display_output: 'older tool output' } }])
     const old = document.querySelector('[data-tool-root][data-tool-name="Edit"]') as HTMLElement
     ;(old.querySelector('[data-tool-header]') as HTMLElement).click()
-    expect(old.querySelector('.md-body')!.textContent).toBe('older tool output\n')
+    // Edit routes to the diff renderer by NAME: row divs carry the text
+    // verbatim (no markdown trailing-newline artifact).
+    expect(old.querySelector('.md-body')!.textContent).toBe('older tool output')
   })
 
   it('an agent-tagged text_start never opens a main text block', () => {

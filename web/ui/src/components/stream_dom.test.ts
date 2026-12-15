@@ -6,6 +6,7 @@ import {
   appendThinkingBlock,
   setToolSummary,
   setToolOutput,
+  setToolName,
   finishTool,
   appendToolChildrenContainer,
   toggleToolExpanded,
@@ -423,6 +424,47 @@ describe('setToolOutput', () => {
     toggleToolExpanded(h)
     setToolOutput(h, '```js\nconst x = 1\n```')
     expect(h.body.innerHTML).toContain('hljs-keyword')
+  })
+
+  it('stores the tool name on handles and keeps it in lockstep via setToolName', () => {
+    const parent = newParent()
+    const h = appendToolBlock(parent, 'Grep')
+    expect(h.toolName).toBe('Grep')
+    setToolName(h, 'Task')
+    expect(h.toolName).toBe('Task')
+    expect(h.root.dataset.toolName).toBe('Task')
+    expect(h.nameEl.textContent).toBe('Task')
+  })
+
+  it('Repl block with diff-looking output renders markdown, not a diff block', () => {
+    const parent = newParent()
+    const h = appendToolBlock(parent, 'Repl')
+    toggleToolExpanded(h)
+    setToolOutput(h, '10 +xxx')
+    expect(h.body.innerHTML).not.toContain('diff-block')
+    expect(h.body.textContent).toContain('xxx')
+  })
+
+  it('Write block with diff output renders as a diff block', () => {
+    const parent = newParent()
+    const h = appendToolBlock(parent, 'Write')
+    toggleToolExpanded(h)
+    setToolOutput(h, ' 1 +foo')
+    expect(h.body.innerHTML).toContain('diff-block')
+    expect(h.body.innerHTML).toContain('diff-add')
+  })
+
+  it('deferred flush routes by the name at flush time, not defer time', () => {
+    const parent = newParent()
+    // tool_start renders a bare name; tool_run corrects it before the
+    // user expands and the pending frame flushes.
+    const h = appendToolBlock(parent, '')
+    setToolOutput(h, ' 1 +foo') // folded → pending
+    expect(h.pendingOutput).toBe(' 1 +foo')
+    setToolName(h, 'Write')
+    toggleToolExpanded(h) // expand → flush
+    expect(h.body.innerHTML).toContain('diff-block')
+    expect(h.body.innerHTML).toContain('diff-add')
   })
 })
 
