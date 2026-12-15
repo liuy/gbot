@@ -543,8 +543,9 @@ describe('chat desktop shell (integration)', () => {
     // and its row opens the pane surface before closing the flyout.
     ;(h.chat.root.querySelector('[data-rail-sec="artifacts"]') as HTMLElement).click()
     expect(flyout.classList.contains('open')).toBe(true)
-    const rows = Array.from(flyout.querySelectorAll('.rail-flyout-item')) as HTMLElement[]
-    expect(rows.map((r) => r.textContent)).toEqual(['game.html', 'model.glb'])
+    // Shared tree rows: name span + relative time (1m / 2m ago).
+    const rows = Array.from(flyout.querySelectorAll('.artifact-row')) as HTMLElement[]
+    expect(rows.map((r) => r.textContent)).toEqual(['game.html1m', 'model.glb2m'])
     rows[0].click()
     await flushMicrotasks()
     expect(flyout.classList.contains('open')).toBe(false)
@@ -558,6 +559,22 @@ describe('chat desktop shell (integration)', () => {
     expect(navFolded(h.chat)).toBe(true)
     ;(h.chat.root.querySelector('button[aria-label="Menu"]') as HTMLElement).click()
     expect(navFolded(h.chat)).toBe(false)
+  })
+  it('the open pane docks its row inside the artifacts flyout (gb-docked-sync → syncRows)', async () => {
+    const h = await mountDesktop(1200)
+    await clickArtifactRow(h.chat, 'game.html')
+    await flushMicrotasks()
+    // The pane is open and the sidebar row is docked; the rail flyout does
+    // not exist yet (hover is decoupled from the pane lifecycle).
+    ;(h.chat.root.querySelector('[data-rail-sec="artifacts"]') as HTMLElement).click()
+    const flyout = document.querySelector('[data-rail-flyout]') as HTMLElement
+    expect(flyout.classList.contains('open')).toBe(true)
+    const flyoutRow = flyout.querySelector('[data-artifact-row="game.html"]') as HTMLElement
+    expect(flyoutRow).not.toBeNull()
+    // The pane opened BEFORE these rows were built: the bar can only come
+    // from the rebuild dispatching gb-docked-sync and the shell re-marking
+    // with its document-scope query.
+    expect(flyoutRow.classList.contains('docked')).toBe(true)
   })
 
   it('an artifact write during a desktop session refreshes the nav list', async () => {

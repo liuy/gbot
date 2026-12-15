@@ -184,12 +184,22 @@ export function createDesktopShell(opts: DesktopShellOpts): DesktopShellHandles 
       ['data-game-row', c?.kind === 'artifact' ? c.name : null],
       ['data-artifact-row', c?.kind === 'artifact' ? c.name : null],
     ]
+    // document scope: the rail flyout's rows live on document.body (they
+    // escape the collapsed rail's clipping) and must dock like the
+    // sidebar's rows. Empty-valued attrs (settings panel rows) never match
+    // a non-null key.
     for (const [attr, key] of marks) {
-      for (const row of chatRoot.querySelectorAll(`[${attr}]`)) {
+      for (const row of document.querySelectorAll(`[${attr}]`)) {
         row.classList.toggle('docked', key !== null && row.getAttribute(attr) === key)
       }
     }
   }
+  // The flyout rebuilds its rows AFTER the pane opens (hover is decoupled
+  // from pane lifecycle) — rows re-render, then ask for a re-sync. Sidebar
+  // dispatches on document; the flyout is body-level, so a chatRoot-scoped
+  // listener would never hear it (events travel target→ancestors only).
+  const onDockedSync = () => syncRows()
+  document.addEventListener('gb-docked-sync', onDockedSync)
 
   const close = () => {
     if (closing || !current) return
@@ -361,6 +371,7 @@ export function createDesktopShell(opts: DesktopShellOpts): DesktopShellHandles 
       wide.removeEventListener('change', onGateChange)
       fine.removeEventListener('change', onGateChange)
       window.removeEventListener('resize', onResize)
+      document.removeEventListener('gb-docked-sync', onDockedSync)
       setPopupBoundary(null)
     },
   }

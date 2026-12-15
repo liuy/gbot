@@ -4,12 +4,14 @@ import type { PluginCard } from './plugin_host'
 import { bindLongPress, isImeKeyEvent } from './utils'
 import { BUILTIN_GAMES, GAME_TITLE_KEYS } from './games'
 
-// Re-exports keep the old import surface (tests, rail-icons) stable.
-export { BUILTIN_GAMES, GAME_TITLE_KEYS } from './games'
 import { createElement, createNode } from './dom'
 import { createIconButton } from './buttons'
-import { renderIcon, type IconName } from './icons'
-import { t, currentLocale, type StaticKey } from './i18n'
+import { createArtifactTree, formatRelativeTime } from './artifact_tree'
+import { t, type StaticKey } from './i18n'
+
+// Re-exports keep the old import surface (tests, rail-icons) stable.
+export { BUILTIN_GAMES, GAME_TITLE_KEYS } from './games'
+export { artifactIconFor } from './artifact_tree'
 
 export interface SidebarHandles {
   root: HTMLElement
@@ -39,33 +41,6 @@ export interface SidebarHandles {
   setDesktop: (on: boolean) => void
   // Esc layered close (chat.ts): true when a flyout was open and is now
   // closed, false when there was nothing to close.
-}
-
-// Compact relative-time unit suffixes per locale family, read at call time
-// so callers keep the plain (unixMs) signature. en keeps the historical
-// short units; zh/zh-TW use native unit chars. An unknown stem falls back
-// to the en row (same rule as t()'s en fallback).
-const REL_UNITS: Record<string, Record<string, string>> = {
-  en: { now: 'now', s: 's', m: 'm', h: 'h', d: 'd', mo: 'mo', y: 'y' },
-  zh: { now: '现在', s: '秒', m: '分', h: '小时', d: '天', mo: '个月', y: '年' },
-  'zh-TW': { now: '現在', s: '秒', m: '分', h: '小時', d: '天', mo: '個月', y: '年' },
-}
-
-function formatRelativeTime(unixMs: number): string {
-  const u = REL_UNITS[currentLocale()] ?? REL_UNITS.en
-  const diffMs = Date.now() - unixMs
-  if (diffMs < 0) return u.now
-  const sec = Math.floor(diffMs / 1000)
-  if (sec < 60) return sec + u.s
-  const min = Math.floor(sec / 60)
-  if (min < 60) return min + u.m
-  const hr = Math.floor(min / 60)
-  if (hr < 24) return hr + u.h
-  const day = Math.floor(hr / 24)
-  if (day < 30) return day + u.d
-  const mon = Math.floor(day / 30)
-  if (mon < 12) return mon + u.mo
-  return Math.floor(mon / 12) + u.y
 }
 
 // Builtin games render as a persistent group above Artifacts: they launch the
@@ -113,15 +88,6 @@ const PLUGINS_VIEWBOX = '3 1 18 19.5'
 const PLUGINS_STROKE = (1.7 * 19.5) / 24
 const RAIL_PLUGINS_ICON = railGlyph(PLUGINS_PATHS, PLUGINS_VIEWBOX, PLUGINS_STROKE)
 const RAIL_ARTIFACTS_ICON = railGlyph(ARTIFACTS_PATHS)
-
-// Extension-based file icon for artifact rows and document chips.
-export const artifactIconFor = (name: string): IconName => {
-  if (/\.(mp4|mov|webm)$/.test(name)) return 'film'
-  if (/\.(png|jpe?g|gif|webp)$/.test(name)) return 'image'
-  if (/\.(apk|zip|gz)$/.test(name)) return 'box'
-  if (/\.html?$/.test(name)) return 'globe'
-  return 'file'
-}
 
 export function createSidebar(opts: { mainContent: HTMLElement }): SidebarHandles {
   const { mainContent } = opts
@@ -443,19 +409,24 @@ export function createSidebar(opts: { mainContent: HTMLElement }): SidebarHandle
   let latestCards: PluginCard[] = []
   let latestArtifacts: ArtifactListItem[] = []
 
-  const byMtimeDesc = (a: { name: string; mtime: number }, b: { name: string; mtime: number }) =>
-    b.mtime - a.mtime || a.name.localeCompare(b.name)
-
   let latestSessions: SessionListItem[] = []
   let latestCurrentID = ''
 
-  type RailFlyoutItem = { label: string; activate: () => void; cls?: string; disabled?: boolean }
+  // attrs carry the shell's docked-row keys (data-*-row) so syncRows can mark
+  // the open pane's row inside the flyout — the same hooks the nav rows wear.
+  type RailFlyoutItem = {
+    label: string
+    activate: () => void
+    cls?: string
+    disabled?: boolean
+    attrs?: Record<string, string>
+  }
   // Row source per section — the same arrays the nav renders, never
-  // re-sorted. Exception: artifacts re-sorts mtime desc (name tie-break), the
-  // same order the nav tree now renders — the flyout stays flat (full-path
-  // labels, no folder rows). Plugins filters to running cards, matching the
-  // nav's clickable rows (standby rows aren't clickable there either).
-  const railFlyoutItems = (sec: RailSec): RailFlyoutItem[] => {
+  // re-sorted. Artifacts is absent: the flyout mounts the shared tree
+  // (renderFlyoutRows), not a flat list. Plugins filters to running cards,
+  // matching the nav's clickable rows (standby rows aren't clickable there
+  // either).
+  const railFlyoutItems = (sec: Exclude<RailSec, 'artifacts'>): RailFlyoutItem[] => {
     switch (sec) {
       case 'sessions':
         // The ＋ lives in the flyout title row (see openRailFlyout), not as
@@ -471,18 +442,24 @@ export function createSidebar(opts: { mainContent: HTMLElement }): SidebarHandle
         return BUILTIN_GAMES.map((g) => ({
           label: t(GAME_TITLE_KEYS[g.id]),
           activate: () => handlers.artifactClick(g.id),
+          attrs: { 'data-game-row': g.id },
         }))
       case 'desktop':
-        return latestDevices.map((d) => ({ label: d.name, activate: () => handlers.deviceClick(d) }))
+        return latestDevices.map((d) => ({
+          label: d.name,
+          activate: () => handlers.deviceClick(d),
+          attrs: { 'data-device-row': d.name },
+        }))
       case 'plugins':
         return latestCards
           .filter((c) => c.running)
-          .map((c) => ({ label: c.name, activate: () => handlers.pluginClick(c) }))
-      case 'artifacts':
-        return [...latestArtifacts].sort(byMtimeDesc)
-          .map((a) => ({
-            label: a.name,
-            activate: () => handlers.artifactClick(a.name),
+          .map((c) => ({
+            // capitalize matches the sidebar's plugin rows (visual only —
+            // the id and the dock key stay the raw name).
+            label: c.name,
+            cls: 'capitalize',
+            activate: () => handlers.pluginClick(c),
+            attrs: { 'data-plugin-row': c.name },
           }))
     }
   }
@@ -508,7 +485,9 @@ export function createSidebar(opts: { mainContent: HTMLElement }): SidebarHandle
       ? BUILTIN_GAMES.length
       : sec === 'sessions'
         ? latestSessions.length + 1 // the title-row ＋ keeps the flyout alive even at zero sessions
-        : railFlyoutItems(sec).length
+        : sec === 'artifacts'
+          ? latestArtifacts.length
+          : railFlyoutItems(sec).length
 
   const HOVER_IN = 350
   const HOVER_OUT = 200
@@ -575,8 +554,11 @@ export function createSidebar(opts: { mainContent: HTMLElement }): SidebarHandle
       attrs: { 'data-rail-flyout-list': '' },
     })
     flyoutList = list
-    renderFlyoutRows(sec, list)
+    // Mount before rendering: renderFlyoutRows asks the shell to re-sync the
+    // docked bar (gb-docked-sync), and a document-scope query can only mark
+    // attached rows — a detached list would open undocked.
     railFlyout.append(title, list)
+    renderFlyoutRows(sec, list)
     flyoutSec = sec
     railFlyout.classList.add('open')
     for (const [id, btn] of Object.entries(railBtnOf)) btn.classList.toggle('open', id === sec)
@@ -589,23 +571,44 @@ export function createSidebar(opts: { mainContent: HTMLElement }): SidebarHandle
 
   const renderFlyoutRows = (sec: RailSec, list: HTMLElement) => {
     list.replaceChildren()
-    for (const item of railFlyoutItems(sec)) {
-      const row = createNode('button', {
-        className: 'rail-flyout-item' + (item.cls ? ' ' + item.cls : ''),
-        props: { type: 'button' },
-        attrs: { role: 'menuitem' },
-        text: item.label,
-      }) as HTMLButtonElement
-      if (item.disabled) {
-        row.disabled = true
-        row.classList.add('opacity-40', 'pointer-events-none')
+    if (sec === 'artifacts') {
+      // The shared tree, not a flat list: the flyout and the expanded nav
+      // used to render artifacts independently and drifted (hover language,
+      // docked marking, tree support). Fresh instance per rebuild — rows are
+      // rebuilt bare on every refetch here too, so a persistent instance
+      // would keep expansions no nav surface keeps.
+      list.appendChild(
+        createArtifactTree({
+          items: latestArtifacts,
+          onOpen: (name) => {
+            closeRailFlyout()
+            handlers.artifactClick(name)
+          },
+        }).root,
+      )
+    } else {
+      for (const item of railFlyoutItems(sec)) {
+        const row = createNode('button', {
+          className: 'rail-flyout-item' + (item.cls ? ' ' + item.cls : ''),
+          props: { type: 'button' },
+          attrs: { role: 'menuitem', ...item.attrs },
+          text: item.label,
+        }) as HTMLButtonElement
+        if (item.disabled) {
+          row.disabled = true
+          row.classList.add('opacity-40', 'pointer-events-none')
+        }
+        row.addEventListener('click', () => {
+          closeRailFlyout()
+          item.activate()
+        })
+        list.appendChild(row)
       }
-      row.addEventListener('click', () => {
-        closeRailFlyout()
-        item.activate()
-      })
-      list.appendChild(row)
     }
+    // Rows rebuilt bare: the open pane's docked bar would be gone. The shell
+    // listens on document (the flyout lives on document.body, outside the
+    // chat root's subtree) and re-marks the fresh rows.
+    document.dispatchEvent(new Event('gb-docked-sync'))
   }
 
 
@@ -797,105 +800,16 @@ export function createSidebar(opts: { mainContent: HTMLElement }): SidebarHandle
     if (busy) setStreaming(true)
   }
 
-  const artifactRowClass =
-    'artifact-row flex items-center gap-2 px-3 py-2 rounded-lg cursor-pointer hover:bg-ink3/30'
-
-  const artifactFileRow = (a: ArtifactListItem, prefixLen: number, depth: number): HTMLElement => {
-    const row = createElement('div', artifactRowClass + ' text-t2')
-    // Full path, the name the pane opens by: the shell's docked-row
-    // highlight keys on it exactly like data-plugin-row.
-    row.setAttribute('data-artifact-row', a.name)
-    if (depth > 0) row.style.paddingLeft = 26 + (depth - 1) * 18 + 'px'
-    row.appendChild(
-      renderIcon(artifactIconFor(a.name), { size: 16, className: 'shrink-0 text-t3' }),
-    )
-    const nameSpan = createElement('span', 'text-[13px] truncate flex-1')
-    nameSpan.textContent = a.name.slice(prefixLen)
-    const timeSpan = createElement('span', 'text-[10px] text-t3 shrink-0')
-    timeSpan.textContent = formatRelativeTime(a.mtime)
-    row.append(nameSpan, timeSpan)
-    row.addEventListener('click', () => {
-      handlers.artifactClick(a.name)
+  // The expanded nav's tree. onOpen is the surface wrapper: the nav closes
+  // itself (mobile drawer) after handing the name to the pane opener; the
+  // rail flyout's wrapper closes the flyout instead (renderFlyoutRows).
+  const artifactTree = createArtifactTree({
+    items: [],
+    onOpen: (name) => {
+      handlers.artifactClick(name)
       closeImmediate()
-    })
-    return row
-  }
-
-  // Tree order is strictly mtime desc at every level: a normalize pass gives
-  // each directory mtime = max of its children, then the whole level (files
-  // and folders mixed) sorts by mtime with a name tie-break — a folder row
-  // sits at its newest child's time position and its children render in
-  // place, sorted the same way recursively. Structure mirrors the approved
-  // demo (ui-artifacts-drill-demo.html norm/addRows). prefixLen skips the
-  // already-rendered path segments so items keep their full names — clicks
-  // need the full path, display needs the rest.
-  type ArtifactNode =
-    | { file: ArtifactListItem; name: string; mtime: number }
-    | { dir: string; name: string; mtime: number; kids: ArtifactNode[] }
-
-
-  const normalizeLevel = (items: ArtifactListItem[], prefixLen: number): ArtifactNode[] => {
-    const nodes: ArtifactNode[] = []
-    const dirs = new Map<string, ArtifactListItem[]>()
-    for (const a of items) {
-      const slash = a.name.indexOf('/', prefixLen)
-      if (slash < 0) {
-        nodes.push({ file: a, name: a.name.slice(prefixLen), mtime: a.mtime })
-      } else {
-        const dir = a.name.slice(prefixLen, slash)
-        const group = dirs.get(dir)
-        if (group) group.push(a)
-        else dirs.set(dir, [a])
-      }
-    }
-    for (const [dir, group] of dirs) {
-      const kids = normalizeLevel(group, prefixLen + dir.length + 1)
-      nodes.push({ dir, name: dir, mtime: Math.max(...kids.map((k) => k.mtime)), kids })
-    }
-    return nodes.sort(byMtimeDesc)
-  }
-
-  const renderArtifactTree = (
-    nodes: ArtifactNode[],
-    prefixLen: number,
-    depth: number,
-    mount: HTMLElement,
-  ) => {
-    for (const node of nodes) {
-      if ('file' in node) {
-        mount.appendChild(artifactFileRow(node.file, prefixLen, depth))
-        continue
-      }
-      const row = createElement('div', artifactRowClass + ' text-t1')
-      row.setAttribute('data-artifact-dir', node.dir)
-      if (depth > 0) row.style.paddingLeft = 26 + (depth - 1) * 18 + 'px'
-      // Row anatomy: folder icon leads (aligned with file icons), THEN the
-      // chevron — icon → chevron → name. The chevron rotates 90° while
-      // expanded.
-      const folderIcon = renderIcon('folder', { size: 16, className: 'shrink-0 text-t3' })
-      const chev = renderIcon('chevron-right', {
-        size: 14,
-        className: 'shrink-0 text-t3 transition-transform duration-200',
-      })
-      const nameSpan = createElement('span', 'text-[13px] truncate flex-1')
-      nameSpan.textContent = node.dir + '/'
-      const timeSpan = createElement('span', 'text-[10px] text-t3 shrink-0')
-      timeSpan.textContent = formatRelativeTime(node.mtime)
-      row.append(folderIcon, chev, nameSpan, timeSpan)
-      // Expansion is DOM-local on purpose: setArtifacts rebuilds the whole
-      // tree on every refetch, so persisted open-state would not survive it.
-      // Instant toggle (no height animation) — no max-height cap to clip.
-      const children = createElement('div', 'hidden')
-      renderArtifactTree(node.kids, prefixLen + node.dir.length + 1, depth + 1, children)
-      row.addEventListener('click', () => {
-        chev.classList.toggle('rotate-90')
-        children.classList.toggle('hidden')
-      })
-      const wrap = createElement('div', '')
-      wrap.append(row, children)
-      mount.appendChild(wrap)
-    }
-  }
+    },
+  })
 
   const setArtifacts = (items: ArtifactListItem[]) => {
     latestArtifacts = items
@@ -909,7 +823,14 @@ export function createSidebar(opts: { mainContent: HTMLElement }): SidebarHandle
       })
       artifactsList.appendChild(empty)
     } else {
-      renderArtifactTree(normalizeLevel(items, 0), 0, 0, artifactsList)
+      // The tree root is persistent (one instance for the section's life);
+      // setItems rebuilds its rows in place. Guard the append: setArtifacts
+      // fires on every refetch and re-appending a same-parent node is a
+      // superfluous DOM move.
+      if (artifactTree.root.parentElement !== artifactsList) {
+        artifactsList.appendChild(artifactTree.root)
+      }
+      artifactTree.setItems(items)
     }
     // An open rail artifacts flyout swaps rows in place — the fresh-on-open
     // pull lands here; re-place clamps against the new list height.

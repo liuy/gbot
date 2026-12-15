@@ -115,9 +115,9 @@ describe('engine rename chat wiring', () => {
       'Delete engines',
       'Rename engine',
     ])
-    // Bare-tool styling: compensated padding (34px hit) + hover wash, no
-    // full-width button chrome.
-    expect(renameBtn(panel).className).toContain('p-2.5 -m-2.5 rounded-lg hover:bg-ink3/50')
+    // Factory icon button: sm 28px box (hover wash back to the pre-M19
+    // footprint), no full-width button chrome.
+    expect(renameBtn(panel).className).toContain('w-7 h-7 rounded-lg hover:bg-ink3/50')
     expect(renameBtn(panel).className).not.toContain('w-full')
     // Optical size: the pencil glyph fills its whole viewBox (coords 2..22)
     // while +/− span 5..19, so it renders one step smaller to match.

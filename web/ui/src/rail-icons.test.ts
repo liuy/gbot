@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import fs from 'fs'
 import path from 'path'
 import { createSidebar, type SidebarHandles } from './sidebar'
+import { renderIcon } from './icons'
 import { initLocale } from './i18n'
 import type { RemoteDevice } from './vnc'
 import type { PluginCard } from './plugin_host'
@@ -250,9 +251,9 @@ describe('rail icon shortcuts → direct action / hover flyout', () => {
     const sidebar = mountSidebar()
     const onArtifactClick = vi.fn()
     sidebar.onArtifactClick(onArtifactClick)
-    // Deliberately unsorted input: the flyout sorts mtime desc (the order the
-    // nav tree renders), so b.md (mtime 3) leads even though it is listed
-    // second — insertion order alone cannot satisfy this expectation.
+    // Deliberately unsorted input: the shared tree sorts mtime desc at every
+    // level, so sub/ (its newest child leads the whole list) renders first —
+    // insertion order alone cannot satisfy this expectation.
     const items = [
       { name: 'a.html', size: 1, mtime: 1 },
       { name: 'sub/b.md', size: 1, mtime: 3 },
@@ -262,27 +263,106 @@ describe('rail icon shortcuts → direct action / hover flyout', () => {
     railBtnOf(sidebar, 'artifacts').click()
     expect(flyoutOpen()).toBe(true)
     expect(flyoutOf().querySelector('.rail-flyout-title')?.textContent).toBe('Artifacts')
-    const rows = flyoutRows()
-    expect(rows.length).toBe(3)
-    expect(rows.map((r) => r.textContent)).toEqual(['sub/b.md', 'c.png', 'a.html'])
-    rows[0].click()
+    // Tree rows (.artifact-row), not .rail-flyout-item buttons: the dir row
+    // with its in-place child, then the two top-level files.
+    const rows = flyoutOf().querySelectorAll('.artifact-row')
+    expect(rows.length).toBe(4)
+    expect(rows[0].getAttribute('data-artifact-dir')).toBe('sub')
+    expect(rows[1].getAttribute('data-artifact-row')).toBe('sub/b.md')
+    expect(rows[2].getAttribute('data-artifact-row')).toBe('c.png')
+    expect(rows[3].getAttribute('data-artifact-row')).toBe('a.html')
+    rows[1].click()
     expect(onArtifactClick).toHaveBeenCalledTimes(1)
     expect(onArtifactClick).toHaveBeenCalledWith('sub/b.md')
     expect(flyoutOpen()).toBe(false)
   })
 
-  it('artifacts flyout stays flat with full-path labels: mtime tie-breaks by name asc, no folder rows', () => {
+  it('flyout artifacts render the shared tree: dir row anatomy identical to the nav\'s', () => {
     const sidebar = mountSidebar()
     sidebar.setArtifacts([
-      { name: 'z/late.txt', size: 1, mtime: 5 },
-      { name: 'b.html', size: 1, mtime: 9 },
-      { name: 'a.html', size: 1, mtime: 9 },
+      { name: 'top.html', size: 1, mtime: 9 },
+      { name: 'sub/b.md', size: 1, mtime: 3 },
     ])
     railBtnOf(sidebar, 'artifacts').click()
     expect(flyoutOpen()).toBe(true)
-    // Equal mtimes (9) tie-break name asc; the nested file keeps its full
-    // path as the label and no 'z' folder row is inserted.
-    expect(flyoutRows().map((r) => r.textContent)).toEqual(['a.html', 'b.html', 'z/late.txt'])
+    const dirRow = flyoutOf().querySelector('[data-artifact-dir="sub"]') as HTMLElement
+    expect(dirRow).not.toBeNull()
+    // Icon → chevron → name → time: the exact anatomy pins the sidebar pins,
+    // because it is the same rendering — a diverging flyout copy would fail
+    // these outerHTML comparisons.
+    expect((dirRow.children[0] as SVGSVGElement).outerHTML).toBe(
+      renderIcon('folder', { size: 16, className: 'shrink-0 text-t3' }).outerHTML,
+    )
+    expect((dirRow.children[1] as SVGSVGElement).outerHTML).toBe(
+      renderIcon('chevron-right', {
+        size: 14,
+        className: 'shrink-0 text-t3 transition-transform duration-200',
+      }).outerHTML,
+    )
+    expect((dirRow.children[2] as HTMLElement).textContent).toBe('sub/')
+    expect((dirRow.children[2] as HTMLElement).className).toBe('text-[13px] truncate flex-1')
+    expect((dirRow.children[3] as HTMLElement).className).toBe('text-[10px] text-t3 shrink-0')
+  })
+
+  it('expansion toggles inside the flyout: children unhide, chevron rotates, no open fires', () => {
+    const sidebar = mountSidebar()
+    const onArtifactClick = vi.fn()
+    sidebar.onArtifactClick(onArtifactClick)
+    sidebar.setArtifacts([
+      { name: 'sub/b.md', size: 1, mtime: 3 },
+      { name: 'sub/deep/c.txt', size: 1, mtime: 2 },
+    ])
+    railBtnOf(sidebar, 'artifacts').click()
+    const dirRow = flyoutOf().querySelector('[data-artifact-dir="sub"]') as HTMLElement
+    const children = dirRow.nextElementSibling as HTMLElement
+    const chev = dirRow.querySelectorAll('svg')[1]
+    expect(children.classList.contains('hidden')).toBe(true)
+    expect(chev.classList.contains('rotate-90')).toBe(false)
+
+    dirRow.click()
+    expect(children.classList.contains('hidden')).toBe(false)
+    expect(chev.classList.contains('rotate-90')).toBe(true)
+    expect(onArtifactClick).not.toHaveBeenCalled()
+    expect(flyoutOpen()).toBe(true)
+
+    dirRow.click()
+    expect(children.classList.contains('hidden')).toBe(true)
+    expect(chev.classList.contains('rotate-90')).toBe(false)
+    expect(onArtifactClick).not.toHaveBeenCalled()
+  })
+
+  it('a file row inside a flyout dir carries data-artifact-row and opens via onArtifactClick', () => {
+    const sidebar = mountSidebar()
+    const onArtifactClick = vi.fn()
+    sidebar.onArtifactClick(onArtifactClick)
+    sidebar.setArtifacts([{ name: 'sub/b.md', size: 1, mtime: 3 }])
+    railBtnOf(sidebar, 'artifacts').click()
+    const fileRow = flyoutOf().querySelector('[data-artifact-row="sub/b.md"]') as HTMLElement
+    expect(fileRow).not.toBeNull()
+    // Full path on the row: the shell's document-scope syncRows keys the
+    // docked bar on this exact attribute value.
+    expect(fileRow.getAttribute('data-artifact-row')).toBe('sub/b.md')
+    fileRow.click()
+    expect(onArtifactClick).toHaveBeenCalledTimes(1)
+    expect(onArtifactClick).toHaveBeenCalledWith('sub/b.md')
+    expect(flyoutOpen()).toBe(false)
+  })
+
+  it('every flyout row rebuild asks the shell to re-sync the docked bar', () => {
+    const sidebar = mountSidebar()
+    const synced = vi.fn()
+    document.addEventListener('gb-docked-sync', synced)
+    try {
+      sidebar.setArtifacts([{ name: 'only.html', size: 1, mtime: 1 }])
+      railBtnOf(sidebar, 'artifacts').click()
+      expect(synced).toHaveBeenCalledTimes(1)
+      // The fresh-on-open pull landing re-renders the open flyout — that
+      // rebuild must re-sync too, or the fresh rows lose the pane's bar.
+      sidebar.setArtifacts([{ name: 'new.html', size: 1, mtime: 2 }])
+      expect(synced).toHaveBeenCalledTimes(2)
+    } finally {
+      document.removeEventListener('gb-docked-sync', synced)
+    }
   })
 
   it('a single artifact: the artifacts click opens the flyout; the row click is the artifact click', () => {
@@ -292,9 +372,10 @@ describe('rail icon shortcuts → direct action / hover flyout', () => {
     sidebar.setArtifacts([artifact('only.html')])
     railBtnOf(sidebar, 'artifacts').click()
     expect(flyoutOpen()).toBe(true)
-    const rows = flyoutRows()
+    const rows = flyoutOf().querySelectorAll('.artifact-row')
     expect(rows.length).toBe(1)
-    expect(rows[0].textContent).toBe('only.html')
+    // Tree rows append the relative time to the name.
+    expect(rows[0].textContent).toContain('only.html')
     rows[0].click()
     expect(onArtifactClick).toHaveBeenCalledTimes(1)
     expect(onArtifactClick).toHaveBeenCalledWith('only.html')

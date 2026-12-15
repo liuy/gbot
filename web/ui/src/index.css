@@ -991,8 +991,10 @@ model-viewer { --progress-bar-color: var(--color-blue); }
 .desktop-shell.nav-collapsed > [data-sidebar] > [data-settings-btn] { display: none; }
 /* .docked = the sidebar's selection language. Settings accordion rows opt
    into the same class when their panel is open, so an expanded row reads
-   exactly like an open sidebar pane (left 2px --color-blue bar + t1). */
-[data-sidebar] .docked, .menu-row.docked { color: var(--color-t1); box-shadow: inset 2px 0 0 var(--color-blue); }
+   exactly like an open sidebar pane (left 2px --color-blue bar + t1).
+   .artifact-row.docked covers the rail flyout's tree rows, which live on
+   document.body outside any [data-sidebar] scope. */
+[data-sidebar] .docked, .menu-row.docked, .artifact-row.docked { color: var(--color-t1); box-shadow: inset 2px 0 0 var(--color-blue); }
 
 /* Rail hover flyout: multi-item sections list their entries beside the
    shortcut icon (≤1-entry sections click straight through instead). The
@@ -1026,9 +1028,11 @@ model-viewer { --progress-bar-color: var(--color-blue); }
    item's own unlayered color above — .text-blue sits in @layer utilities
    and would lose (see the layer note below). Hover (:939) still wins. */
 .rail-flyout-item.text-blue { color: var(--color-blue); font-weight: 500; }
-/* Hover rides the sidebar's existing .docked paradigm: the ink brightens and
-   a 2px blue bar insets at the left edge — no new background language. */
-.rail-flyout-item:hover, .rail-flyout-item:focus-visible, .rail-flyout-item.docked { color: var(--color-t1); box-shadow: inset 2px 0 0 var(--color-blue); }
+/* Hover/focus = the sidebar's wash idiom (ink3/30 via color-mix so the
+   token adapts per theme); the docked bar is RESERVED for selection —
+   hover never draws it, matching the expanded sidebar's split. */
+.rail-flyout-item:hover, .rail-flyout-item:focus-visible { color: var(--color-t1); background: color-mix(in srgb, var(--color-ink3) 30%, transparent); }
+.rail-flyout-item.docked { color: var(--color-t1); box-shadow: inset 2px 0 0 var(--color-blue); }
 /* Trigger tint while its flyout is open (the demo's .rail-btn.open). */
 .sidebar-mini [data-rail-sec].open { color: var(--color-t1); background: var(--color-card); }
 
