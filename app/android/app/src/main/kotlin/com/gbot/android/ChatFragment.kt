@@ -39,7 +39,6 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.appcompat.app.AppCompatDelegate
 import androidx.browser.customtabs.CustomTabColorSchemeParams
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.core.content.ContextCompat
@@ -1030,11 +1029,6 @@ class ChatFragment : Fragment() {
         }
     }
 
-    // Test seam for the AppCompatDelegate handoff (same idiom as
-    // ArtifactDownloader.requestRender): production reaches the real static;
-    // the theme tests count invocations to pin the redundant-call guard.
-    internal var nightModeApplier: (Int) -> Unit = AppCompatDelegate::setDefaultNightMode
-
     /**
      * Legacy force-dark, driven by THEME STATE. Algorithmic darkening (wired
      * above) is Chromium-gated to targetSdk >= 33 — this app deliberately
@@ -1069,11 +1063,15 @@ class ChatFragment : Fragment() {
     /**
      * WUI theme report handler: NativeThemeBridge.onThemeChanged hops here
      * onto the main thread (WebView's JavaBridge thread must not touch the
-     * window / AppCompatDelegate), and the theme tests call it directly.
-     * Besides the status-bar icons it also drives the WebView's legacy
-     * force-dark state (applyWebDark) and flips the app's night mode so
-     * WebView algorithmic darkening follows the WUI theme once a future
-     * targetSdk bump makes that feature live.
+     * window). The report drives exactly two things — the WebView's legacy
+     * force-dark state (applyWebDark) and the status-bar icon contrast —
+     * and NOTHING else: the wui is the single theme decision-maker. The
+     * old AppCompatDelegate.setDefaultNightMode handoff here was an
+     * oscillator (2026-12-15 device log: every pin re-dispatched a
+     * synthetic configuration that raced the in-flight report and the two
+     * sides chased each other forever); its target — WebView algorithmic
+     * darkening — stays inert at targetSdk 28 and tracks the SYSTEM theme
+     * anyway once a future targetSdk bump lands, so nothing replaced it.
      */
     internal fun applyWuiTheme(dark: Boolean) {
         isDarkTheme = dark
@@ -1084,18 +1082,6 @@ class ChatFragment : Fragment() {
             WindowInsetsControllerCompat(window, window.decorView)
                 .isAppearanceLightStatusBars = !dark
         }
-        val mode = if (dark) AppCompatDelegate.MODE_NIGHT_YES else AppCompatDelegate.MODE_NIGHT_NO
-        if (AppCompatDelegate.getDefaultNightMode() == mode) return
-        // This flip is not loop-free, it converges: appcompat overrides the
-        // activity's resources in place (no recreation — MainActivity's
-        // configChanges covers uiMode) and dispatches a synthetic
-        // onConfigurationChanged, which re-pushes the uiMode the wui just
-        // reported; the wui re-reports the same theme and the redundancy
-        // guard above short-circuits — one extra round trip per flip, then a
-        // fixed point. Genuine system flips keep flowing because the push
-        // reads the application-context uiMode, which appcompat never
-        // overrides (see systemUiModeFlag).
-        nightModeApplier(mode)
     }
 
     /**

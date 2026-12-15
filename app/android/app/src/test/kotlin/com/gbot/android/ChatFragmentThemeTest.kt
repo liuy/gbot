@@ -37,7 +37,7 @@ class ChatFragmentThemeTest {
 
 	@Before
 	fun setUp() {
-		// sDefaultNightMode is process-global and outlives a test method —
+		 // sDefaultNightMode is process-global and outlives a test method —
 		// reset to the app's untouched startup value so the guard's baseline
 		// is deterministic regardless of test order.
 		AppCompatDelegate.setDefaultNightMode(AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM)
@@ -48,15 +48,23 @@ class ChatFragmentThemeTest {
 	}
 
 	@Test
-	fun themeReport_mapsDarkToNightYesAndLightToNightNo() {
+	fun themeReport_leavesTheAppNightModeUntouched() {
+		// RED pin for the 2026-12-15 oscillation: the wui is the single
+		// theme decision-maker, and the old setDefaultNightMode handoff here
+		// re-dispatched a synthetic configuration that raced the in-flight
+		// report — report and push chased each other forever (device log:
+		// report dark=true pinned=1 → flip 1->2 → config night=32 → push
+		// isLight=false → report dark=false → flip 2->1 → …). The report
+		// drives force-dark and the status bar ONLY; the app-level night
+		// mode stays FOLLOW_SYSTEM so the uiMode level keeps tracking the
+		// system and appcompat never synthesizes a config from our side.
 		fragment.applyWuiTheme(true)
 		assertThat(AppCompatDelegate.getDefaultNightMode())
-			.isEqualTo(AppCompatDelegate.MODE_NIGHT_YES)
+			.isEqualTo(AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM)
 		fragment.applyWuiTheme(false)
 		assertThat(AppCompatDelegate.getDefaultNightMode())
-			.isEqualTo(AppCompatDelegate.MODE_NIGHT_NO)
+			.isEqualTo(AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM)
 	}
-
 	@Test
 	@Suppress("DEPRECATION")
 	fun webViewInit_seedsForceDarkOnBeforeAnyReport() {
@@ -90,53 +98,6 @@ class ChatFragmentThemeTest {
 		fragment.applyWuiTheme(false)
 		assertThat(WebSettingsCompat.getForceDark(webView.settings))
 			.isEqualTo(WebSettingsCompat.FORCE_DARK_OFF)
-	}
-
-	@Test
-	fun unchangedReport_appliesNightModeOnlyOncePerChange() {
-		val applied = mutableListOf<Int>()
-		// The stub updates the real static so the guard judges the true app
-		// state while counting every handoff — a missing guard shows up as
-		// duplicate entries, a wrong comparison target as missing ones.
-		fragment.nightModeApplier = { mode ->
-			AppCompatDelegate.setDefaultNightMode(mode)
-			applied.add(mode)
-		}
-
-		fragment.applyWuiTheme(true)
-		fragment.applyWuiTheme(true)
-		assertThat(applied).containsExactly(AppCompatDelegate.MODE_NIGHT_YES)
-
-		fragment.applyWuiTheme(false)
-		assertThat(applied)
-			.containsExactly(AppCompatDelegate.MODE_NIGHT_YES, AppCompatDelegate.MODE_NIGHT_NO)
-			.inOrder()
-	}
-
-	@Test
-	fun pinnedNightMode_systemUiModeFlagKeepsReportingTheSystemValue() {
-		// Pin via the wui report — the production entry point. On device,
-		// appcompat also overrides the activity's resources to the pinned
-		// mode afterwards, so any read of the fragment's (activity's)
-		// resources from here on reports the PINNED value, not the system's.
-		fragment.applyWuiTheme(true)
-		assertThat(AppCompatDelegate.getDefaultNightMode())
-			.isEqualTo(AppCompatDelegate.MODE_NIGHT_YES)
-		// System theme = the OPPOSITE of the pin. RuntimeEnvironment updates
-		// the application configuration in place, the same object the
-		// on-device system flip would land in.
-		RuntimeEnvironment.setQualifiers("notnight")
-		assertThat(fragment.systemUiModeFlag())
-			.isEqualTo(Configuration.UI_MODE_NIGHT_NO)
-		// Robolectric 4.11 limitation (probed empirically): the activity and
-		// application contexts share ONE Resources object and appcompat takes
-		// the recreate path instead of the in-place override, so this test
-		// cannot go red against a revert to the fragment-resources read —
-		// that corruption is only observable on device. It DOES red-light the
-		// other corruptible sources: the pinned static below, and any cached
-		// flag instead of the application config.
-		assertThat(AppCompatDelegate.getDefaultNightMode())
-			.isEqualTo(AppCompatDelegate.MODE_NIGHT_YES)
 	}
 
 	@Test
