@@ -287,24 +287,22 @@ describe('rail icon shortcuts → direct action / hover flyout', () => {
     expect(flyoutOpen()).toBe(true)
     const dirRow = flyoutOf().querySelector('[data-artifact-dir="sub"]') as HTMLElement
     expect(dirRow).not.toBeNull()
-    // Icon → chevron → name → time: the exact anatomy pins the sidebar pins,
-    // because it is the same rendering — a diverging flyout copy would fail
-    // these outerHTML comparisons.
+    // Icon → name → time: the exact anatomy pins the sidebar pins, because
+    // it is the same rendering — a diverging flyout copy would fail these
+    // outerHTML comparisons. The closed folder is followed by its hidden
+    // folder-open twin (the "/" suffix names the directory, no chevron).
     expect((dirRow.children[0] as SVGSVGElement).outerHTML).toBe(
       renderIcon('folder', { size: 16, className: 'shrink-0 text-t3' }).outerHTML,
     )
     expect((dirRow.children[1] as SVGSVGElement).outerHTML).toBe(
-      renderIcon('chevron-right', {
-        size: 14,
-        className: 'shrink-0 text-t3 transition-transform duration-200',
-      }).outerHTML,
+      renderIcon('folder-open', { size: 16, className: 'shrink-0 text-t3 hidden' }).outerHTML,
     )
     expect((dirRow.children[2] as HTMLElement).textContent).toBe('sub/')
     expect((dirRow.children[2] as HTMLElement).className).toBe('text-[13px] truncate flex-1')
     expect((dirRow.children[3] as HTMLElement).className).toBe('text-[10px] text-t3 shrink-0')
   })
 
-  it('expansion toggles inside the flyout: children unhide, chevron rotates, no open fires', () => {
+  it('expansion toggles inside the flyout: children unhide, icon pair swaps, no open fires', () => {
     const sidebar = mountSidebar()
     const onArtifactClick = vi.fn()
     sidebar.onArtifactClick(onArtifactClick)
@@ -315,19 +313,21 @@ describe('rail icon shortcuts → direct action / hover flyout', () => {
     railBtnOf(sidebar, 'artifacts').click()
     const dirRow = flyoutOf().querySelector('[data-artifact-dir="sub"]') as HTMLElement
     const children = dirRow.nextElementSibling as HTMLElement
-    const chev = dirRow.querySelectorAll('svg')[1]
+    const svgs = dirRow.querySelectorAll('svg')
     expect(children.classList.contains('hidden')).toBe(true)
-    expect(chev.classList.contains('rotate-90')).toBe(false)
+    expect(svgs[0].classList.contains('hidden')).toBe(false)
+    expect(svgs[1].classList.contains('hidden')).toBe(true)
 
     dirRow.click()
     expect(children.classList.contains('hidden')).toBe(false)
-    expect(chev.classList.contains('rotate-90')).toBe(true)
+    expect(svgs[0].classList.contains('hidden')).toBe(true)
+    expect(svgs[1].classList.contains('hidden')).toBe(false)
     expect(onArtifactClick).not.toHaveBeenCalled()
     expect(flyoutOpen()).toBe(true)
-
     dirRow.click()
     expect(children.classList.contains('hidden')).toBe(true)
-    expect(chev.classList.contains('rotate-90')).toBe(false)
+    expect(svgs[0].classList.contains('hidden')).toBe(false)
+    expect(svgs[1].classList.contains('hidden')).toBe(true)
     expect(onArtifactClick).not.toHaveBeenCalled()
   })
 

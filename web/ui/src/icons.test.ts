@@ -123,6 +123,16 @@ describe('renderIcon — outline variant', () => {
     expect(renderIcon('folder').getAttribute('stroke-width')).toBe('2')
   })
 
+  it('folder-open carries its two subpaths verbatim (the artifacts expand state)', () => {
+    const el = renderIcon('folder-open')
+    expect(el.getAttribute('stroke-width')).toBe('2')
+    const ds = [...el.querySelectorAll('path')].map((p) => p.getAttribute('d'))
+    expect(ds).toEqual([
+      'M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2v9z',
+      'M2 10h20',
+    ])
+  })
+
   it('refresh strokeWidth defaults to 2.5', () => {
     expect(renderIcon('refresh').getAttribute('stroke-width')).toBe('2.5')
   })

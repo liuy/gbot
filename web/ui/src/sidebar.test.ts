@@ -449,7 +449,7 @@ describe('createSidebar', () => {
       }
     })
 
-    it('clicking a dir row toggles expansion and chevron without firing open', () => {
+    it('clicking a dir row toggles expansion and the folder icon pair without firing open', () => {
       const { sidebar } = setup()
       const handler = vi.fn()
       sidebar.onArtifactClick(handler)
@@ -461,19 +461,23 @@ describe('createSidebar', () => {
         '.sidebar-artifacts [data-artifact-dir="video"]',
       ) as HTMLElement
       const children = dirRow.nextElementSibling as HTMLElement
-      // Two svgs on a dir row: folder icon first, the rotating chevron second.
-      const chev = dirRow.querySelectorAll('svg')[1]
+      // Closed folder first, the folder-open twin (hidden while closed)
+      // second — the "/" suffix names the directory, the pair carries state.
+      const svgs = dirRow.querySelectorAll('svg')
       expect(children.classList.contains('hidden')).toBe(true)
-      expect(chev.classList.contains('rotate-90')).toBe(false)
+      expect(svgs[0].classList.contains('hidden')).toBe(false)
+      expect(svgs[1].classList.contains('hidden')).toBe(true)
 
       dirRow.click()
       expect(children.classList.contains('hidden')).toBe(false)
-      expect(chev.classList.contains('rotate-90')).toBe(true)
+      expect(svgs[0].classList.contains('hidden')).toBe(true)
+      expect(svgs[1].classList.contains('hidden')).toBe(false)
       expect(handler).not.toHaveBeenCalled()
 
       dirRow.click()
       expect(children.classList.contains('hidden')).toBe(true)
-      expect(chev.classList.contains('rotate-90')).toBe(false)
+      expect(svgs[0].classList.contains('hidden')).toBe(false)
+      expect(svgs[1].classList.contains('hidden')).toBe(true)
       expect(handler).not.toHaveBeenCalled()
     })
 
@@ -1057,20 +1061,17 @@ describe('artifact tree structure pins', () => {
     expect(rows[2].getAttribute('data-artifact-dir')).toBe('c')
   })
 
-  it('dir rows carry the anatomy: folder icon leads, chevron after the icon, name, time', () => {
+  it('dir rows carry the anatomy: closed folder, hidden folder-open twin, name with slash, time', () => {
     const { sidebar } = setup()
     sidebar.setArtifacts([{ name: 'video/a.mp4', size: 1, mtime: Date.now() }])
     const dirRow = sidebar.root.querySelector('[data-artifact-dir="video"]') as HTMLElement
-    // Icon leads (aligned with file icons), THEN the chevron
-    // (icon → chevron → name) — no leading slot.
+    // Icon leads (aligned with file icons) — no chevron: the trailing "/"
+    // names the directory, the hidden folder-open twin carries the state.
     expect((dirRow.children[0] as SVGSVGElement).outerHTML).toBe(
       renderIcon('folder', { size: 16, className: 'shrink-0 text-t3' }).outerHTML,
     )
     expect((dirRow.children[1] as SVGSVGElement).outerHTML).toBe(
-      renderIcon('chevron-right', {
-        size: 14,
-        className: 'shrink-0 text-t3 transition-transform duration-200',
-      }).outerHTML,
+      renderIcon('folder-open', { size: 16, className: 'shrink-0 text-t3 hidden' }).outerHTML,
     )
     expect((dirRow.children[2] as HTMLElement).className).toBe('text-[13px] truncate flex-1')
     expect((dirRow.children[2] as HTMLElement).textContent).toBe('video/')

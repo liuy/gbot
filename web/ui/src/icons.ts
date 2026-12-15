@@ -16,6 +16,7 @@ export type IconName =
   | 'globe'
   | 'box'
   | 'folder'
+  | 'folder-open'
   | 'x'
   | 'refresh'
   | 'upload'
@@ -138,6 +139,14 @@ const ICONS: Record<IconName, IconDef> = {
   // ui-artifacts-drill-demo.html).
   folder: {
     path: '<path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>',
+    variant: 'outline',
+    defaultStrokeWidth: 2,
+  },
+  // feather folder-minus minus the minus: expanded-state twin of folder for
+  // the artifacts tree (the trailing "/" names the directory, the icon pair
+  // carries open vs closed).
+  'folder-open': {
+    path: '<path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2v9z"/><path d="M2 10h20"/>',
     variant: 'outline',
     defaultStrokeWidth: 2,
   },

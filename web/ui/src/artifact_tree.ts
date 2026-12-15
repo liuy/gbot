@@ -124,19 +124,16 @@ export function createArtifactTree(opts: {
       const row = createElement('div', artifactRowClass + ' text-t1')
       row.setAttribute('data-artifact-dir', node.dir)
       if (depth > 0) row.style.paddingLeft = 26 + (depth - 1) * 18 + 'px'
-      // Row anatomy: folder icon leads (aligned with file icons), THEN the
-      // chevron — icon → chevron → name. The chevron rotates 90° while
-      // expanded.
+      // Row anatomy: icon → name — no chevron. The trailing "/" on the name
+      // already says "directory" (user ruling), so the expansion state rides
+      // the icon itself: closed folder vs folder-open.
       const folderIcon = renderIcon('folder', { size: 16, className: 'shrink-0 text-t3' })
-      const chev = renderIcon('chevron-right', {
-        size: 14,
-        className: 'shrink-0 text-t3 transition-transform duration-200',
-      })
+      const openIcon = renderIcon('folder-open', { size: 16, className: 'shrink-0 text-t3 hidden' })
       const nameSpan = createElement('span', 'text-[13px] truncate flex-1')
       nameSpan.textContent = node.dir + '/'
       const timeSpan = createElement('span', 'text-[10px] text-t3 shrink-0')
       timeSpan.textContent = formatRelativeTime(node.mtime)
-      row.append(folderIcon, chev, nameSpan, timeSpan)
+      row.append(folderIcon, openIcon, nameSpan, timeSpan)
       // Expansion is DOM-local, kept over an explicit expanded-set: it is the
       // mechanism both surfaces already shipped, and setItems rebuilds the
       // whole tree on every refetch, so persisted open-state would not
@@ -145,7 +142,8 @@ export function createArtifactTree(opts: {
       const children = createElement('div', 'hidden')
       renderArtifactTree(node.kids, prefixLen + node.dir.length + 1, depth + 1, children)
       row.addEventListener('click', () => {
-        chev.classList.toggle('rotate-90')
+        folderIcon.classList.toggle('hidden')
+        openIcon.classList.toggle('hidden')
         children.classList.toggle('hidden')
       })
       const wrap = createElement('div', '')
