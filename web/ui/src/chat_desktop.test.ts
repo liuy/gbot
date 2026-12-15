@@ -489,7 +489,7 @@ describe('chat desktop shell (integration)', () => {
     expect(paneW(h.chat)).toBe(432)
   })
 
-  it('the rail has only the gear; the header hamburger expands a folded nav and the pane clamps to the room left', async () => {
+  it('the rail has the sessions slot, four shortcuts, and the gear; the header hamburger expands a folded nav and the pane clamps to the room left', async () => {
     const h = await mountDesktop(1024)
     ;(h.chat.root.querySelector('[data-plugin-row="terminal"]') as HTMLElement).click()
     expect(navFolded(h.chat)).toBe(true)

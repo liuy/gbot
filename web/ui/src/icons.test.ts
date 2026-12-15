@@ -119,6 +119,10 @@ describe('renderIcon — outline variant', () => {
     expect(renderIcon('box').getAttribute('stroke-width')).toBe('2')
   })
 
+  it('folder strokeWidth defaults to 2', () => {
+    expect(renderIcon('folder').getAttribute('stroke-width')).toBe('2')
+  })
+
   it('refresh strokeWidth defaults to 2.5', () => {
     expect(renderIcon('refresh').getAttribute('stroke-width')).toBe('2.5')
   })

@@ -205,9 +205,20 @@ export function placePopupAtTrigger(panel: HTMLElement, trigger: HTMLElement) {
   const r = trigger.getBoundingClientRect()
   const w = panel.offsetWidth
   const h = panel.offsetHeight
-  // Right edge at the trigger's right edge, never past a 10px viewport inset
-  // (a panel wider than the viewport pins its left edge at the inset).
-  panel.style.left = `${Math.max(10 + w / 2, Math.min(r.right - w / 2, window.innerWidth - 10 - w / 2))}px`
+  // Two candidates, EACH pre-clamped to the viewport's right inset, then the
+  // righter one wins:
+  //   right-aligned — panel's right edge on the trigger's right edge;
+  //   left-aligned  — panel's left edge on the trigger's left edge (opens
+  //                   rightward from the click point).
+  // On a left-leaning trigger (zh layout: trigger right ≈310 < the panel
+  // width) right-alignment would push the panel against the screen's left
+  // wall (M9 regression, user-visible) — left-alignment wins there. On a
+  // right-edge trigger (context popover) both candidates clamp to the same
+  // viewport inset — nothing regresses. Never past the right inset either
+  // way (the old floor r.left + w/2 unclamped would overflow right).
+  const rightAligned = Math.min(r.right - w / 2, window.innerWidth - 10 - w / 2)
+  const leftAligned = Math.min(r.left + w / 2, window.innerWidth - 10 - w / 2)
+  panel.style.left = `${Math.max(rightAligned, leftAligned)}px`
   const maxTop = window.innerHeight - h - 12
   panel.style.top = `${Math.max(10, Math.min(r.bottom + 6, maxTop))}px`
 }

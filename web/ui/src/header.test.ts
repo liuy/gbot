@@ -2660,9 +2660,9 @@ describe('Header engine picker delete', () => {
     for (const b of btns) {
       expect(b.querySelector('svg')!.getAttribute('width')).toBe('16')
       expect(b.className).not.toContain('w-full')
-      // Bare icon button spec: compensated pad (36px hit) + round + hover
-      // wash, shared by + and −.
-      expect(b.className).toContain('p-2.5 -m-2.5 rounded-lg hover:bg-ink3/50')
+      // Factory icon button: sm 28px box (hover wash back to the pre-M19
+      // footprint) + rounded-lg, shared by + and −.
+      expect(b.className).toContain('w-7 h-7 rounded-lg hover:bg-ink3/50')
     }
   })
 

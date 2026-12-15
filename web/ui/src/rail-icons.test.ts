@@ -250,18 +250,39 @@ describe('rail icon shortcuts → direct action / hover flyout', () => {
     const sidebar = mountSidebar()
     const onArtifactClick = vi.fn()
     sidebar.onArtifactClick(onArtifactClick)
-    const items = [artifact('a.html'), artifact('sub/b.md'), artifact('c.png')]
+    // Deliberately unsorted input: the flyout sorts mtime desc (the order the
+    // nav tree renders), so b.md (mtime 3) leads even though it is listed
+    // second — insertion order alone cannot satisfy this expectation.
+    const items = [
+      { name: 'a.html', size: 1, mtime: 1 },
+      { name: 'sub/b.md', size: 1, mtime: 3 },
+      { name: 'c.png', size: 1, mtime: 2 },
+    ]
     sidebar.setArtifacts(items)
     railBtnOf(sidebar, 'artifacts').click()
     expect(flyoutOpen()).toBe(true)
     expect(flyoutOf().querySelector('.rail-flyout-title')?.textContent).toBe('Artifacts')
     const rows = flyoutRows()
     expect(rows.length).toBe(3)
-    expect(rows.map((r) => r.textContent)).toEqual(['a.html', 'sub/b.md', 'c.png'])
-    rows[1].click()
+    expect(rows.map((r) => r.textContent)).toEqual(['sub/b.md', 'c.png', 'a.html'])
+    rows[0].click()
     expect(onArtifactClick).toHaveBeenCalledTimes(1)
     expect(onArtifactClick).toHaveBeenCalledWith('sub/b.md')
     expect(flyoutOpen()).toBe(false)
+  })
+
+  it('artifacts flyout stays flat with full-path labels: mtime tie-breaks by name asc, no folder rows', () => {
+    const sidebar = mountSidebar()
+    sidebar.setArtifacts([
+      { name: 'z/late.txt', size: 1, mtime: 5 },
+      { name: 'b.html', size: 1, mtime: 9 },
+      { name: 'a.html', size: 1, mtime: 9 },
+    ])
+    railBtnOf(sidebar, 'artifacts').click()
+    expect(flyoutOpen()).toBe(true)
+    // Equal mtimes (9) tie-break name asc; the nested file keeps its full
+    // path as the label and no 'z' folder row is inserted.
+    expect(flyoutRows().map((r) => r.textContent)).toEqual(['a.html', 'b.html', 'z/late.txt'])
   })
 
   it('a single artifact: the artifacts click opens the flyout; the row click is the artifact click', () => {

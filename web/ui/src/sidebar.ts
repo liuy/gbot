@@ -442,13 +442,19 @@ export function createSidebar(opts: { mainContent: HTMLElement }): SidebarHandle
   let latestDevices: RemoteDevice[] = []
   let latestCards: PluginCard[] = []
   let latestArtifacts: ArtifactListItem[] = []
+
+  const byMtimeDesc = (a: { name: string; mtime: number }, b: { name: string; mtime: number }) =>
+    b.mtime - a.mtime || a.name.localeCompare(b.name)
+
   let latestSessions: SessionListItem[] = []
   let latestCurrentID = ''
 
   type RailFlyoutItem = { label: string; activate: () => void; cls?: string; disabled?: boolean }
   // Row source per section — the same arrays the nav renders, never
-  // re-sorted. Plugins filters to running cards, matching the nav's
-  // clickable rows (standby rows aren't clickable there either).
+  // re-sorted. Exception: artifacts re-sorts mtime desc (name tie-break), the
+  // same order the nav tree now renders — the flyout stays flat (full-path
+  // labels, no folder rows). Plugins filters to running cards, matching the
+  // nav's clickable rows (standby rows aren't clickable there either).
   const railFlyoutItems = (sec: RailSec): RailFlyoutItem[] => {
     switch (sec) {
       case 'sessions':
@@ -473,10 +479,11 @@ export function createSidebar(opts: { mainContent: HTMLElement }): SidebarHandle
           .filter((c) => c.running)
           .map((c) => ({ label: c.name, activate: () => handlers.pluginClick(c) }))
       case 'artifacts':
-        return latestArtifacts.map((a) => ({
-          label: a.name,
-          activate: () => handlers.artifactClick(a.name),
-        }))
+        return [...latestArtifacts].sort(byMtimeDesc)
+          .map((a) => ({
+            label: a.name,
+            activate: () => handlers.artifactClick(a.name),
+          }))
     }
   }
   const railFlyoutTitle = (sec: RailSec): string => {
@@ -800,7 +807,7 @@ export function createSidebar(opts: { mainContent: HTMLElement }): SidebarHandle
     row.setAttribute('data-artifact-row', a.name)
     if (depth > 0) row.style.paddingLeft = 26 + (depth - 1) * 18 + 'px'
     row.appendChild(
-      renderIcon(artifactIconFor(a.name), { size: 14, className: 'shrink-0 text-t3' }),
+      renderIcon(artifactIconFor(a.name), { size: 16, className: 'shrink-0 text-t3' }),
     )
     const nameSpan = createElement('span', 'text-[13px] truncate flex-1')
     nameSpan.textContent = a.name.slice(prefixLen)
@@ -814,47 +821,72 @@ export function createSidebar(opts: { mainContent: HTMLElement }): SidebarHandle
     return row
   }
 
-  // Groups the flat newest-first listing into an in-place tree. A directory
-  // row sits at its newest child's position (groups form at first occurrence,
-  // so group[0] is always the group's newest item) and carries that child's
-  // mtime. prefixLen skips the already-rendered path segments so items keep
-  // their full names — clicks need the full path, display needs the rest.
+  // Tree order is strictly mtime desc at every level: a normalize pass gives
+  // each directory mtime = max of its children, then the whole level (files
+  // and folders mixed) sorts by mtime with a name tie-break — a folder row
+  // sits at its newest child's time position and its children render in
+  // place, sorted the same way recursively. Structure mirrors the approved
+  // demo (ui-artifacts-drill-demo.html norm/addRows). prefixLen skips the
+  // already-rendered path segments so items keep their full names — clicks
+  // need the full path, display needs the rest.
+  type ArtifactNode =
+    | { file: ArtifactListItem; name: string; mtime: number }
+    | { dir: string; name: string; mtime: number; kids: ArtifactNode[] }
+
+
+  const normalizeLevel = (items: ArtifactListItem[], prefixLen: number): ArtifactNode[] => {
+    const nodes: ArtifactNode[] = []
+    const dirs = new Map<string, ArtifactListItem[]>()
+    for (const a of items) {
+      const slash = a.name.indexOf('/', prefixLen)
+      if (slash < 0) {
+        nodes.push({ file: a, name: a.name.slice(prefixLen), mtime: a.mtime })
+      } else {
+        const dir = a.name.slice(prefixLen, slash)
+        const group = dirs.get(dir)
+        if (group) group.push(a)
+        else dirs.set(dir, [a])
+      }
+    }
+    for (const [dir, group] of dirs) {
+      const kids = normalizeLevel(group, prefixLen + dir.length + 1)
+      nodes.push({ dir, name: dir, mtime: Math.max(...kids.map((k) => k.mtime)), kids })
+    }
+    return nodes.sort(byMtimeDesc)
+  }
+
   const renderArtifactTree = (
-    items: ArtifactListItem[],
+    nodes: ArtifactNode[],
     prefixLen: number,
     depth: number,
     mount: HTMLElement,
   ) => {
-    const groups = new Map<string, ArtifactListItem[]>()
-    for (const a of items) {
-      const slash = a.name.indexOf('/', prefixLen)
-      const key = slash < 0 ? '' : a.name.slice(prefixLen, slash)
-      const group = groups.get(key)
-      if (group) group.push(a)
-      else groups.set(key, [a])
-    }
-    for (const [dir, group] of groups) {
-      if (!dir) {
-        for (const a of group) mount.appendChild(artifactFileRow(a, prefixLen, depth))
+    for (const node of nodes) {
+      if ('file' in node) {
+        mount.appendChild(artifactFileRow(node.file, prefixLen, depth))
         continue
       }
       const row = createElement('div', artifactRowClass + ' text-t1')
-      row.setAttribute('data-artifact-dir', dir)
+      row.setAttribute('data-artifact-dir', node.dir)
       if (depth > 0) row.style.paddingLeft = 26 + (depth - 1) * 18 + 'px'
+      // Row anatomy: folder icon leads (aligned with file icons), THEN the
+      // chevron — icon → chevron → name. The chevron rotates 90° while
+      // expanded.
+      const folderIcon = renderIcon('folder', { size: 16, className: 'shrink-0 text-t3' })
       const chev = renderIcon('chevron-right', {
         size: 14,
         className: 'shrink-0 text-t3 transition-transform duration-200',
       })
       const nameSpan = createElement('span', 'text-[13px] truncate flex-1')
-      nameSpan.textContent = dir + '/'
+      nameSpan.textContent = node.dir + '/'
       const timeSpan = createElement('span', 'text-[10px] text-t3 shrink-0')
-      timeSpan.textContent = formatRelativeTime(group[0].mtime)
-      row.append(chev, nameSpan, timeSpan)
+      timeSpan.textContent = formatRelativeTime(node.mtime)
+      row.append(folderIcon, chev, nameSpan, timeSpan)
       // Expansion is DOM-local on purpose: setArtifacts rebuilds the whole
       // tree on every refetch, so persisted open-state would not survive it.
       // Instant toggle (no height animation) — no max-height cap to clip.
       const children = createElement('div', 'hidden')
-      renderArtifactTree(group, prefixLen + dir.length + 1, depth + 1, children)
+      renderArtifactTree(node.kids, prefixLen + node.dir.length + 1, depth + 1, children)
       row.addEventListener('click', () => {
         chev.classList.toggle('rotate-90')
         children.classList.toggle('hidden')
@@ -877,7 +909,7 @@ export function createSidebar(opts: { mainContent: HTMLElement }): SidebarHandle
       })
       artifactsList.appendChild(empty)
     } else {
-      renderArtifactTree(items, 0, 0, artifactsList)
+      renderArtifactTree(normalizeLevel(items, 0), 0, 0, artifactsList)
     }
     // An open rail artifacts flyout swaps rows in place — the fresh-on-open
     // pull lands here; re-place clamps against the new list height.

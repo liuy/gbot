@@ -360,16 +360,18 @@ function createEnginePicker(
   // left baseline — the tools read as actions on the list above. Icon-only,
   // no borders, hover wash only. Each tool renders only when the host wires it.
   const appendFooter = () => {
+    // size:'sm' 28px boxes (hover area back to the pre-M19 footprint — the
+    // M19 36px hit compensation made the hover wash read oversized) with
+    // the original hairline gap between the glyphs.
     const footer = createElement('div', 'flex items-center gap-0.5 border-t border-hairline mt-1 px-1 pt-1')
     const newBtn = createIconButton({
       icon: 'plus',
       label: t('headerNewEngine'),
       labelKey: 'headerNewEngine',
       variant: 'ghost',
-      size: 'auto',
+      size: 'sm',
       iconSize: 16,
-      // p-2.5 -m-2.5: 16+20=36px hit box (audit M19), footprint the glyph.
-      className: 'p-2.5 -m-2.5 rounded-lg hover:bg-ink3/50',
+      className: 'rounded-lg hover:bg-ink3/50',
       onClick: () => {
         onNew()
         combo.close()
@@ -382,9 +384,9 @@ function createEnginePicker(
         label: t('headerDeleteEngines'),
         labelKey: 'headerDeleteEngines',
         variant: 'ghost',
-        size: 'auto',
+        size: 'sm',
         iconSize: 16,
-        className: 'p-2.5 -m-2.5 rounded-lg hover:bg-ink3/50',
+        className: 'rounded-lg hover:bg-ink3/50',
         onClick: () => {
           delMode = !delMode
           renderList()
@@ -405,13 +407,12 @@ function createEnginePicker(
         label: t('headerRenameEngine'),
         labelKey: 'headerRenameEngine',
         variant: 'ghost',
-        size: 'auto',
+        size: 'sm',
         // 14 vs the siblings' 16 is optical, not nominal: the pencil glyph
         // fills its whole 24×24 viewBox (coords 2..22) while +/− span 5..19,
         // so equal sizes render the pencil visibly larger.
         iconSize: 14,
-        // 14+20=34px hit box with the same compensation idiom.
-        className: 'p-2.5 -m-2.5 rounded-lg hover:bg-ink3/50',
+        className: 'rounded-lg hover:bg-ink3/50',
         onClick: () => {
           // No-op while already editing (prototype renameCurrent) — the
           // second pencil tap must not reset the user's half-typed text.

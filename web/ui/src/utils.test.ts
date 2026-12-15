@@ -1731,9 +1731,10 @@ describe('placePopupAtTrigger', () => {
     try {
       const { trigger, panel } = anchored({ left: 700, right: 760, bottom: 40 }, 200, 300)
       placePopupAtTrigger(panel, trigger)
-      // Unshifted left = 760 - 200/2 = 660: the class -50% shift then lands
-      // the panel's RIGHT edge on the trigger's right edge.
-      expect(panel.style.left).toBe('660px')
+      // Unshifted left = 760 - 200/2 = 660; the trigger-left clamp
+      // (700 + 200/2 = 800) wins — visual left = 800 - 100 = 700 = the
+      // trigger's left edge: the panel opens rightward from the click point.
+      expect(panel.style.left).toBe('800px')
       expect(panel.style.top).toBe('46px')
     } finally {
       vi.unstubAllGlobals()
@@ -1744,8 +1745,9 @@ describe('placePopupAtTrigger', () => {
     vi.stubGlobal('innerWidth', 800)
     vi.stubGlobal('innerHeight', 800)
     try {
-      // Unshifted 795 - 150 = 645 → visual right 795 > 790 (10px inset):
-      // clamped to 800 - 10 - 150 = 640.
+      // Near the right edge BOTH candidates clamp to the same viewport
+      // inset (right: min(645, 640) = 640; left: min(750, 640) = 640) —
+      // the panel hugs the inset, never overflowing right.
       const { trigger, panel } = anchored({ left: 600, right: 795, bottom: 40 }, 300, 300)
       placePopupAtTrigger(panel, trigger)
       expect(panel.style.left).toBe('640px')
@@ -1775,11 +1777,12 @@ describe('placePopupAtTrigger', () => {
     vi.stubGlobal('innerWidth', 400)
     vi.stubGlobal('innerHeight', 800)
     try {
-      // min(200 - 150, 400 - 10 - 150) = 50 drops below the lower bound
-      // max(10 + 150) = 160 — the wide-panel floor wins, not the clamped edge.
+      // min(right - w/2 = 50, viewport clamp 240) = 50; the trigger-left
+      // floor (0 + 150 = 150) wins over that — visual left = 150 - 150 = 0,
+      // flush with the trigger's left edge, fully inside the viewport.
       const { trigger, panel } = anchored({ left: 0, right: 200, bottom: 40 }, 300, 300)
       placePopupAtTrigger(panel, trigger)
-      expect(panel.style.left).toBe('160px')
+      expect(panel.style.left).toBe('150px')
       expect(panel.style.top).toBe('46px')
     } finally {
       vi.unstubAllGlobals()
@@ -1812,7 +1815,7 @@ describe('placePopupAtTrigger', () => {
       Object.defineProperty(panel, 'offsetHeight', { value: 300 })
       const host = createPopupHost({ trigger, panel, anchorTrigger: true })
       host.open()
-      expect(panel.style.left).toBe('660px')
+      expect(panel.style.left).toBe('800px')
       expect(panel.style.top).toBe('46px')
       host.close()
       expect(panel.style.left).toBe('')

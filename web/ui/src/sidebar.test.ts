@@ -301,6 +301,25 @@ describe('createSidebar', () => {
       expect(rows[2].textContent).not.toContain('video/refs/x.png')
     })
 
+    it('depth-2: a nested grandchild drives the OUTER folder\'s sort position transitively', () => {
+      const { sidebar } = setup()
+      const now = Date.now()
+      // outer/inner/newest.md is the newest artifact overall — the OUTER
+      // folder (and then inner/) must sit at the very top, transitively.
+      sidebar.setArtifacts([
+        { name: 'outer/inner/newest.md', size: 1, mtime: now - 5_000 },
+        { name: 'top.png', size: 1, mtime: now - 600_000 },
+        { name: 'outer/loose.txt', size: 1, mtime: now - 3_600_000 },
+      ])
+      const rows = sidebar.root.querySelectorAll('.sidebar-artifacts .artifact-row')
+      expect(rows[0].getAttribute('data-artifact-dir')).toBe('outer')
+      expect(rows[1].getAttribute('data-artifact-dir')).toBe('inner')
+      expect(rows[2].textContent).toContain('newest.md')
+      // Inside inner/: newest.md outranks nothing else — but outer/'s other
+      // child (loose.txt, 1h) renders after the inner/ group at root level.
+      expect(rows[3].textContent).toContain('loose.txt')
+      expect(rows[4].textContent).toContain('top.png')
+    })
     it('dir row time is the newest child\'s, not the oldest\'s', () => {
       const { sidebar } = setup()
       const now = Date.now()
@@ -342,6 +361,67 @@ describe('createSidebar', () => {
       expect(rerendered[2].textContent).toContain('top.md')
     })
 
+    // The demo fixture (ui-artifacts-drill-demo.html): first-occurrence
+    // grouping would put games/ first (its oldest child is listed first) —
+    // only strict mtime sorting produces this order.
+    const rowIdentity = (row: Element): string =>
+      row.getAttribute('data-artifact-dir') ?? row.getAttribute('data-artifact-row') ?? ''
+
+    it('every level sorts strictly by mtime desc; a folder sits at its newest child\'s time position', () => {
+      const { sidebar } = setup()
+      const now = Date.now()
+      const M = 60_000
+      const H = 3_600_000
+      const D = 24 * H
+      // Input order is deliberately hostile: each folder's OLDEST child is
+      // listed first, and an old root file precedes a folder whose newest
+      // child outranks it.
+      sidebar.setArtifacts([
+        { name: 'games/go.html', size: 1, mtime: now - 2 * D },
+        { name: 'recordings/notes.txt', size: 1, mtime: now - D },
+        { name: 'recordings/demo.mp4', size: 1, mtime: now - 3 * H },
+        { name: 'games/chess.html', size: 1, mtime: now - 5 * M },
+        { name: 'app.apk', size: 1, mtime: now - D },
+        { name: 'terminal-art.png', size: 1, mtime: now - 2 * M },
+        { name: 'report.pdf', size: 1, mtime: now - 7 * D },
+      ])
+      const rows = sidebar.root.querySelectorAll('.sidebar-artifacts .artifact-row')
+      // Root: terminal-art.png(2m) → games/(5m) → recordings/(3h) →
+      // app.apk(1d) → report.pdf(7d); children render in place, sorted the
+      // same way: games/ chess(5m)→go(2d), recordings/ demo.mp4(3h)→notes(1d).
+      expect(rows.length).toBe(9)
+      expect(Array.from(rows).map(rowIdentity)).toEqual([
+        'terminal-art.png',
+        'games',
+        'games/chess.html',
+        'games/go.html',
+        'recordings',
+        'recordings/demo.mp4',
+        'recordings/notes.txt',
+        'app.apk',
+        'report.pdf',
+      ])
+    })
+
+    it('equal mtimes tie-break by name ascending at every level', () => {
+      const { sidebar } = setup()
+      sidebar.setArtifacts([
+        { name: 'zeta.txt', size: 1, mtime: 1000 },
+        { name: 'mid/b.txt', size: 1, mtime: 1000 },
+        { name: 'alpha.txt', size: 1, mtime: 1000 },
+        { name: 'mid/a.txt', size: 1, mtime: 1000 },
+      ])
+      const rows = sidebar.root.querySelectorAll('.sidebar-artifacts .artifact-row')
+      expect(rows.length).toBe(5)
+      expect(Array.from(rows).map(rowIdentity)).toEqual([
+        'alpha.txt',
+        'mid',
+        'mid/a.txt',
+        'mid/b.txt',
+        'zeta.txt',
+      ])
+    })
+
     it('file rows map extensions to type icons', () => {
       const { sidebar } = setup()
       const now = Date.now()
@@ -359,11 +439,12 @@ describe('createSidebar', () => {
       expect(rows.length).toBe(8)
       const expected: IconName[] = ['film', 'film', 'globe', 'globe', 'box', 'box', 'image', 'file']
       // outerHTML (not innerHTML): the size and className land on the svg
-      // element itself, so innerHTML comparisons cannot see them.
+      // element itself, so innerHTML comparisons cannot see them. 16px = the
+      // demo's icon scale (ui-artifacts-drill-demo.html).
       for (let i = 0; i < expected.length; i++) {
         const svg = rows[i].querySelector('svg') as SVGSVGElement
         expect(svg.outerHTML, `row ${i} (${(rows[i].textContent || '').trim()})`).toBe(
-          renderIcon(expected[i], { size: 14, className: 'shrink-0 text-t3' }).outerHTML,
+          renderIcon(expected[i], { size: 16, className: 'shrink-0 text-t3' }).outerHTML,
         )
       }
     })
@@ -380,7 +461,8 @@ describe('createSidebar', () => {
         '.sidebar-artifacts [data-artifact-dir="video"]',
       ) as HTMLElement
       const children = dirRow.nextElementSibling as HTMLElement
-      const chev = dirRow.querySelector('svg') as SVGElement
+      // Two svgs on a dir row: folder icon first, the rotating chevron second.
+      const chev = dirRow.querySelectorAll('svg')[1]
       expect(children.classList.contains('hidden')).toBe(true)
       expect(chev.classList.contains('rotate-90')).toBe(false)
 
@@ -975,25 +1057,32 @@ describe('artifact tree structure pins', () => {
     expect(rows[2].getAttribute('data-artifact-dir')).toBe('c')
   })
 
-  it('dir rows carry the chevron icon and span classes exactly', () => {
+  it('dir rows carry the anatomy: folder icon leads, chevron after the icon, name, time', () => {
     const { sidebar } = setup()
     sidebar.setArtifacts([{ name: 'video/a.mp4', size: 1, mtime: Date.now() }])
     const dirRow = sidebar.root.querySelector('[data-artifact-dir="video"]') as HTMLElement
-    expect(dirRow.querySelector('svg')!.outerHTML).toBe(
+    // Icon leads (aligned with file icons), THEN the chevron
+    // (icon → chevron → name) — no leading slot.
+    expect((dirRow.children[0] as SVGSVGElement).outerHTML).toBe(
+      renderIcon('folder', { size: 16, className: 'shrink-0 text-t3' }).outerHTML,
+    )
+    expect((dirRow.children[1] as SVGSVGElement).outerHTML).toBe(
       renderIcon('chevron-right', {
         size: 14,
         className: 'shrink-0 text-t3 transition-transform duration-200',
       }).outerHTML,
     )
-    expect((dirRow.children[1] as HTMLElement).className).toBe('text-[13px] truncate flex-1')
-    expect((dirRow.children[2] as HTMLElement).className).toBe('text-[10px] text-t3 shrink-0')
+    expect((dirRow.children[2] as HTMLElement).className).toBe('text-[13px] truncate flex-1')
+    expect((dirRow.children[2] as HTMLElement).textContent).toBe('video/')
+    expect((dirRow.children[3] as HTMLElement).className).toBe('text-[10px] text-t3 shrink-0')
     expect(dirRow.parentElement!.className).toBe('')
   })
 
-  it('file row spans carry their exact classes', () => {
+  it('file rows lead with the icon (no slot, no chevron); spans keep their exact classes', () => {
     const { sidebar } = setup()
     sidebar.setArtifacts([{ name: 'game.html', size: 1, mtime: Date.now() }])
     const fileRow = sidebar.root.querySelector('.sidebar-artifacts .artifact-row') as HTMLElement
+    expect(fileRow.children[0].tagName).toBe('svg')
     expect((fileRow.children[1] as HTMLElement).className).toBe('text-[13px] truncate flex-1')
     expect((fileRow.children[2] as HTMLElement).className).toBe('text-[10px] text-t3 shrink-0')
     // Top-level file rows carry no indentation.
