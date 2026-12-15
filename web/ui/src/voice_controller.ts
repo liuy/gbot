@@ -12,6 +12,7 @@ import { createTTSQueue, type TTSQueue, type TTSQueueOpts } from './voice_tts'
 import { createPlayback, type Playback } from './voice_playback'
 import { renderForSpeech } from './speech_renderer'
 import { SttSession } from './stt'
+import { nativeSttDeps } from './stt_native'
 import type { EventBlockStore } from './components/event_blocks'
 import type { VoiceState } from './voice_page'
 
@@ -289,6 +290,9 @@ export function createVoiceController(deps: VoiceControllerDeps): VoiceControlle
       })
     }
     return new SttSession({
+      // APK native capture when the GBotVoice bridges exist (undefined on
+      // desktop/jsdom → the browser path is untouched).
+      deps: nativeSttDeps(),
       ptt: true,
       onText: () => {}, // voice displays partial frames only (v1 parity)
       onPartial: (text: string) => deps.onPartial?.(text),

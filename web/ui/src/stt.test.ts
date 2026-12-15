@@ -9,6 +9,7 @@ import {
   SttSession,
   type SttSessionOpts,
   type SttDeps,
+  type SttNativeCaptureHandle,
   STT_FRAME_SAMPLES,
 } from './stt'
 
@@ -154,6 +155,26 @@ function makeOpts(overrides: Partial<SttSessionOpts> = {}): SttSessionOpts {
     getPromptTexts: () => [],
     ...overrides,
   }
+}
+
+// Socket whose handshake never auto-opens: tests drive onopen/onclose by
+// hand to park start() inside the open wait.
+function manualSock() {
+  const sentText: string[] = []
+  const sentBinary: ArrayBuffer[] = []
+  const sock = {
+    bufferedAmount: 0,
+    onopen: null as (() => void) | null,
+    onerror: null as (() => void) | null,
+    onclose: null as (() => void) | null,
+    onmessage: null as ((ev: { data: unknown }) => void) | null,
+    send(data: string | ArrayBuffer) {
+      if (typeof data === 'string') sentText.push(data)
+      else sentBinary.push(data)
+    },
+    close() {},
+  }
+  return { sock, sentText, sentBinary }
 }
 
 beforeEach(() => {
@@ -341,26 +362,6 @@ describe('SttSession', () => {
     await s.toggle()
     const ws = MockWebSocket.instances[0]
     return { s, opts, ws, state, deps }
-  }
-
-  // Socket whose handshake never auto-opens: tests drive onopen/onclose by
-  // hand to park start() inside the open wait.
-  function manualSock() {
-    const sentText: string[] = []
-    const sentBinary: ArrayBuffer[] = []
-    const sock = {
-      bufferedAmount: 0,
-      onopen: null as (() => void) | null,
-      onerror: null as (() => void) | null,
-      onclose: null as (() => void) | null,
-      onmessage: null as ((ev: { data: unknown }) => void) | null,
-      send(data: string | ArrayBuffer) {
-        if (typeof data === 'string') sentText.push(data)
-        else sentBinary.push(data)
-      },
-      close() {},
-    }
-    return { sock, sentText, sentBinary }
   }
 
   it('stop before any start still announces listening:false (full teardown)', async () => {
@@ -1098,5 +1099,225 @@ describe('SttSession', () => {
     ;(s as any).diag('mic granted')
     expect(logSpy).toHaveBeenCalledWith('[stt] mic granted')
     logSpy.mockRestore()
+  })
+})
+
+// Native capture branch (APK WebView): openNativeCapture present → the
+// browser capture trio must never run; the WS protocol, start frame, and
+// teardown semantics are the shared code below the branch and stay
+// byte-identical.
+describe('SttSession native capture branch', () => {
+  // Spy deps: browser-chain members throw AND count, so a single call both
+  // fails the test and points at the leaked path. openNativeCapture records
+  // the session's frame callback for driven frame tests.
+  function nativeDeps(handleSpec: { micLevel?: () => number } = {}) {
+    const calls = { stop: 0, ctx: 0, gum: 0, worklet: 0 }
+    const handle: SttNativeCaptureHandle = {
+      stop: () => {
+        calls.stop++
+      },
+      ...(handleSpec.micLevel !== undefined ? { micLevel: handleSpec.micLevel } : {}),
+    }
+    let frameCb: ((f: Float32Array) => void) | null = null
+    const deps: SttDeps = {
+      createAudioContext: () => {
+        calls.ctx++
+        throw new Error('browser path must not run')
+      },
+      getUserMedia: () => {
+        calls.gum++
+        throw new Error('browser path must not run')
+      },
+      loadWorklet: () => {
+        calls.worklet++
+        throw new Error('browser path must not run')
+      },
+      connectSocket: () => new MockWebSocket() as unknown as SttSocketShim,
+      openNativeCapture: (f: (fr: Float32Array) => void) => {
+        frameCb = f
+        return Promise.resolve(handle)
+      },
+    }
+    return { deps, calls, frame: () => frameCb! }
+  }
+
+  it('start takes the native branch: browser trio untouched, start frame and listening intact', async () => {
+    const opts = makeOpts({ getPromptTexts: () => ['gbot voice'] })
+    const { deps, calls } = nativeDeps()
+    const s = new SttSession({ ...opts, deps })
+    await s.toggle()
+    expect(calls.ctx).toBe(0)
+    expect(calls.gum).toBe(0)
+    expect(calls.worklet).toBe(0)
+    const ws = MockWebSocket.instances[0]
+    expect(JSON.parse(ws.sentText[0])).toEqual({ type: 'start', prompt: 'gbot voice' })
+    expect(opts.onListening).toHaveBeenCalledWith(true)
+    expect(opts.onUtteranceStart).toHaveBeenCalled()
+    expect(s.active).toBe(true)
+  })
+
+  it('ptt rides the start frame identically on the native branch', async () => {
+    const opts = makeOpts({ ptt: true, getPromptTexts: () => ['bias'] })
+    const { deps } = nativeDeps()
+    const s = new SttSession({ ...opts, deps })
+    await s.toggle()
+    const ws = MockWebSocket.instances[0]
+    expect(JSON.parse(ws.sentText[0])).toEqual({ type: 'start', prompt: 'bias', ptt: true })
+  })
+
+  // D1.5 round-trip proof, hand-written byte pairs (not re-encoded via
+  // floatTo16Le itself): the native int16 → /32767 float path must land on
+  // the same wire bytes as the browser worklet path.
+  it('codec round-trip: n/32767 encodes to exactly n little-endian for every n', () => {
+    const cases: Array<[number, number, number]> = [
+      [-32767, 0x01, 0x80],
+      [-1, 0xff, 0xff],
+      [0, 0x00, 0x00],
+      [1, 0x01, 0x00],
+      [16384, 0x00, 0x40],
+      [32767, 0xff, 0x7f],
+    ]
+    for (const [n, lo, hi] of cases) {
+      expect(Array.from(floatTo16Le(new Float32Array([n / 32767])))).toEqual([lo, hi])
+    }
+    // Below the codec floor: -32768/32767 clamps to -1 → -32767 (the same
+    // 1-LSB semantics an out-of-range browser sample gets).
+    expect(Array.from(floatTo16Le(new Float32Array([-32768 / 32767])))).toEqual([0x01, 0x80])
+  })
+
+  // Entry (openNativeCapture) → middle (onFrame/pending/ready) → side
+  // effect (WS binary send) → output (done + handle stopped).
+  it('full chain: 512×0.5 frame → exact 1024-byte s16le on the wire; done stops the handle', async () => {
+    const opts = makeOpts()
+    const { deps, calls, frame } = nativeDeps()
+    const s = new SttSession({ ...opts, deps })
+    await s.toggle()
+    const ws = MockWebSocket.instances[0]
+    ws.dispatch('{"type":"ready","mode":"live"}')
+    frame()(new Float32Array(512).fill(0.5))
+    expect(ws.sentBinary.length).toBe(1)
+    expect(ws.sentBinary[0].byteLength).toBe(1024)
+    // 0.5×32767 = 16383.5 → Math.round (ties toward +∞) → 16384 = 0x4000.
+    const u8 = new Uint8Array(ws.sentBinary[0])
+    expect(u8[0]).toBe(0x00)
+    expect(u8[1]).toBe(0x40)
+    ws.dispatch('{"type":"done","text":"hi"}')
+    expect(opts.onDone).toHaveBeenCalledWith('hi')
+    expect(calls.stop).toBe(1)
+    expect(s.active).toBe(false)
+  })
+
+  it('openNativeCapture rejecting NotAllowedError: mic-denied status, no socket dialed', async () => {
+    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {})
+    const opts = makeOpts()
+    const deps: SttDeps = {
+      connectSocket: () => {
+        throw new Error('socket must not be dialed')
+      },
+      openNativeCapture: () =>
+        Promise.reject(
+          Object.assign(new Error('mic permission denied'), { name: 'NotAllowedError' }),
+        ),
+    }
+    const s = new SttSession({ ...opts, deps })
+    await s.toggle()
+    expect(opts.onStatus).toHaveBeenCalledWith(t('sttMicDenied'))
+    expect(MockWebSocket.instances.length).toBe(0)
+    expect(s.active).toBe(false)
+    expect(logSpy).toHaveBeenCalledWith('[stt] 2 FAIL native capture: NotAllowedError')
+    logSpy.mockRestore()
+  })
+
+  // Capture-leak regression anchor: the shared handshake-failure block is
+  // the native branch's ONLY unwind point — losing the nativeCapture cleanup
+  // here leaves the AudioRecord live (privacy indicator on).
+  it('ws closes mid-handshake: report, and the native handle is released exactly once', async () => {
+    const opts = makeOpts()
+    const { deps, calls } = nativeDeps({ micLevel: () => 0.42 })
+    const { sock } = manualSock()
+    const s = new SttSession({
+      ...opts,
+      deps: { ...deps, connectSocket: () => sock as unknown as SttSocketShim },
+    })
+    const pending = s.toggle()
+    await vi.waitFor(() => expect(sock.onclose).toBeTruthy())
+    sock.onclose!()
+    await pending
+    expect(opts.onStatus).toHaveBeenCalledWith(t('sttTranscribeFailed'))
+    expect(opts.onListening).not.toHaveBeenCalled()
+    expect(calls.stop).toBe(1)
+    // micRMS is the observable proxy for nativeCapture=null: a leaked
+    // handle would still answer 0.42 here.
+    expect(s.micRMS()).toBe(0)
+  })
+
+  it('teardown while openNativeCapture is pending: late handle stopped once, no status', async () => {
+    const opts = makeOpts()
+    let grant: ((h: SttNativeCaptureHandle) => void) | null = null
+    let opened = false
+    const deps: SttDeps = {
+      connectSocket: () => {
+        throw new Error('socket must not be dialed')
+      },
+      openNativeCapture: () =>
+        new Promise<SttNativeCaptureHandle>((resolve) => {
+          opened = true
+          grant = resolve
+        }),
+    }
+    const s = new SttSession({ ...opts, deps })
+    const starting = s.toggle()
+    expect(opened).toBe(true) // openNativeCapture is invoked synchronously
+    s.teardown()
+    let stopCalls = 0
+    grant!({
+      stop: () => {
+        stopCalls++
+      },
+    })
+    await starting
+    expect(stopCalls).toBe(1)
+    expect(opts.onStatus).not.toHaveBeenCalled()
+    expect(s.active).toBe(false)
+  })
+
+  it('done auto-teardown stops the native capture exactly once; idempotent re-teardown adds nothing', async () => {
+    const opts = makeOpts()
+    const { deps, calls } = nativeDeps()
+    const s = new SttSession({ ...opts, deps })
+    await s.toggle()
+    MockWebSocket.instances[0].dispatch('{"type":"done","text":"ok"}')
+    expect(calls.stop).toBe(1)
+    s.teardown()
+    expect(calls.stop).toBe(1)
+  })
+
+  it('manual stop timing out (no done) still stops the native capture', async () => {
+    vi.useFakeTimers()
+    const opts = makeOpts()
+    const { deps, calls } = nativeDeps()
+    const s = new SttSession({ ...opts, deps })
+    await s.toggle()
+    const p = s.toggle() // stop direction
+    vi.advanceTimersByTime(5000)
+    await p
+    expect(calls.stop).toBe(1)
+    expect(opts.onListening).toHaveBeenCalledWith(false)
+  })
+
+  it('micRMS reads the native handle: micLevel when present, 0 when absent or torn down', async () => {
+    const opts = makeOpts({ ptt: true })
+    const withLevel = nativeDeps({ micLevel: () => 0.42 })
+    const s1 = new SttSession({ ...opts, deps: withLevel.deps })
+    expect(s1.micRMS()).toBe(0) // before start: no handle yet
+    await s1.start()
+    expect(s1.micRMS()).toBe(0.42)
+    s1.teardown()
+    expect(s1.micRMS()).toBe(0)
+    const noLevel = nativeDeps()
+    const s2 = new SttSession({ ...opts, deps: noLevel.deps })
+    await s2.start()
+    expect(s2.micRMS()).toBe(0)
+    s2.teardown()
   })
 })

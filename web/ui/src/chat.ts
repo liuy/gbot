@@ -66,6 +66,7 @@ import { createSettingsPage } from './settings'
 import { createDesktopShell, type DesktopShellHandles } from './desktop_shell'
 import { t } from './i18n'
 import { SttSession } from './stt'
+import { nativeSttDeps } from './stt_native'
 import { createVoiceController } from './voice_controller'
 import { createVoicePage, type VoiceState } from './voice_page'
 import { createEventBlockStore } from './components/event_blocks'
@@ -866,6 +867,9 @@ export function createChat(initial: { connected: boolean }): ChatHandles {
   // joins happen inside input_bar (it owns the textarea); the session
   // passes raw deltas through.
   const sttSession = new SttSession({
+    // APK native capture when the GBotVoice bridges exist (undefined on
+    // desktop/jsdom → the browser path is untouched).
+    deps: nativeSttDeps(),
     onText: (txt) => inputBar.appendSttDelta(txt),
     onPartial: (txt) => inputBar.replaceSttSpan(txt),
     onDone: (txt) => inputBar.commitSttUtterance(txt),

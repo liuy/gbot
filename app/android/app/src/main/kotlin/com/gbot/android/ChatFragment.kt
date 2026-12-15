@@ -8,6 +8,7 @@ import android.content.ActivityNotFoundException
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.content.res.Configuration
+import android.graphics.Bitmap
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
@@ -46,7 +47,10 @@ import androidx.core.content.FileProvider
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.core.view.doOnLayout
 import androidx.fragment.app.Fragment
+import androidx.webkit.JavaScriptReplyProxy
+import androidx.webkit.WebMessageCompat
 import androidx.webkit.WebSettingsCompat
+import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import com.google.gson.Gson
 import com.google.gson.JsonArray
@@ -54,6 +58,7 @@ import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import com.google.gson.JsonPrimitive
 import java.io.File
+import java.util.Locale
 
 class ChatFragment : Fragment() {
 
@@ -305,6 +310,35 @@ class ChatFragment : Fragment() {
             val segment = Uri.parse(url).lastPathSegment ?: ""
             return segment.replace(":", "").ifBlank { "gbot-download" }
         }
+
+        // ── native STT (voice capture) ──────────────────────────────────
+        // Same companion-level treatment as the helpers above: pure string
+        // math stays plain-JUnit-testable without a Fragment instance.
+
+        /** window.GBotVoice — sync control bridge (addJavascriptInterface). */
+        internal const val VOICE_BRIDGE_NAME = "GBotVoice"
+
+        /** window.GBotVoicePort — WebMessageListener frame channel. Both
+         *  bridges register together under one feature gate, so JS seeing
+         *  one without the other is impossible. */
+        internal const val VOICE_PORT_NAME = "GBotVoicePort"
+
+        /**
+         * Guarded injection of the mic-permission answer, the same pattern
+         * as __gbotApplySystemTheme/__gbotApplyTarget: a page that never
+         * registered the callback (or a navigation that killed it) turns
+         * the evaluateJavascript into a no-op instead of a crash.
+         */
+        internal fun voicePermissionScript(granted: Boolean): String =
+            "window.__gbotVoicePermissionResult && window.__gbotVoicePermissionResult($granted);"
+
+        /**
+         * %f is the ONLY format verb affected by locale — a comma-locale
+         * "0,5000" is invalid JSON that JS silently drops and the aura
+         * freezes; Locale.US pins the decimal point.
+         */
+        internal fun levelJson(v: Float): String =
+            String.format(Locale.US, "{\"type\":\"level\",\"v\":%.4f}", v)
     }
 
     private var webView: WebView? = null
@@ -381,6 +415,25 @@ class ChatFragment : Fragment() {
                 if (granted) request.grant(request.resources) else request.deny()
             }
         }
+
+    // Native STT permission leg — deliberately separate from
+    // micPermissionLauncher above: that one belongs to the WebView's
+    // onPermissionRequest (getUserMedia), which the native path never
+    // triggers; conflating them would let one consumer steal the other's
+    // pending request. registerForActivityResult must stay a field
+    // initializer (same contract as filePickerLauncher).
+    private val voicePermissionLauncher: ActivityResultLauncher<String> =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            webView?.evaluateJavascript(voicePermissionScript(granted), null)
+        }
+
+    // Native voice-capture state. voiceReplyProxy is handed to us by the
+    // WebMessageListener on "init" and dropped on every navigation; the
+    // capture feed posts through the CURRENT proxy (a dead page's proxy
+    // makes Chromium silently drop the frame — no crash).
+    private val voiceLock = Any()
+    @Volatile private var voiceReplyProxy: JavaScriptReplyProxy? = null
+    @Volatile private var voiceCapture: VoiceCapture? = null
 
     override fun onCreateView(
         inflater: LayoutInflater,
@@ -592,6 +645,56 @@ class ChatFragment : Fragment() {
                     retryLoad()
                 }
             }
+
+            // Every navigation kills the old page's port consumer and its
+            // capture before the new page boots — the fresh page re-inits
+            // and the listener's own stopVoiceCapture is the second belt.
+            override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                stopVoiceCapture()
+                voiceReplyProxy = null
+            }
+        }
+
+        // Native STT bridges, gated as a PAIR: without ArrayBuffer support
+        // the port cannot carry binary PCM, so GBotVoice stays unregistered
+        // too — the JS side then sees no bridges and takes the browser
+        // path (old WebView APKs degrade gracefully). Registered after the
+        // webViewClient (the listener's init handler calls
+        // stopVoiceCapture) and before tryLoad (the first load's page must
+        // already see both globals — javadoc: available when the page
+        // begins to load). Origin rule "*" matches the trust surface of
+        // the three addJavascriptInterface bridges above, which already
+        // inject into arbitrary pages.
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER) &&
+            WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_ARRAY_BUFFER)
+        ) {
+            webView?.addJavascriptInterface(GBotVoiceBridge(), VOICE_BRIDGE_NAME)
+            webView?.let { wv ->
+                WebViewCompat.addWebMessageListener(
+                    wv, VOICE_PORT_NAME, setOf("*"),
+                    object : WebViewCompat.WebMessageListener {
+                        override fun onPostMessage(
+                            view: WebView,
+                            message: WebMessageCompat,
+                            sourceOrigin: Uri,
+                            isMainFrame: Boolean,
+                            replyProxy: JavaScriptReplyProxy,
+                        ) {
+                            // iframe noise is ignored: only the main frame
+                            // owns the capture lifecycle.
+                            if (!isMainFrame) return
+                            if (message.type == WebMessageCompat.TYPE_STRING && message.data == "init") {
+                                stopVoiceCapture() // new page: the old capture's consumer is dead
+                                voiceReplyProxy = replyProxy
+                                GbotProcess.appendEvent("voice", "port ready (main frame)")
+                                replyProxy.postMessage("""{"type":"ready"}""")
+                            }
+                        }
+                    },
+                )
+            }
+        } else {
+            GbotProcess.appendEvent("voice", "web message listener unsupported — native STT disabled")
         }
 
         tryLoad()
@@ -1158,6 +1261,79 @@ class ChatFragment : Fragment() {
         }
     }
 
+    /**
+     * Start native capture into the live port. false (→ JS sttInitFailed)
+     * when the port has not handshoken or AudioRecord refuses the route.
+     * The sink/level closures read voiceReplyProxy AT POST TIME so frames
+     * always route to the current page's port — a proxy from a dead page
+     * makes Chromium drop the message, and the null after a navigation
+     * drops it here. start() may join a stale capture thread for up to 1s
+     * inside the lock (JavaBridge thread): only the start-races-exit corner
+     * ever pays it, the normal path is 0ms.
+     */
+    private fun startVoiceCapture(): Boolean = synchronized(voiceLock) {
+        if (voiceReplyProxy == null) return false
+        val app = context?.applicationContext ?: return false
+        val capture = voiceCapture ?: VoiceCapture(
+            app,
+            sink = { frame -> handler.post { voiceReplyProxy?.postMessage(frame) } },
+            level = { v -> handler.post { voiceReplyProxy?.postMessage(levelJson(v)) } },
+        ).also { voiceCapture = it }
+        capture.start()
+    }
+
+    /**
+     * Idempotent stop. May join the capture thread for up to 500ms — the
+     * plan's accepted trade: a fire-and-forget variant would break the
+     * onDestroyView "stop the mic BEFORE clearing the handler and destroying
+     * the WebView" ordering and could leave the privacy indicator on
+     * indefinitely, which is worse than one bounded stall.
+     */
+    private fun stopVoiceCapture() {
+        synchronized(voiceLock) {
+            voiceCapture?.stop()
+            voiceCapture = null
+        }
+    }
+
+    /**
+     * Exposed to the WUI as window.GBotVoice (control plane; the PCM frames
+     * ride window.GBotVoicePort). Called on WebView's JavaBridge thread —
+     * the permission launch must hop to the UI thread, and the context must
+     * never come from requireContext() (the fragment may be detached by the
+     * time the dialog answers), same contract as NativeThemeBridge.
+     */
+    private inner class GBotVoiceBridge {
+        @JavascriptInterface
+        fun hasMicPermission(): Boolean =
+            context?.let {
+                ContextCompat.checkSelfPermission(it, Manifest.permission.RECORD_AUDIO) ==
+                    PackageManager.PERMISSION_GRANTED
+            } ?: false
+
+        @JavascriptInterface
+        fun requestMicPermission() {
+            activity?.runOnUiThread {
+                if (context == null) return@runOnUiThread
+                if (hasMicPermission()) {
+                    // Already granted (e.g. a prior WebView session): answer
+                    // immediately, no dialog.
+                    webView?.evaluateJavascript(voicePermissionScript(true), null)
+                } else {
+                    voicePermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun start(): Boolean = startVoiceCapture()
+
+        @JavascriptInterface
+        fun stop() {
+            stopVoiceCapture()
+        }
+    }
+
     private fun openCustomTab(url: Uri) {
         // Follow the WUI-resolved theme (web is the single source of truth);
         // dark matches the splash/WUI palette byte-for-byte via splash_bg.
@@ -1187,6 +1363,12 @@ class ChatFragment : Fragment() {
     }
 
     override fun onDestroyView() {
+        // Mic FIRST: stop the AudioRecord before clearing the queued frame
+        // posts and destroying the WebView — the reverse order would let
+        // the capture thread keep posting into a dead view, and the
+        // privacy indicator would outlive the page that asked for it.
+        stopVoiceCapture()
+        voiceReplyProxy = null
         handler.removeCallbacksAndMessages(null)
         // A detached-but-alive WebView keeps its page (and WebSockets)
         // running — the source of phantom chat-slot clients. Destroy it.

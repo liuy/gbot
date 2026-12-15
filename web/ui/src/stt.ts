@@ -155,6 +155,14 @@ export interface SttWorkletHandle {
   disconnect(): void // src.disconnect + node.disconnect
 }
 
+// Native capture seam (APK): an opened AudioRecord-backed capture. micLevel
+// feeds micRMS when the APK bridge supplies levels (aura parity); browser
+// sessions never create this handle.
+export interface SttNativeCaptureHandle {
+  stop(): void
+  micLevel?(): number
+}
+
 export interface SttDeps {
   createAudioContext?: () => AudioContext
   getUserMedia?: () => Promise<MediaStream>
@@ -164,6 +172,13 @@ export interface SttDeps {
     onFrame: (f: Float32Array) => void,
   ) => Promise<SttWorkletHandle>
   connectSocket?: () => SttSocket
+  // Present → start() opens native capture instead of the
+  // AudioContext/getUserMedia/worklet chain (WebView APK: getUserMedia is
+  // dead on http origins). The explicit `| undefined` keeps the
+  // Required<SttDeps> defaults below assignable when unset.
+  openNativeCapture?:
+    | ((onFrame: (f: Float32Array) => void) => Promise<SttNativeCaptureHandle>)
+    | undefined
 }
 
 export interface SttSessionOpts {
@@ -189,7 +204,12 @@ const STOP_TIMEOUT_MS = 5000
 
 export class SttSession {
   private opts: SttSessionOpts
-  private deps: Required<SttDeps>
+  // Required's -? strips undefined unconditionally (even explicit
+  // `| undefined`), so a plain Required<SttDeps> cannot carry the
+  // openNativeCapture: undefined default. The browser four stay required
+  // (defaults fill them); the native seam keeps its declared optional type.
+  private deps: Required<Omit<SttDeps, 'openNativeCapture'>> &
+    Pick<SttDeps, 'openNativeCapture'>
   private activeUtterance = false
   private assembling = false
   private torn = false
@@ -200,6 +220,7 @@ export class SttSession {
   private ctx: AudioContext | null = null
   private stream: MediaStream | null = null
   private worklet: SttWorkletHandle | null = null
+  private nativeCapture: SttNativeCaptureHandle | null = null
   // Listen-state aura volume source (voice face): a sink-only analyser
   // tapping the same getUserMedia stream the capture worklet reads. Kept as
   // a structural handle so jsdom fakes satisfy the reads without real nodes.
@@ -227,6 +248,7 @@ export class SttSession {
         ws.binaryType = 'arraybuffer'
         return ws as unknown as SttSocket
       },
+      openNativeCapture: undefined,
       ...opts.deps,
     }
   }
@@ -239,6 +261,7 @@ export class SttSession {
   // aura readVol spec — fftSize 1024, smoothing 0.55) — the listen-state
   // aura field's volume driver. 0 whenever the tap is not live.
   micRMS(): number {
+    if (this.nativeCapture) return this.nativeCapture.micLevel?.() ?? 0
     if (!this.micAnalyser || !this.micTD) return 0
     this.micAnalyser.getByteTimeDomainData(this.micTD)
     return rmsOf(this.micTD)
@@ -345,49 +368,70 @@ export class SttSession {
     this.torn = false
     this.assembling = true
     try {
-      // The context must be created inside the click gesture (iOS).
-      const ctx = this.deps.createAudioContext()
-      this.ctx = ctx
-      await ctx.resume().catch(() => {})
-      let stream: MediaStream
-      try {
-        stream = await this.deps.getUserMedia()
-        this.stream = stream
-      } catch (err) {
-        // Not every failure is a denial: a non-secure page has no
-        // navigator.mediaDevices at all (TypeError), and a hardware-less
-        // device reads NotFoundError — blanket "denied" sent the user
-        // hunting for a permission toggle that was never the problem.
-        const name = (err as DOMException)?.name
-        console.log('[stt] ' + `2 FAIL getUserMedia: ${name ?? String(err)}`)
-        this.opts.onStatus(t(name === 'NotAllowedError' ? 'sttMicDenied' : 'sttInitFailed'))
-        await ctx.close().catch(() => {})
-        this.ctx = null
-        return
+      // Native branch (APK WebView): the bridge replaces the browser capture
+      // trio — http origins never see getUserMedia. Error mapping mirrors the
+      // getUserMedia branch verbatim so the mic UX is identical.
+      if (this.deps.openNativeCapture) {
+        try {
+          this.nativeCapture = await this.deps.openNativeCapture((f) => this.onFrame(f))
+        } catch (err) {
+          const name = (err as DOMException)?.name
+          console.log('[stt] ' + `2 FAIL native capture: ${name ?? String(err)}`)
+          this.opts.onStatus(t(name === 'NotAllowedError' ? 'sttMicDenied' : 'sttInitFailed'))
+          return
+        }
+        // An external stop() during the open await already unwound via
+        // fullTeardown — abort instead of resurrecting the session.
+        if (this.torn) {
+          this.nativeCapture?.stop()
+          this.nativeCapture = null
+          return
+        }
+      } else {
+        // The context must be created inside the click gesture (iOS).
+        const ctx = this.deps.createAudioContext()
+        this.ctx = ctx
+        await ctx.resume().catch(() => {})
+        let stream: MediaStream
+        try {
+          stream = await this.deps.getUserMedia()
+          this.stream = stream
+        } catch (err) {
+          // Not every failure is a denial: a non-secure page has no
+          // navigator.mediaDevices at all (TypeError), and a hardware-less
+          // device reads NotFoundError — blanket "denied" sent the user
+          // hunting for a permission toggle that was never the problem.
+          const name = (err as DOMException)?.name
+          console.log('[stt] ' + `2 FAIL getUserMedia: ${name ?? String(err)}`)
+          this.opts.onStatus(t(name === 'NotAllowedError' ? 'sttMicDenied' : 'sttInitFailed'))
+          await ctx.close().catch(() => {})
+          this.ctx = null
+          return
+        }
+        try {
+          this.worklet = await this.deps.loadWorklet(ctx, stream, (f) => this.onFrame(f))
+        } catch (err) {
+          console.log('[stt] ' + `4 FAIL worklet: ${String(err).slice(0, 80)}`)
+          this.opts.onStatus(t('sttInitFailed'))
+          stream.getTracks().forEach((tr) => tr.stop())
+          await ctx.close().catch(() => {})
+          this.stream = null
+          this.ctx = null
+          return
+        }
+        // An external stop() (chat.ts disconnect handler) during the awaits
+        // above ran fullTeardown before this.stream was assigned, so it could
+        // not stop the mic. Abort instead of resurrecting the session.
+        if (this.torn) {
+          this.worklet?.disconnect()
+          this.worklet = null
+          stream.getTracks().forEach((tr) => tr.stop())
+          this.stream = null
+          await ctx.close().catch(() => {})
+          return
+        }
+        this.attachMicTap(ctx, stream)
       }
-      try {
-        this.worklet = await this.deps.loadWorklet(ctx, stream, (f) => this.onFrame(f))
-      } catch (err) {
-        console.log('[stt] ' + `4 FAIL worklet: ${String(err).slice(0, 80)}`)
-        this.opts.onStatus(t('sttInitFailed'))
-        stream.getTracks().forEach((tr) => tr.stop())
-        await ctx.close().catch(() => {})
-        this.stream = null
-        this.ctx = null
-        return
-      }
-      // An external stop() (chat.ts disconnect handler) during the awaits
-      // above ran fullTeardown before this.stream was assigned, so it could
-      // not stop the mic. Abort instead of resurrecting the session.
-      if (this.torn) {
-        this.worklet?.disconnect()
-        this.worklet = null
-        stream.getTracks().forEach((tr) => tr.stop())
-        this.stream = null
-        await ctx.close().catch(() => {})
-        return
-      }
-      this.attachMicTap(ctx, stream)
       const sock = this.deps.connectSocket()
       this.socket = sock
       sock.onmessage = (ev) => this.onSocketMessage(ev.data)
@@ -435,6 +479,11 @@ export class SttSession {
         this.stream = null
         await this.ctx?.close().catch(() => {})
         this.ctx = null
+        // The only unwind point the native branch has left: an open capture
+        // dying here with no stop would keep the AudioRecord (and its privacy
+        // indicator) live until the next retry or navigation.
+        this.nativeCapture?.stop()
+        this.nativeCapture = null
         this.socket = null
         return
       }
@@ -522,6 +571,8 @@ export class SttSession {
     }
     this.worklet?.disconnect()
     this.worklet = null
+    this.nativeCapture?.stop()
+    this.nativeCapture = null
     this.micTap?.disconnect()
     this.micTap = null
     this.micAnalyser = null
