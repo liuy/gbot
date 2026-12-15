@@ -512,7 +512,8 @@ describe('chat desktop shell (integration)', () => {
     const flyout = document.querySelector('[data-rail-flyout]') as HTMLElement
     expect(flyout.classList.contains('open')).toBe(true)
     const row = flyout.querySelector('.rail-flyout-item') as HTMLElement
-    expect(row.textContent).toBe('Chinese Chess')
+    // The flyout row carries the piece glyph.
+    expect(row.textContent).toBe('帅Chinese Chess')
     row.click()
     await flushMicrotasks()
     // Same launch path as the nav's game row: the shell hosts the artifact

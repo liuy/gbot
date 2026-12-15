@@ -17,3 +17,22 @@ export const GAME_TITLE_KEYS: Record<string, BuiltinGame['titleKey']> = Object.f
 
 export const builtinGame = (name: string): BuiltinGame | undefined =>
   BUILTIN_GAMES.find((g) => g.id === name)
+
+// One content builder for every game row (wide sidebar and rail flyout):
+// icon span + localized name span, so the two surfaces cannot drift again.
+// innerHTML is safe ONLY because BUILTIN_GAMES is a compile-time const.
+export function gameRowSpans(
+  g: BuiltinGame,
+  label: string,
+  i18nKey?: string,
+): { icon: HTMLSpanElement; name: HTMLSpanElement } {
+  const icon = document.createElement('span')
+  icon.className = 'text-[16px] shrink-0 leading-none flex items-center'
+  if (g.icon.startsWith('<svg')) icon.innerHTML = g.icon
+  else icon.textContent = g.icon
+  const name = document.createElement('span')
+  name.className = 'text-[13px] block truncate'
+  name.textContent = label
+  if (i18nKey) name.setAttribute('data-i18n', i18nKey)
+  return { icon, name }
+}

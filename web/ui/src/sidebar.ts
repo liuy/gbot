@@ -2,7 +2,7 @@ import type { ArtifactListItem, SessionListItem } from './types'
 import type { RemoteDevice } from './vnc'
 import type { PluginCard } from './plugin_host'
 import { bindLongPress, isImeKeyEvent } from './utils'
-import { BUILTIN_GAMES, GAME_TITLE_KEYS } from './games'
+import { BUILTIN_GAMES, GAME_TITLE_KEYS, gameRowSpans, XHQ_PIECE } from './games'
 
 import { createElement, createNode } from './dom'
 import { createIconButton } from './buttons'
@@ -69,7 +69,13 @@ const PLUGINS_PATHS =
   '<path d="M10 3v3M14 3v3"/><path d="M8 6h8a1 1 0 0 1 1 1v3h1a2 2 0 1 1 0 4h-1v4a1 1 0 0 1-1 1h-2v-2a1.5 1.5 0 0 0-3 0v2H9a1 1 0 0 1-1-1v-4H7a2 2 0 1 1 0-4h1V7a1 1 0 0 1 1-1Z"/>'
 const ARTIFACTS_PATHS =
   '<path d="m12 3 8.5 4.5L12 12 3.5 7.5 12 3Z"/><path d="m3.5 12.5 8.5 4.5 8.5-4.5"/><path d="m3.5 17 8.5 4.5L20.5 17"/>'
-const SESSIONS_PATHS = '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2Z"/>'
+const SESSIONS_PATHS =
+  '<path d="M19.5 12a7.5 7.5 0 0 1-7.5 7.5c-1.2 0-2.4-.3-3.4-.8L4 20l1.3-4.6A7.5 7.5 0 1 1 19.5 12Z"/><path d="M9.5 11h.01M13 11h.01M16.5 11h.01"/>'
+// The round bubble's ink spans only ~16.7 of the 24-box (siblings ~19+),
+// so it reads one step smaller at the same 22px — same optical treatment
+// as the plug, but at half strength (full tighten overshot: "too big").
+const SESSIONS_VIEWBOX = '0.5 0.5 23 23'
+const SESSIONS_STROKE = (1.7 * 23) / 24
 const glyphSvg = (paths: string, size: number, viewBox = '0 0 24 24', sw = 1.7): string =>
   `<svg viewBox="${viewBox}" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="${sw}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths}</svg>`
 const railGlyph = (paths: string, viewBox?: string, sw?: number): string =>
@@ -126,7 +132,7 @@ export function createSidebar(opts: { mainContent: HTMLElement }): SidebarHandle
   const sessionsTitle = createNode('span', {
     className: 'flex items-center gap-1.5 text-[11px] text-t3 font-medium',
   })
-  sessionsTitle.innerHTML = headerGlyph(SESSIONS_PATHS)
+  sessionsTitle.innerHTML = headerGlyph(SESSIONS_PATHS, SESSIONS_VIEWBOX, SESSIONS_STROKE)
   const sessionsTitleText = createNode('span', { ...L('sidebarSessions') })
   sessionsTitle.appendChild(sessionsTitleText)
   const newSessionBtn = createIconButton({
@@ -159,18 +165,8 @@ export function createSidebar(opts: { mainContent: HTMLElement }): SidebarHandle
       'artifact-row flex items-center gap-2 px-3 py-2 rounded-lg cursor-pointer hover:bg-ink3/30 text-t2',
     )
     row.setAttribute('data-game-row', g.id)
-    const iconSpan = createElement('span', 'text-[16px] shrink-0 leading-none flex items-center')
-    // innerHTML is safe ONLY because BUILTIN_GAMES is a compile-time const —
-    // startsWith('<svg') is a format fork, not sanitization. Any future icon
-    // sourced from config/network/plugin input must be sanitized first.
-    if (g.icon.startsWith('<svg')) iconSpan.innerHTML = g.icon
-    else iconSpan.textContent = g.icon
-    const nameSpan = createElement('span', 'text-[13px] block truncate')
-    // Same map the artifact sheet title derives from — one source of truth
-    // per game id (a second entry cannot inherit chess's name).
-    nameSpan.textContent = t(GAME_TITLE_KEYS[g.id])
-    nameSpan.setAttribute('data-i18n', GAME_TITLE_KEYS[g.id])
-    row.append(iconSpan, nameSpan)
+    const { icon, name } = gameRowSpans(g, t(GAME_TITLE_KEYS[g.id]), GAME_TITLE_KEYS[g.id])
+    row.append(icon, name)
     row.addEventListener('click', () => {
       handlers.artifactClick(g.id)
       closeImmediate()
@@ -344,7 +340,7 @@ export function createSidebar(opts: { mainContent: HTMLElement }): SidebarHandle
   // with one click) with a ＋ new-session row on top — the same section
   // paradigm as the other shortcuts, so a stray click never spawns a
   // session. The unified flyout wiring keys off data-rail-sec below.
-  const railNewSessionBtn = railShortcut(railGlyph(SESSIONS_PATHS), t('sidebarSessions'), 'sessions')
+  const railNewSessionBtn = railShortcut(railGlyph(SESSIONS_PATHS, SESSIONS_VIEWBOX, SESSIONS_STROKE), t('sidebarSessions'), 'sessions')
   // mt-px centers the top slot on the 44px header band's centerline.
   railNewSessionBtn.classList.add('mt-px')
   const railGamesBtn = railShortcut(RAIL_GAMES_ICON, t('sidebarGames'), 'games')
@@ -420,6 +416,7 @@ export function createSidebar(opts: { mainContent: HTMLElement }): SidebarHandle
     cls?: string
     disabled?: boolean
     attrs?: Record<string, string>
+    leading?: HTMLElement[]
   }
   // Row source per section — the same arrays the nav renders, never
   // re-sorted. Artifacts is absent: the flyout mounts the shared tree
@@ -439,11 +436,15 @@ export function createSidebar(opts: { mainContent: HTMLElement }): SidebarHandle
           disabled: busy,
         }))
       case 'games':
-        return BUILTIN_GAMES.map((g) => ({
-          label: t(GAME_TITLE_KEYS[g.id]),
-          activate: () => handlers.artifactClick(g.id),
-          attrs: { 'data-game-row': g.id },
-        }))
+        return BUILTIN_GAMES.map((g) => {
+          const { icon, name } = gameRowSpans(g, t(GAME_TITLE_KEYS[g.id]))
+          return {
+            label: '',
+            leading: [icon, name],
+            activate: () => handlers.artifactClick(g.id),
+            attrs: { 'data-game-row': g.id },
+          }
+        })
       case 'desktop':
         return latestDevices.map((d) => ({
           label: d.name,
@@ -594,6 +595,15 @@ export function createSidebar(opts: { mainContent: HTMLElement }): SidebarHandle
           attrs: { role: 'menuitem', ...item.attrs },
           text: item.label,
         }) as HTMLButtonElement
+
+        if (item.leading?.length) {
+          // The item itself is display:block — group the leading nodes in a
+          // flex row or icon and label stack into two lines.
+          const wrap = document.createElement('span')
+          wrap.className = 'flex items-center gap-2'
+          for (const node of item.leading) wrap.appendChild(node)
+          row.prepend(wrap)
+        }
         if (item.disabled) {
           row.disabled = true
           row.classList.add('opacity-40', 'pointer-events-none')

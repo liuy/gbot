@@ -1509,6 +1509,11 @@ describe('app log card', () => {
     const tail = vi.fn(() => LINES)
     const page = await openAppLog(tail)
     expect(rowTitle(page).textContent).toBe('Logs')
+    // Expanded = docked (the General accordion language); collapsed = plain.
+    const head = page.root.querySelector('[data-applog-row]') as HTMLElement
+    expect(head.classList.contains('docked')).toBe(true)
+    head.click()
+    expect(head.classList.contains('docked')).toBe(false)
     expect(tail).toHaveBeenCalledTimes(1)
     expect(tail).toHaveBeenCalledWith(500)
     const body = page.root.querySelector('[data-applog-lines]') as HTMLElement
@@ -1517,6 +1522,19 @@ describe('app log card', () => {
       '[17:01:01] gbot: ready',
       '[17:01:02] Connected to gbot at 127.0.0.1:8765',
     ])
+  })
+  it('the default-model children never take the docked bar — fold is not selection', async () => {
+    const page = await openPage(makeFetchHandler({ payload: PAYLOAD }))
+    const rows = ['[data-default-card]', '[data-stt-card]', '[data-tts-card]'].map(
+      (m) => page.root.querySelector(m) as HTMLElement,
+    )
+    expect(rows.every(Boolean)).toBe(true)
+    for (const row of rows) {
+      row.click()
+      expect(row.classList.contains('docked')).toBe(false)
+      row.click()
+      expect(row.classList.contains('docked')).toBe(false)
+    }
   })
 
   it('rebuilds the panel on every open — the second open shows the fresh tail', async () => {

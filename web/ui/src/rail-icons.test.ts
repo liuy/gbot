@@ -100,7 +100,7 @@ describe('rail icon shortcuts → direct action / hover flyout', () => {
     expect(btns[3].getAttribute('aria-label')).toBe('Plugins')
     expect(btns[4].getAttribute('aria-label')).toBe('Artifacts')
     // Demo glyphs, one distinctive path pinned per button.
-    expect(btns[0].querySelector('svg path')?.getAttribute('d')).toContain('M21 15a2 2 0 0 1-2 2')
+    expect(btns[0].querySelector('svg path')?.getAttribute('d')).toContain('M19.5 12a7.5 7.5 0 0 1-7.5 7.5')
     expect(btns[1].querySelector('svg path')?.getAttribute('d')).toContain('M6 12h4M8 10v4')
     expect(btns[2].querySelector('svg rect')?.getAttribute('x')).toBe('3')
     expect(btns[3].querySelector('svg path')?.getAttribute('d')).toContain('M10 3v3M14 3v3')
@@ -155,7 +155,9 @@ describe('rail icon shortcuts → direct action / hover flyout', () => {
     expect(flyoutOpen()).toBe(true)
     const rows = flyoutRows()
     expect(rows.length).toBe(1)
-    expect(rows[0].textContent).toBe('Chinese Chess')
+    // Games carry their piece glyph into the flyout row.
+    expect(rows[0].textContent).toBe('帅Chinese Chess')
+    expect(rows[0].querySelector('span svg circle')).not.toBeNull()
     rows[0].click()
     expect(onArtifactClick).toHaveBeenCalledTimes(1)
     expect(onArtifactClick).toHaveBeenCalledWith('chess')

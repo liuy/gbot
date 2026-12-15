@@ -813,9 +813,9 @@ export function createSettingsPage(
     rowEl.addEventListener('click', () => {
       renderPanel()
       if (kind === 'stt' || kind === 'tts') refreshAudioTasks()
+      // The docked bar marks selection, not fold state — these carry neither.
       const open = panel.classList.toggle('hidden')
       chev.classList.toggle('rotate-90', !open)
-      rowEl.classList.toggle('docked', !open)
     })
     // Async task knowledge arrives after the first open — re-render only
     // still-open panels so the fetch never disturbs other UI state.
@@ -2105,7 +2105,10 @@ export function createSettingsPage(
   const appLogsBridge = (): AppLogsBridge | undefined =>
     (window as unknown as Record<string, AppLogsBridge | undefined>)[APP_LOGS_BRIDGE]
 
-  const appLogHead = createElement('div', 'flex items-center gap-2 px-3.5 py-3 cursor-pointer select-none')
+  const appLogHead = createElement(
+    'div',
+    'menu-row w-full flex items-center gap-2 rounded-lg text-left px-3.5 py-3 cursor-pointer select-none hover:bg-ink3/30',
+  )
   appLogHead.setAttribute('data-applog-row', '')
   const appLogChev = createNode('span', { className: 'text-t3 text-[15px] leading-none transition-transform', text: '›' })
   appLogHead.append(
@@ -2264,6 +2267,7 @@ export function createSettingsPage(
   appLogHead.addEventListener('click', () => {
     const open = appLogPanel.classList.toggle('hidden')
     appLogChev.classList.toggle('rotate-90', !open)
+    appLogHead.classList.toggle('docked', !open)
     // toggle('hidden') resolves false when the panel just opened — rebuild
     // and reveal it, same convention as the GENERAL rows.
     if (!open) {
