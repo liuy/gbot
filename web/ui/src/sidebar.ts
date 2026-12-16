@@ -2,7 +2,7 @@ import type { ArtifactListItem, SessionListItem } from './types'
 import type { RemoteDevice } from './vnc'
 import type { PluginCard } from './plugin_host'
 import { bindLongPress, isImeKeyEvent } from './utils'
-import { BUILTIN_GAMES, GAME_TITLE_KEYS, gameRowSpans, XHQ_PIECE } from './games'
+import { BUILTIN_GAMES, GAME_TITLE_KEYS, gameRowSpans } from './games'
 
 import { createElement, createNode } from './dom'
 import { createIconButton } from './buttons'

@@ -1200,8 +1200,8 @@ describe('createSettingsPage', () => {
     const rows = page.root.querySelectorAll('[data-general-row]')
     const themeRow = rows[2] as HTMLElement // Avatars, Language, Theme, Highlights
     themeRow.click()
-    // Open state rides the sidebar's .docked selection language.
-    expect(themeRow.classList.contains('docked')).toBe(true)
+    // No highlight on the expanded row: chevron + panel say it all.
+    expect(themeRow.classList.contains('docked')).toBe(false)
     const lightBtn = page.root.querySelector('[data-theme-opt="light"]') as HTMLElement
     expect(lightBtn).not.toBeNull()
     lightBtn.click()
@@ -1217,7 +1217,7 @@ describe('createSettingsPage', () => {
     hljsRow.click()
     const panel = page.root.querySelector('[data-hljs-panel]') as HTMLElement
     expect(panel.classList.contains('hidden')).toBe(false)
-    expect(hljsRow.classList.contains('docked')).toBe(true)
+    expect(hljsRow.classList.contains('docked')).toBe(false)
     const chip = panel.querySelector('[data-hljs-opt="atom-one"]') as HTMLElement
     chip.click()
     expect(localStorage.getItem('gbot-hljs-theme')).toBe('atom-one')
@@ -1319,8 +1319,8 @@ describe('createSettingsPage', () => {
     const page = await openPage(makeFetchHandler({ payload: PAYLOAD }))
     const langRow = page.root.querySelectorAll('[data-general-row]')[1] as HTMLElement
     langRow.click()
-    // Open state rides the sidebar's .docked selection language.
-    expect(langRow.classList.contains('docked')).toBe(true)
+    // No highlight on the expanded row: chevron + panel say it all.
+    expect(langRow.classList.contains('docked')).toBe(false)
     const opts = [...page.root.querySelectorAll('[data-lang-opt]')] as HTMLElement[]
     // Derived from localeOptions(), so a new locales/<x>.ts grows the
     // segment without touching settings.ts.
@@ -1509,9 +1509,8 @@ describe('app log card', () => {
     const tail = vi.fn(() => LINES)
     const page = await openAppLog(tail)
     expect(rowTitle(page).textContent).toBe('Logs')
-    // Expanded = docked (the General accordion language); collapsed = plain.
+    // Expanded rows carry no highlight: chevron + panel say it all.
     const head = page.root.querySelector('[data-applog-row]') as HTMLElement
-    expect(head.classList.contains('docked')).toBe(true)
     head.click()
     expect(head.classList.contains('docked')).toBe(false)
     expect(tail).toHaveBeenCalledTimes(1)

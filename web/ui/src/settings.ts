@@ -922,10 +922,8 @@ export function createSettingsPage(
     row.row.addEventListener('click', () => {
       const open = panel.classList.toggle('hidden')
       row.chev.classList.toggle('rotate-90', !open)
-      // Open state rides the sidebar's .docked selection language (left
-      // 2px --color-blue bar + t1) so an expanded row reads the same way
-      // an open sidebar pane does.
-      row.row.classList.toggle('docked', !open)
+      // No highlight on the expanded row: the rotated chevron and the
+      // attached panel already say where you are (iOS Settings idiom).
       if (!open) panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
     })
   }
@@ -1021,7 +1019,6 @@ export function createSettingsPage(
   avatarRow.row.addEventListener('click', () => {
     const open = avatarPanel.classList.toggle('hidden')
     avatarRow.chev.classList.toggle('rotate-90', !open)
-    avatarRow.row.classList.toggle('docked', !open)
     if (!open) avatarPanel.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
   })
 
@@ -1092,7 +1089,6 @@ export function createSettingsPage(
   languageRow.row.addEventListener('click', () => {
     const open = languagePanel.classList.toggle('hidden')
     languageRow.chev.classList.toggle('rotate-90', !open)
-    languageRow.row.classList.toggle('docked', !open)
     // toggle('hidden') resolves false when the panel just opened — reveal it.
     if (!open) languagePanel.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
   })
@@ -1125,7 +1121,6 @@ export function createSettingsPage(
   themeRow.row.addEventListener('click', () => {
     const open = themePanel.classList.toggle('hidden')
     themeRow.chev.classList.toggle('rotate-90', !open)
-    themeRow.row.classList.toggle('docked', !open)
     // toggle('hidden') resolves false when the panel just opened — reveal it.
     if (!open) themePanel.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
   })
@@ -1164,7 +1159,6 @@ export function createSettingsPage(
   hljsRow.row.addEventListener('click', () => {
     const open = hljsPanel.classList.toggle('hidden')
     hljsRow.chev.classList.toggle('rotate-90', !open)
-    hljsRow.row.classList.toggle('docked', !open)
     // toggle('hidden') resolves false when the panel just opened — reveal it.
     if (!open) hljsPanel.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
   })
@@ -1418,9 +1412,6 @@ export function createSettingsPage(
     renderReloadOutcome(report)
     reloadPanel.classList.remove('hidden')
     reloadRow.chev.classList.add('rotate-90')
-    // Programmatic open pairs with the click handler's docked toggle —
-    // otherwise the 配置 row sits open with no highlight bar.
-    reloadRow.row.classList.add('docked')
     reloadPanel.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
   }
 
@@ -1435,7 +1426,6 @@ export function createSettingsPage(
   reloadRow.row.addEventListener('click', () => {
     const open = reloadPanel.classList.toggle('hidden')
     reloadRow.chev.classList.toggle('rotate-90', !open)
-    reloadRow.row.classList.toggle('docked', !open)
     if (!open) {
       void refreshReloadStatus()
       reloadPanel.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
@@ -2267,7 +2257,6 @@ export function createSettingsPage(
   appLogHead.addEventListener('click', () => {
     const open = appLogPanel.classList.toggle('hidden')
     appLogChev.classList.toggle('rotate-90', !open)
-    appLogHead.classList.toggle('docked', !open)
     // toggle('hidden') resolves false when the panel just opened — rebuild
     // and reveal it, same convention as the GENERAL rows.
     if (!open) {

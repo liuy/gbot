@@ -519,8 +519,8 @@ describe('settings menu', () => {
       expect(isHidden(panel)).toBe(false)
       expect(panel.className).toBe('px-3.5 pb-3')
       expect(chevOf(page, id).className).toBe(CHEV_OPEN)
-      // An open row rides the sidebar's .docked selection language.
-      expect(rowOf(page, id).classList.contains('docked')).toBe(true)
+      // Expanded rows carry no highlight: chevron + panel say it all.
+      expect(rowOf(page, id).classList.contains('docked')).toBe(false)
       // Opening reveals the panel like every other 配置 row.
       expect(spy).toHaveBeenCalledTimes(1)
       expect(spy.mock.instances[0]).toBe(panel)
