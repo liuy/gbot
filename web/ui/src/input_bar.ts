@@ -85,6 +85,10 @@ export interface InputBarHandles {
   textarea: HTMLTextAreaElement
   setStreaming: (s: boolean) => void
   setUploading: (u: boolean) => void      // distinct from setStreaming — disables + and textarea
+  // The hold-to-talk direct-send gates on this: while an upload is in
+  // flight the dictation release must NOT fire onSend (it would re-upload
+  // the in-flight ref) — it degrades to edit-into-bar instead.
+  isUploading(): boolean
   setQueuedMsgs: (q: QueuedMsg[]) => void
   setInputText: (text: string) => void
   appendQueuedText: (text: string) => void
@@ -1196,6 +1200,7 @@ export function createInputBar(initial: {
     // duration of an upload. It does NOT toggle the STOP icon — STOP aborts
     // the engine, and we are uploading, not streaming. Distinct from
     // setStreaming to avoid conflating the two states.
+    isUploading: () => uploading,
     setUploading: (u: boolean) => {
       uploading = u
       textarea.disabled = u || !connected

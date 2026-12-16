@@ -905,7 +905,16 @@ export function createChat(initial: { connected: boolean }): ChatHandles {
   // rejection does not reject start() — it only fires onStatus; without the
   // gate a dead overlay would pop up with no capture behind it.
   const hold = createVoiceHold({
-    sendText: (t) => sendUserMessage(t, [], {}),
+    // Direct-send rides the onSend pipeline so pending attachments (and
+    // pasted text) travel with the dictation — the old bare sendUserMessage
+    // silently dropped them. Upload-in-flight degrades to edit-into-bar.
+    sendText: (t) => {
+      if (inputBar.isUploading()) {
+        inputBar.setInputText(joinSttText(t, inputBar.textarea.value))
+        return
+      }
+      void onSend(t)
+    },
     editIntoBar: (t) => {
       inputBar.setInputText(joinSttText(t, inputBar.textarea.value))
       inputBar.textarea.focus() // edit lands for review — caret must be there
