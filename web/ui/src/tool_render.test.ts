@@ -19,10 +19,13 @@ describe('renderToolOutput routing', () => {
   it('diff rows size to their content so the tint scrolls with the text', () => {
     // Rows are block-level and default to 100% width: overflow text from a
     // non-wrapping long line then paints past the tinted box, so scrolling
-    // right shows bare un-highlighted text. w-max keeps the tint under the
-    // whole line for the full horizontal scroll.
+    // right shows bare un-highlighted text. The CONTAINER carries w-max
+    // (its width = longest row), and rows stay plain 100% blocks — every
+    // row's tint then spans the full scroll width, so no scroll position
+    // ever exposes bare text or a clipped short row.
     const html = renderToolOutput(' 2 +' + 'x'.repeat(200), false, 'Edit')
-    expect(html).toContain('whitespace-pre w-max')
+    expect(html).toContain('diff-block overflow-x-auto w-max min-w-full')
+    expect(html).toContain('whitespace-pre font-mono')
   })
 
   it('Repl output with diff-looking lines does NOT render as a diff block', () => {

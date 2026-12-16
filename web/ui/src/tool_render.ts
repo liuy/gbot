@@ -30,17 +30,16 @@ function renderDiff(output: string, skipHighlight = false): string {
     const content = skipHighlight ? escapeHtml(line) : highlightLine(line)
     // whitespace-pre (not pre-wrap/break-all): a long diff line scrolls the
     // block horizontally instead of shredding identifiers at every wrap.
-    // w-max makes the row box track its content — a block-level row defaults
-    // to 100% width, and the tint background would stop at that box while the
-    // overflow text keeps painting bare past it (the scroll-right bare-text bug).
-    return `<div class="${cls} whitespace-pre w-max font-mono text-[11px] leading-relaxed">${content}</div>`
+    return `<div class="${cls} whitespace-pre font-mono text-[11px] leading-relaxed">${content}</div>`
   })
   // Wrap in a container so diff rows are grandchildren of .md-body, not direct
   // children — .md-body > * + * adds margin-top:0.4em between siblings, which
   // would gap diff lines apart. The wrapper absorbs that single margin and
-  // carries the horizontal scroll (no .diff-block rule in index.css, so the
-  // Tailwind class here is the single source of the overflow behavior).
-  return `<div class="diff-block overflow-x-auto">${DOMPurify.sanitize(html.join(''), { USE_PROFILES: { html: true } })}</div>`
+  // carries the horizontal scroll. w-max on the CONTAINER (not the rows):
+  // its width becomes the longest row's width, so every plain 100% row's tint
+  // spans the full scroll width — no scroll position can expose bare text,
+  // and streaming width changes can't leave short rows stranded mid-scroll.
+  return `<div class="diff-block overflow-x-auto w-max min-w-full">${DOMPurify.sanitize(html.join(''), { USE_PROFILES: { html: true } })}</div>`
 }
 
 function highlightLine(line: string): string {
