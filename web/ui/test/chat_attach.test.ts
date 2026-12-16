@@ -346,7 +346,7 @@ describe('chat attachment rendering', () => {
     expect(sent.length).toBe(0)
     respondUpload(XHRStub.instances[0], 'i:queued')
     await vi.waitFor(() => {
-      expect(sent.filter((m) => (m as { type?: string }).type === 'message').length).toBe(1)
+      expect(sent.filter((m) => (m as { type?: string }).type === 'enqueue').length).toBe(1)
     })
 
     // No new user-message node should appear in the transcript —

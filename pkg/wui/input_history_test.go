@@ -322,11 +322,11 @@ func TestHandleMessageInbound_AppendsHistory(t *testing.T) {
 	c.mock().isBusyFn = func() bool { return false }
 	c.mock().systemPromptFn = func() string { return "" }
 
-	c.handleMessageInbound("hello", nil, false)
+	c.handleMessageInbound("hello", nil, false, false)
 	// A voice message's input history keeps the clean transcript: the
 	// [voice] marker is prepended after appendInputHistory, so up-arrow
 	// recall must not paste the marker.
-	c.handleMessageInbound("spoken", nil, true)
+	c.handleMessageInbound("spoken", nil, true, false)
 
 	// JSONL file should exist with the entries — synchronous, assert immediately.
 	path := filepath.Join(dir, "history", sid+".jsonl")
@@ -363,7 +363,7 @@ func TestHandleMessageInbound_BusyStillAppendsHistory(t *testing.T) {
 	c.mock().engineIDFn = func() string { return sid }
 	c.mock().isBusyFn = func() bool { return true }
 
-	c.handleMessageInbound("queued", nil, false)
+	c.handleMessageInbound("queued", nil, false, false)
 
 	path := filepath.Join(dir, "history", sid+".jsonl")
 	data, err := os.ReadFile(path)

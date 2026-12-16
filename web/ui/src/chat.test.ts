@@ -5521,9 +5521,17 @@ describe('voice face integration', () => {
     // must survive the backfill, not be orphaned by a re-render.
     dispatch({ type: 'queued', uuid: 'srv-1' })
     expect(queuedBubbleTexts()).toEqual(['[voice] 你好。'])
-    expect(sent.filter((m) => (m as { type?: string }).type === 'message')).toEqual([
-      { type: 'message', text: '你好。', voice: true },
+    expect(sent.filter((m) => (m as { type?: string }).type === 'enqueue')).toEqual([
+      { type: 'enqueue', text: '你好。', voice: true },
     ])
+  })
+
+  it('queued voice send rides the enqueue frame with the voice flag', async () => {
+    vi.useFakeTimers()
+    const { sttWs } = await faceAtReleasedMic(true)
+    sttWs.dispatch('{"type":"done","text":"你好。"}')
+    await flushMicrotasks()
+    expect(sent).toContainEqual({ type: 'enqueue', text: '你好。', voice: true })
   })
 
   it('voice turn: query_start arms STOP, query_end clears it', async () => {
@@ -6752,6 +6760,30 @@ describe('chat mutation kills: attachment events', () => {
     const echo = document.querySelector('.space-y-3 [data-block-kind="user"]') as HTMLElement
     expect(echo.textContent).toBe('queued while busy')
   })
+
+  it('queued send while streaming emits an enqueue frame, not a message frame', () => {
+    mount()
+    dispatch({ type: 'connect_status', connected: true })
+    setTextarea('first')
+    pressEnter()
+    dispatchEvents([{ type: 'query_start' }])
+    setTextarea('queued while busy')
+    pressEnter()
+    expect(
+      sent.some(
+        (m) =>
+          (m as { type?: string }).type === 'enqueue' &&
+          (m as { text?: string }).text === 'queued while busy',
+      ),
+    ).toBe(true)
+    expect(
+      sent.some(
+        (m) =>
+          (m as { type?: string }).type === 'message' &&
+          (m as { text?: string }).text === 'queued while busy',
+      ),
+    ).toBe(false)
+  })
 })
 
 // ── query_end commit and rewind ─────────────────────────────────────────────
@@ -7354,7 +7386,7 @@ describe('chat mutation kills: queued cancel and restore bookkeeping', () => {
     setTextarea('with doc')
     pressEnter()
     await vi.waitFor(() =>
-      expect(sent.some((m) => (m as { type: string; attachments?: unknown[] }).type === 'message' && (m as { attachments?: unknown[] }).attachments)).toBe(true))
+      expect(sent.some((m) => (m as { type: string; attachments?: unknown[] }).type === 'enqueue' && (m as { attachments?: unknown[] }).attachments)).toBe(true))
     dispatch({ type: 'queued', uuid: 'q7' })
     dispatch({
       type: 'cancel_result',

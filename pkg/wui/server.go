@@ -229,12 +229,42 @@ func (c *WUIConnector) readLoop(ws *websocket.Conn, sink *channelSink) {
 						c.sendWS(buildError(fmt.Errorf("attachment not found: %s", missing)))
 						continue
 					}
-					c.handleMessageInbound(msg.Text, contents, msg.Voice)
+					c.handleMessageInbound(msg.Text, contents, msg.Voice, false)
 					continue
 				}
 				// Legacy path: callers that pass content[] directly (existing
 				// inbound_test.go fixtures). The new frontend never sends it.
-				c.handleMessageInbound(msg.Text, msg.Content, msg.Voice)
+				c.handleMessageInbound(msg.Text, msg.Content, msg.Voice, false)
+			}
+		case "enqueue":
+			var msg struct {
+				Text        string              `json:"text"`
+				Attachments []inboundAttachment `json:"attachments"`
+				// Voice is the wire-transient spoken flag: true on EVERY
+				// voice final. The connector swaps it for the
+				// VoiceMsgMarker text prefix at dispatch; never persisted.
+				Voice bool `json:"voice"`
+			}
+			if json.Unmarshal(data, &msg) == nil {
+				// No content[] fallback here, unlike "message": enqueue is a
+				// new frame type with no legacy senders, and the direct-send
+				// fixtures that exercise content[] go through "message".
+				if len(msg.Attachments) == 0 {
+					c.handleMessageInbound(msg.Text, nil, msg.Voice, true)
+					continue
+				}
+				// The commit frame: every attachment id must resolve to a
+				// cached object. Ids are content-addressed and stateless,
+				// so resolution works on any connection at any time; a
+				// miss means the upload failed or the object aged out —
+				// reject the whole message so partial state never reaches
+				// the engine.
+				contents, missing := c.resolveAttachments(msg.Attachments)
+				if missing != "" {
+					c.sendWS(buildError(fmt.Errorf("attachment not found: %s", missing)))
+					continue
+				}
+				c.handleMessageInbound(msg.Text, contents, msg.Voice, true)
 			}
 		case "ask_response":
 			var msg struct {
@@ -493,6 +523,10 @@ var assembleGate func()
 // the text, so the stored message carries the marker itself — compact-immune,
 // no session state, plain Query dispatch.
 //
+// force carries the client's queue decision (the enqueue frame): the server
+// enqueues unconditionally instead of re-consulting IsBusy — the server's
+// guess on a stale client flag is what lost the message.
+//
 // Dispatch decision ordering (critical for correctness):
 //  1. c.appendInputHistory(text) — synchronous, fast
 //  2. busy := eng.IsBusy()       — synchronous (atomic read of engine state)
@@ -521,7 +555,7 @@ var assembleGate func()
 // call. Everything else (block assembly, fileread.Execute, engine dispatch)
 // runs in a goroutine so a slow 50MB PDF parse cannot block readLoop from
 // draining concurrent stop / ask_response / cancel_queued frames.
-func (c *WUIConnector) handleMessageInbound(text string, content []inboundContent, voice bool) {
+func (c *WUIConnector) handleMessageInbound(text string, content []inboundContent, voice bool, force bool) {
 	slot := c.activeSlot()
 	if slot == nil || slot.engine == nil {
 		return
@@ -568,7 +602,7 @@ func (c *WUIConnector) handleMessageInbound(text string, content []inboundConten
 			}
 			return
 		}
-		if busy || eng.IsBusy() {
+		if force || busy || eng.IsBusy() {
 			if slot.cancelEpoch.Load() != epoch {
 				// Cancelled mid-parse: the client already cleared its queue
 				// bubbles and will never match a late 'queued' uuid stamp.

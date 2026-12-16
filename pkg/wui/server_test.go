@@ -148,7 +148,7 @@ func TestHandleMessageInbound_BusyEnqueues(t *testing.T) {
 	mock := c.mock()
 	mock.isBusyFn = func() bool { return true }
 
-	c.handleMessageInbound("queued text", nil, false)
+	c.handleMessageInbound("queued text", nil, false, false)
 
 	// Enqueue happens inside a goroutine launched by handleMessageInbound.
 	// Poll until the recorded call lands.
@@ -1801,7 +1801,7 @@ func TestNilEngineSlotNoPanic(t *testing.T) {
 	t.Cleanup(c.Stop)
 
 	// A slot whose engine is not (yet) wired must be ignored quietly.
-	c.handleMessageInbound("hello", nil, false)
+	c.handleMessageInbound("hello", nil, false, false)
 
 	// A connector with no slot at all is the same contract.
 	noSlots := &WUIConnector{
@@ -1811,7 +1811,7 @@ func TestNilEngineSlotNoPanic(t *testing.T) {
 	}
 	noSlots.outQ.Store(newOutQueue(outQueueCapacity))
 	t.Cleanup(noSlots.Stop)
-	noSlots.handleMessageInbound("hello", nil, false)
+	noSlots.handleMessageInbound("hello", nil, false, false)
 }
 
 // TestCancelQueuedWithoutSlotsSurvives pins the cancel-path nil guard:
@@ -2312,7 +2312,7 @@ func TestCommitClearsRewindStash(t *testing.T) {
 	c.rewindStash = &rewindStash{engineID: "main", blocks: []types.ContentBlock{docBlock}}
 	c.restoreMu.Unlock()
 
-	c.handleMessageInbound("moving on", nil, false)
+	c.handleMessageInbound("moving on", nil, false, false)
 
 	c.restoreMu.Lock()
 	stash := c.rewindStash

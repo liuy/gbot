@@ -2668,8 +2668,11 @@ export function createChat(initial: { connected: boolean }): ChatHandles {
   ): void => {
     inputHistory.add(fullText)
     const metas: AttachmentMeta[] = files.map((ref) => attachmentMeta(ref.file, ref.uploadedID!, ref.restoredSize))
-    const frame: { type: 'message'; text: string; attachments?: AttachmentMeta[]; voice?: boolean } = {
-      type: 'message',
+    // The client already decided queued vs direct from its own streaming flag;
+    // a server-side busy re-guess on a stale flag skips the attachment echo
+    // and strands the message (enqueue forces unconditional server enqueue).
+    const frame: { type: 'message' | 'enqueue'; text: string; attachments?: AttachmentMeta[]; voice?: boolean } = {
+      type: streaming ? 'enqueue' : 'message',
       text: fullText,
     }
     if (metas.length > 0) frame.attachments = metas
