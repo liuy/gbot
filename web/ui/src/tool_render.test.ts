@@ -16,6 +16,14 @@ describe('renderToolOutput routing', () => {
     expect(html).toContain('diff-del')
     expect(html).toContain('diff-add')
   })
+  it('diff rows size to their content so the tint scrolls with the text', () => {
+    // Rows are block-level and default to 100% width: overflow text from a
+    // non-wrapping long line then paints past the tinted box, so scrolling
+    // right shows bare un-highlighted text. w-max keeps the tint under the
+    // whole line for the full horizontal scroll.
+    const html = renderToolOutput(' 2 +' + 'x'.repeat(200), false, 'Edit')
+    expect(html).toContain('whitespace-pre w-max')
+  })
 
   it('Repl output with diff-looking lines does NOT render as a diff block', () => {
     const html = renderToolOutput('10 +xxx', false, 'Repl')

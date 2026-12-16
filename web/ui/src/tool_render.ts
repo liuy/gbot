@@ -30,7 +30,10 @@ function renderDiff(output: string, skipHighlight = false): string {
     const content = skipHighlight ? escapeHtml(line) : highlightLine(line)
     // whitespace-pre (not pre-wrap/break-all): a long diff line scrolls the
     // block horizontally instead of shredding identifiers at every wrap.
-    return `<div class="${cls} whitespace-pre font-mono text-[11px] leading-relaxed">${content}</div>`
+    // w-max makes the row box track its content — a block-level row defaults
+    // to 100% width, and the tint background would stop at that box while the
+    // overflow text keeps painting bare past it (the scroll-right bare-text bug).
+    return `<div class="${cls} whitespace-pre w-max font-mono text-[11px] leading-relaxed">${content}</div>`
   })
   // Wrap in a container so diff rows are grandchildren of .md-body, not direct
   // children — .md-body > * + * adds margin-top:0.4em between siblings, which
