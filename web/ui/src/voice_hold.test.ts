@@ -716,4 +716,42 @@ describe('voice hold state machine', () => {
     expect(document.querySelector('.vh-root')).toBeNull()
     void h
   })
+
+  it('the receipt glow hands off to breathe and extinguishes at done', () => {
+    const card = document.createElement('div')
+    card.className = 'vh-host-card'
+    document.body.appendChild(card)
+    const deps = makeDeps()
+    const h = beginHold(deps)
+    h.appendDelta('字')
+    document.dispatchEvent(pointer('pointerup', 100, 100, 1)) // send path: bloom
+    expect(card.classList.contains('vh-card-glow')).toBe(true)
+    frame(1650) // bloom over: the breathe holds the light until done
+    expect(card.classList.contains('vh-card-breathe')).toBe(true)
+    h.finishWithText('字')
+    // done lands: light out (fade class in, lit classes gone), dots out —
+    // same frame the words land, nothing outlives the utterance.
+    expect(card.classList.contains('vh-card-breathe')).toBe(false)
+    expect(card.classList.contains('vh-card-glow-off')).toBe(true)
+    frame(300)
+    expect(card.classList.contains('vh-card-glow-off')).toBe(false)
+    card.remove()
+    void h
+  })
+
+  it('a failed hold extinguishes the glow too', () => {
+    const card = document.createElement('div')
+    card.className = 'vh-host-card'
+    document.body.appendChild(card)
+    const deps = makeDeps()
+    const h = beginHold(deps)
+    h.appendDelta('字')
+    document.dispatchEvent(pointer('pointerup', 100, 100, 1))
+    expect(card.classList.contains('vh-card-glow')).toBe(true)
+    h.fail('sttTranscribeFailed')
+    expect(card.classList.contains('vh-card-glow')).toBe(false)
+    expect(card.classList.contains('vh-card-glow-off')).toBe(true)
+    card.remove()
+    void h
+  })
 })

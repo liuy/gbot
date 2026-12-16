@@ -85,6 +85,10 @@ export function createVoiceHold(deps: VoiceHoldDeps): VoiceHoldHandle {
   let lastAuraFrame = 0
   let barEl: HTMLElement | null = null
   let barTextEl: HTMLElement | null = null
+  // The input card currently wearing the receipt glow (send path only):
+  // extinguishGlow() needs it when done/fail arrives — the light must not
+  // outlive the utterance.
+  let glowHost: HTMLElement | null = null
   let chipCancel: HTMLElement | null = null
   let chipVoice: HTMLElement | null = null
   let chipEdit: HTMLElement | null = null
@@ -138,6 +142,20 @@ export function createVoiceHold(deps: VoiceHoldDeps): VoiceHoldHandle {
     )
   }
 
+  // Light out = words home: called from removeRoot (every exit passes it),
+  // the same frame done lands or the hold fails. 200ms fade so the
+  // extinguish reads as a deliberate answer, not a flicker.
+  const extinguishGlow = (): void => {
+    const host = glowHost
+    glowHost = null
+    if (!host) return
+    host.classList.remove('vh-card-glow', 'vh-card-breathe')
+    host.classList.add('vh-card-glow-off')
+    const drop = (): void => host.classList.remove('vh-card-glow-off')
+    host.addEventListener('animationend', drop, { once: true })
+    setTimeout(drop, 260)
+  }
+
   const removeRoot = (): void => {
     rootEl?.remove()
     rootEl = null
@@ -147,6 +165,7 @@ export function createVoiceHold(deps: VoiceHoldDeps): VoiceHoldHandle {
     chipVoice = null
     chipEdit = null
     centers.clear()
+    extinguishGlow()
     document.body.classList.remove('vh-hold-live')
   }
 
@@ -237,11 +256,30 @@ export function createVoiceHold(deps: VoiceHoldDeps): VoiceHoldHandle {
     if (armed === 'edit') dismissStage()
     else {
       if (rootEl) rootEl.classList.add('vh-sending')
+      // Waiting-for-done dots: three bouncing points on the input card —
+      // the final pass is still generating. They mount at the release
+      // frame (CSS-only, no WAAPI) and leave with the card's glow when
+      // done lands: dots out, light out, bubble in — one frame.
+      const host = document.querySelector('.vh-host-card')
+      if (host instanceof HTMLElement) {
+        glowHost = host
+        // Receipt glow (CSS-only): bloom once, hold (forwards), hand off to
+        // the low-amplitude breathe that stays lit until done extinguishes.
+        host.classList.add('vh-card-glow')
+        const toBreathe = (): void => {
+          if (glowHost !== host) return
+          host.classList.remove('vh-card-glow')
+          host.classList.add('vh-card-breathe')
+        }
+        host.addEventListener('animationend', toBreathe, { once: true })
+        // environments without a CSS animation engine never fire
+        // animationend — swap regardless when the bloom is over.
+        setTimeout(() => toBreathe(), 1600)
+}
       // Minimize choreography (the decode burst gets 1-2s to finish): the
       // text fades early, the shell drops and shrinks toward the input box
-      // (window-minimize), then a small pill pulses on the spot until done
-      // replaces it. transform/opacity only + will-change — the compositor
-      // keeps animating through the CPU burst untouched.
+      // (window-minimize). transform/opacity only + will-change — the
+      // compositor keeps animating through the CPU burst untouched.
       if (barEl && typeof barEl.animate === 'function') {
         const bar = barEl
         // The input card comes back FIRST — the text is returning home, and
@@ -255,7 +293,6 @@ export function createVoiceHold(deps: VoiceHoldDeps): VoiceHoldHandle {
         // its center — it stays in layout at opacity 0, measurable); the
         // card answers with a single brightness glow as the receipt. Zero
         // new elements on the stage.
-        const host = document.querySelector('.vh-host-card')
         const hr = host?.getBoundingClientRect()
         const landY = hr && hr.height > 0 ? hr.top + hr.height / 2 : window.innerHeight - 50
         const barH = bar.offsetHeight
@@ -269,17 +306,6 @@ export function createVoiceHold(deps: VoiceHoldDeps): VoiceHoldHandle {
           { duration: 640, easing: 'cubic-bezier(0.55, 0, 0.8, 0.5)', fill: 'forwards' },
         )
         if (drop) drop.onfinish = () => bar.remove()
-        // Receipt glow: the card blooms once with the theme glow (box-shadow
-        // bloom — brightness is a no-op on light theme's white card). The
-        // class carries the delayed keyframes; it self-removes on end.
-        if (host instanceof HTMLElement) {
-          host.classList.add('vh-card-glow')
-          host.addEventListener(
-            'animationend',
-            () => host.classList.remove('vh-card-glow'),
-            { once: true },
-          )
-        }
       }
     }
     void deps.stop()

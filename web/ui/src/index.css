@@ -1152,7 +1152,7 @@ model-viewer { --progress-bar-color: var(--color-blue); }
    falling text dissolves into it. box-shadow bloom (brightness is a no-op
    on light theme's white card); the 0.46s delay syncs with the fall's
    landing. --color-blue follows the theme (dark blue / light ink). */
-.vh-host-card.vh-card-glow { animation: vh-glowbloom 1.1s ease-out 0.46s; }
+.vh-host-card.vh-card-glow { animation: vh-glowbloom 1.1s ease-out 0.46s forwards; }
 @keyframes vh-glowbloom {
   0%   { box-shadow: 0 0 0 0 transparent; }
   35%  {
@@ -1160,6 +1160,21 @@ model-viewer { --progress-bar-color: var(--color-blue); }
       0 0 80px 18px color-mix(in srgb, var(--color-blue) 25%, transparent);
   }
   100% { box-shadow: 0 0 20px -6px color-mix(in srgb, var(--color-blue) 55%, transparent); }
+}
+/* The bloom holds (forwards) and hands off to a low-amplitude breathe that
+   stays lit until done lands — the decode wait is never a dark gap. The
+   final decode burst can outlast the choreography, so the light is the
+   "still working" signal; extinguishGlow() swaps in .vh-card-glow-off the
+   same frame done arrives (light out = words home). */
+.vh-host-card.vh-card-breathe { animation: vh-glowbreathe 1.6s ease-in-out infinite alternate; }
+@keyframes vh-glowbreathe {
+  from { box-shadow: 0 0 20px -6px color-mix(in srgb, var(--color-blue) 55%, transparent); }
+  to   { box-shadow: 0 0 26px 2px color-mix(in srgb, var(--color-blue) 40%, transparent); }
+}
+.vh-host-card.vh-card-glow-off { animation: vh-glowfade 0.2s ease-out forwards; }
+@keyframes vh-glowfade {
+  from { box-shadow: 0 0 20px -6px color-mix(in srgb, var(--color-blue) 55%, transparent); }
+  to   { box-shadow: 0 0 0 0 transparent; }
 }
 /* Scroll/selection takeover guard, scoped to the hold window: the touch
    STARTS on the input wrap (before .vh-root exists), so its touch-action
@@ -1174,7 +1189,7 @@ model-viewer { --progress-bar-color: var(--color-blue); }
 /* While a hold is live, the input card yields the stage: the chips replace
    it at the bottom of the screen. Flag lives on body (vh-hold-live) because
    the overlay root is a body sibling, not an ancestor. */
-.vh-host-card { transition: opacity var(--dur-fast); }
+.vh-host-card { position: relative; transition: opacity var(--dur-fast); }
 body.vh-hold-live .vh-host-card { opacity: 0; pointer-events: none; }
 .vh-overlay {
   position: absolute;
