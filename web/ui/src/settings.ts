@@ -666,7 +666,12 @@ export function createSettingsPage(
           }
           const map: Record<string, string> = {}
           for (const entry of res.models) {
-            if (typeof entry === 'object' && entry.task) map[entry.id] = entry.task
+            if (typeof entry === 'object' && entry.task) {
+              // speech.cpp names its ASR task "recognition" — alias it onto
+              // audio.cpp's "asr" so the STT card's task gate accepts both
+              // engines' models instead of filtering speechcpp out.
+              map[entry.id] = entry.task === 'recognition' ? 'asr' : entry.task
+            }
           }
           audioTasks.set(p.name, map)
         })

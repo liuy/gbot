@@ -114,6 +114,12 @@ type sttConn struct {
 	pcmCh      chan []byte
 	writerDone chan struct{}
 
+	// rolling-batch state (speech.cpp engine) — same setup discipline as
+	// pcmCh: assigned on readLoop before rbLoop launches; non-nil for the
+	// whole utterance (the loop only ever talks to the buffered audio, so
+	// there is no dial step that could leave it nil).
+	rb *sttRolling
+
 	// upstream target resolved at start.
 	baseURL string
 	apiKey  string
@@ -187,6 +193,14 @@ func (c *sttConn) handleStart(prompt string, ptt bool) {
 	c.active = true
 	c.finalizing = false
 	c.epd = endpointer{PTT: ptt}
+
+	// speechcpp engine: rolling batch loop, no mode probe (speech.cpp
+	// /v1/models carries no mode field to probe). audiocpp keeps the probe
+	// below.
+	if p.Engine == "speechcpp" {
+		startRolling(c)
+		return
+	}
 
 	live := c.probeLiveMode()
 	if !live {
@@ -405,7 +419,11 @@ func (c *sttConn) handleBinary(pcm []byte) {
 		// Race frames after the endpointer fired / after terminal — dropped.
 		return
 	}
-	if c.pcmCh != nil {
+	if c.rb != nil {
+		// Rolling batch: buffer and trigger bookkeeping; pcmCh/batch state
+		// untouched.
+		c.rbAppend(pcm)
+	} else if c.pcmCh != nil {
 		select {
 		case c.pcmCh <- pcm:
 		default:
@@ -454,6 +472,12 @@ func (c *sttConn) handleStop() {
 // finalizeUtterance is the single entry for endpointing and manual stop.
 func (c *sttConn) finalizeUtterance() {
 	c.finalizing = true
+	if c.rb != nil {
+		// Rolling batch: cancel any in-flight decode, then the loop posts the
+		// remaining buffer and delivers done itself.
+		c.rbFinalize()
+		return
+	}
 	if c.pcmCh != nil {
 		// Writer drains then closes the pipe → terminal chunk → upstream
 		// done arrives on the SSE stream.

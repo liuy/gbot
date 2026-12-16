@@ -41,6 +41,7 @@ export type IconName =
   | 'pencil'
   | 'rotate-cw'
   | 'mic'
+  | 'phone'
 
 export type IconVariant = 'outline' | 'solid' | 'mixed'
 
@@ -281,6 +282,12 @@ const ICONS: Record<IconName, IconDef> = {
     path: '<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0"/><line x1="12" y1="18" x2="12" y2="21"/>',
     variant: 'outline',
     defaultStrokeWidth: 1.6,
+  },
+  phone: {
+    // feather phone — hold-to-talk's left-slide chip (voice face entry).
+    path: '<path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.3-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.4 4.2 2 2 0 0 1 4.4 2h3a2 2 0 0 1 2 1.7c.1.9.3 1.8.6 2.6a2 2 0 0 1-.4 2.1L8.9 9.9a16 16 0 0 0 6 6l1.5-1.3a2 2 0 0 1 2.1-.4c.8.3 1.7.5 2.6.6a2 2 0 0 1 1.9 2.1z"/>',
+    variant: 'outline',
+    defaultStrokeWidth: 2,
   },
 }
 

@@ -75,7 +75,10 @@ type Config struct {
 	TTS TTSConfig `json:"tts"`
 }
 
-// STTConfig configures the default speech-to-text model.
+// STTConfig configures the default speech-to-text model. The resolved audio
+// provider's Engine field is the explicit switch that routes realtime-WS
+// transport (speech.cpp) instead of the classic probe — an empty engine keeps
+// the probe path, so existing audio.cpp setups need no settings change.
 type STTConfig struct {
 	Default string `json:"default,omitempty"` // "provider/model" or "model"
 }
@@ -142,6 +145,7 @@ type Provider struct {
 	Keys        []string       `json:"keys"`                   // API keys or "$ENV_VAR" references
 	Models      Models         `json:"models"`                 // model name → metadata. Ordered (see Models type).
 	Type        string         `json:"type,omitempty"`         // "auto" (default) | "openai" | "anthropic"
+	Engine      string         `json:"engine,omitempty"`       // STT transport: "" = classic audio.cpp probe, "speechcpp" = realtime WS (explicit opt-in — speech.cpp /v1/models carries no mode field to probe)
 	FreeFetched []string       `json:"free_fetched,omitempty"` // ids the last free fetch managed — non-empty means startup auto-refreshes; absent means hand-managed
 	ExtraParams map[string]any `json:"extra_params,omitempty"` // Provider-specific params merged into request body
 }
@@ -443,6 +447,9 @@ func (c *Config) ResolveSTT() (*Provider, string, error) {
 		if matched == "" {
 			return nil, "", fmt.Errorf("stt: model %q not found in provider %q", modelName, p.Name)
 		}
+		if p.Engine != "" && p.Engine != "speechcpp" {
+			return nil, "", fmt.Errorf("stt: provider %q: unknown engine %q", p.Name, p.Engine)
+		}
 		return p, matched, nil
 	}
 	for i := range c.Providers {
@@ -452,6 +459,12 @@ func (c *Config) ResolveSTT() (*Provider, string, error) {
 		}
 		matched := FindClosestMatch(modelName, p.ModelNames())
 		if matched != "" {
+			// Validate on hit, never skip past: a bogus engine on the only
+			// matching provider must surface as an error, not fall through
+			// to a silent probe of the next provider.
+			if p.Engine != "" && p.Engine != "speechcpp" {
+				return nil, "", fmt.Errorf("stt: provider %q: unknown engine %q", p.Name, p.Engine)
+			}
 			return p, matched, nil
 		}
 	}

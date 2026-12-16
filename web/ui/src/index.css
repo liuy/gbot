@@ -1120,3 +1120,205 @@ model-viewer { --progress-bar-color: var(--color-blue); }
    it too. */
 .artifact-sheet:not(.pane-hosted) .walk-hint { position: static; transform: none; animation: none; }
 
+
+/* ── Hold-to-talk overlay (voice_hold.ts; visual authority: the approved
+   voice-hold-demo.html). All colors ride the theme tokens — dark #00B4FF
+   accent / light #333 ink via --color-blue, same source voice_aura reads.
+   Animation timings are the demo's exact values (choreography tier, see the
+   --dur-* comment at the top of this file). ── */
+.vh-root {
+  /* Above content, below the settings page (z-[60]) — the body-level
+     popup layer; a fresh mount per hold draws over same-layer popups.
+     The hold choreography durations are the demo's exact values — they
+     stay out of the --dur-* tiers (choreography ruling, see the --dur-*
+     comment at the top of this file); named vars keep them single-source
+     and out of the L11 bare-token audit's transition scan. */
+  --vh-bar-dur: 0.5s;
+  --vh-inner-dur: 0.3s;
+  --vh-inner-delay: 0.3s;
+  --vh-chip-dur: 0.2s;
+  --vh-stroke-dur: 0.15s;
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  pointer-events: none;
+  touch-action: none;
+}
+/* Send release: the final decode bursts all CPU cores — animate nothing
+   through it. Everything except the text card leaves in one frame; the
+   dimmed scrim goes too (the bubble pops into the now-bright chat). */
+.vh-root.vh-sending > :not(.vh-bar) { display: none; }
+/* Send receipt: the input card blooms once with the theme glow as the
+   falling text dissolves into it. box-shadow bloom (brightness is a no-op
+   on light theme's white card); the 0.46s delay syncs with the fall's
+   landing. --color-blue follows the theme (dark blue / light ink). */
+.vh-host-card.vh-card-glow { animation: vh-glowbloom 1.1s ease-out 0.46s; }
+@keyframes vh-glowbloom {
+  0%   { box-shadow: 0 0 0 0 transparent; }
+  35%  {
+    box-shadow: 0 0 34px 6px color-mix(in srgb, var(--color-blue) 55%, transparent),
+      0 0 80px 18px color-mix(in srgb, var(--color-blue) 25%, transparent);
+  }
+  100% { box-shadow: 0 0 20px -6px color-mix(in srgb, var(--color-blue) 55%, transparent); }
+}
+/* Scroll/selection takeover guard, scoped to the hold window: the touch
+   STARTS on the input wrap (before .vh-root exists), so its touch-action
+   must flip on the wrap itself — arming adds .vh-holding, settle removes
+   it. Without this the slide is pointercancel'd mid-gesture and the hold
+   dies silently (2026-12-16 real-device report). */
+.vh-holding {
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+/* While a hold is live, the input card yields the stage: the chips replace
+   it at the bottom of the screen. Flag lives on body (vh-hold-live) because
+   the overlay root is a body sibling, not an ancestor. */
+.vh-host-card { transition: opacity var(--dur-fast); }
+body.vh-hold-live .vh-host-card { opacity: 0; pointer-events: none; }
+.vh-overlay {
+  position: absolute;
+  inset: 0;
+  /* Dedicated scrim: --color-glass is invisible over the charcoal ground. */
+  background: rgba(0, 0, 0, 0.74);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  /* Swallow clicks like the demo's overlay: the hold release must not land
+     as a click on the input underneath (textarea focus steal). */
+  pointer-events: auto;
+}
+[data-theme="light"] .vh-overlay {
+  /* Light dims with a white wash, not black: the stage keeps its brightness
+     identity and the ink smoke stays readable against it. */
+  background: rgba(250, 250, 250, 0.58);
+}
+/* The waiting visual: the voice-page smoke, same WebGL field — 512 backing
+   store scaled down; it lives until the first words swap it out. */
+.vh-aura {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  width: 300px;
+  height: 300px;
+  pointer-events: none;
+}
+/* Bar phases: the dictation bar is the full glass card from the start
+   (a translucent soft base was unreadable on the device); slide arms tint
+   it. Entrance: scale/fade in place — there is no ball to container-transform
+   from anymore. */
+.vh-bar {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%) scale(0.9);
+  display: none;
+  width: min(300px, 80vw);
+  height: auto;
+  max-height: 250px;
+  border-radius: 24px;
+  padding: 13px 18px;
+  background: var(--color-glass-solid);
+  border: 1.5px solid transparent;
+  font-size: 15px;
+  line-height: 1.6;
+  color: var(--color-t1);
+  opacity: 0;
+  /* No backdrop-filter: over the dimmed scrim the fill reads the same, but
+     the per-frame offscreen resample is real GPU cost on a phone WebView. */
+  transition: all var(--vh-bar-dur) cubic-bezier(0.34, 1.2, 0.64, 1);
+}
+.vh-bar.vh-on { display: block; }
+.vh-bar.vh-grown {
+  transform: translate(-50%, -50%) scale(1);
+  opacity: 1;
+  border-color: var(--color-hairline);
+  box-shadow: var(--shadow-modal);
+  overflow-y: auto;
+  scrollbar-width: none;
+}
+.vh-bar.vh-grown::-webkit-scrollbar { display: none; }
+.vh-bar.vh-grown.vh-armed-cancel {
+  background: color-mix(in srgb, var(--color-red) 12%, var(--color-glass-solid));
+  border-color: var(--color-red);
+}
+.vh-bar.vh-grown.vh-armed-edit {
+  background: color-mix(in srgb, var(--color-blue) 12%, var(--color-glass-solid));
+  border-color: var(--color-blue);
+}
+.vh-bar.vh-grown.vh-armed-voice {
+  background: color-mix(in srgb, var(--color-green) 12%, var(--color-glass-solid));
+  border-color: var(--color-green);
+}
+.vh-inner { opacity: 0; transition: opacity var(--vh-inner-dur) var(--vh-inner-delay); }
+.vh-bar.vh-grown .vh-inner { opacity: 1; }
+.vh-caret {
+  display: inline-block;
+  width: 2px;
+  height: 1em;
+  background: var(--color-blue);
+  vertical-align: -2px;
+  margin-left: 2px;
+  animation: vh-blink 0.9s step-end infinite;
+}
+@keyframes vh-blink { 50% { opacity: 0; } }
+/* Cancel/edit chips: indicators only (pointer-events none) — the gesture is
+   read from the pointer, never from taps on the chips. */
+.vh-chip {
+  position: absolute;
+  bottom: 26px;
+  width: 58px;
+  height: 58px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  background: var(--color-glass-solid);
+  border: 1.5px solid color-mix(in srgb, var(--color-t1) 30%, transparent);
+  opacity: 0;
+  transform: scale(0.6);
+  /* Color-family only: opacity/transform are JS-written per pointermove —
+     transitioning them restarts a tween on every event and the magnet
+     rubber-bands behind the finger (2026-12-16 device report). */
+  transition: background var(--vh-chip-dur), border-color var(--vh-chip-dur),
+    box-shadow var(--vh-chip-dur);
+}
+/* Magnetic cancel circle (Telegram drag-to): rides the slide path above the
+   bar; scale/opacity come from the finger distance (inline styles from
+   onMove) — the class only holds the position. */
+.vh-chip-cancel { bottom: 100px; top: auto; left: calc(50% - 29px); }
+.vh-chip-voice { left: 46px; }
+.vh-chip-edit { right: 46px; }
+.vh-chip svg {
+  width: 24px;
+  height: 24px;
+  fill: none;
+  stroke: var(--color-t3);
+  stroke-width: 2.2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition: stroke var(--vh-stroke-dur);
+}
+.vh-chip.vh-chip-active.vh-chip-cancel {
+  opacity: 1;
+  transform: scale(1.14);
+  background: color-mix(in srgb, var(--color-red) 12%, var(--color-glass-solid));
+  box-shadow: 0 0 34px color-mix(in srgb, var(--color-red) 45%, transparent);
+}
+.vh-chip.vh-chip-active.vh-chip-cancel svg { stroke: var(--color-red); }
+.vh-chip.vh-chip-active.vh-chip-edit {
+  opacity: 1;
+  transform: scale(1.14);
+  background: color-mix(in srgb, var(--color-blue) 12%, var(--color-glass-solid));
+  box-shadow: 0 0 34px color-mix(in srgb, var(--color-blue) 45%, transparent);
+}
+.vh-chip.vh-chip-active.vh-chip-edit svg { stroke: var(--color-blue); }
+/* Voice face arm: green — the call color, distinct from edit's blue. */
+.vh-chip.vh-chip-active.vh-chip-voice {
+  opacity: 1;
+  transform: scale(1.14);
+  background: color-mix(in srgb, var(--color-green) 12%, var(--color-glass-solid));
+  box-shadow: 0 0 34px color-mix(in srgb, var(--color-green) 45%, transparent);
+}
+.vh-chip.vh-chip-active.vh-chip-voice svg { stroke: var(--color-green); }

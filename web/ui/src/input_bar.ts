@@ -128,11 +128,18 @@ export interface InputBarHandles {
   commitSttUtterance: (finalText: string) => void
   endSttUtterance: () => void
   setSttStatus: (msg: string | null) => void
-  onMicToggle: (cb: () => void) => void
-  // holds=true = the 350ms long-press (enter the voice face AND start the
-  // first hold in the same gesture); holds=false = desktop contextmenu
-  // (enter only — a right-click has no release gesture to finish a turn).
-  onMicHold: (cb: (holds: boolean) => void) => void
+  // onHoldTalk fires when a press on the input wrap holds ≥300ms without
+  // moving >12px. The origin (pointerdown point + pointer id) is the hold
+  // controller's slide-arm math base; move/up handling passes to it here —
+  // the mic tap toggle this once shared dictation with is retired.
+  onHoldTalk: (cb: (origin: { x: number; y: number; pointerId: number }) => void) => void
+  // Pointer id of the press physically down on the wrap (null = none): the
+  // async stt start (chat.ts) must not mount the hold overlay for a finger
+  // that already lifted during the start latency, and must not mount it for
+  // a DIFFERENT finger — Chrome assigns fresh ids per contact, so a stale
+  // boolean passes for finger2 while the overlay is bound to finger1 (a
+  // stranded overlay no live pointer can settle).
+  holdPointerDownId(): number | null
 }
 
 export function createInputBar(initial: {
@@ -152,9 +159,9 @@ export function createInputBar(initial: {
   let historyDownCb: (() => string | null) | null = null
   let historyResetCb: (() => void) | null = null
   let nextPasteID = 1
-  let micToggleCb: (() => void) | null = null
-  let micHoldCb: ((holds: boolean) => void) | null = null
-  let sttAvailable = false
+  let holdTalkCb: ((origin: { x: number; y: number; pointerId: number }) => void) | null = null
+  let holdArmed = false
+  let holdPointerDownId: number | null = null
   // STT span markers: pendingStart anchors this utterance's span; appended
   // is the span content as last rendered by STT (delta appends + partial
   // replaces). commit compares against appended — user edits diverge and
@@ -176,7 +183,7 @@ export function createInputBar(initial: {
   const bubbles = createElement('div', 'sticky bottom-16 z-10 px-5')
 
   const form = createElement('form')
-  const card = createElement('div', 'card-bg rounded-xl border border-hairline glow-blue')
+  const card = createElement('div', 'card-bg rounded-xl border border-hairline glow-blue vh-host-card')
   const chipRow = createElement('div', 'flex flex-wrap gap-2 px-4 pt-2 empty:hidden')
   const row = createElement('div', 'flex items-end gap-2 px-4 py-2.5')
 
@@ -210,7 +217,10 @@ export function createInputBar(initial: {
   )
 
   // Textarea wrap.
-  const taWrap = createElement('div', 'flex-1 flex justify-center min-h-[20px] cursor-text')
+  // self-center: the wrap takes its content height and centers on the
+  // buttons' line — items-end pins the buttons bottom, and a stretched wrap
+  // put the single-line placeholder visually off the button midline.
+  const taWrap = createElement('div', 'flex-1 flex self-center justify-center min-h-[20px] cursor-text')
   const textarea = createNode('textarea', {
     className:
       'bg-transparent text-[15px] text-t1 placeholder-t3 resize-none outline-none text-center disabled:opacity-40 w-fit max-w-full max-h-[120px] overflow-hidden',
@@ -219,8 +229,114 @@ export function createInputBar(initial: {
   })
   // fieldSizing is non-standard TS lib type; cast via setProperty.
   ;(textarea.style as unknown as Record<string, string>).fieldSizing = 'content'
+  textarea.placeholder = t('sttHoldHint')
+  textarea.setAttribute('data-i18n-placeholder', 'sttHoldHint')
   taWrap.appendChild(textarea)
   taWrap.addEventListener('click', () => textarea.focus())
+  // Hold-to-talk binding (voice-hold demo): press the input wrap ≥300ms
+  // without a >12px drift and the hold controller takes over from the origin
+  // point. Touch preventDefault kills the synthetic mouse chain (and long
+  // text selection on the wrap — accepted demo trade); the quick-release
+  // focus below restores plain tap-to-focus for touch, while mouse taps keep
+  // the click listener. Primary button only: a right-press parked >300ms
+  // (macOS contextmenu delay) must not enter hold — same ruling as the mic.
+  let holdTalkTimer: ReturnType<typeof setTimeout> | null = null
+  const holdTalkCancel = (): void => {
+    if (holdTalkTimer !== null) {
+      clearTimeout(holdTalkTimer)
+      holdTalkTimer = null
+    }
+  }
+  // Scroll-takeover guard: the touchmove blocker must attach AT TOUCH
+  // START — touch-action is snapshotted from the touched chain then, so a
+  // class flipped at arm time cannot affect the ongoing touch. Tap has no
+  // touchmove, so native tap-to-position-caret passes untouched.
+  const blockTouchScroll = (e: TouchEvent): void => {
+    // Armed-gate: pre-arm touches keep full native behavior (tap caret,
+    // drag-select, scroll) — the blocker only serves the hold slide.
+    if (!holdArmed) return
+    e.preventDefault()
+  }
+  const disarmHoldHost = (): void => {
+    holdArmed = false
+    taWrap.classList.remove('vh-holding')
+    taWrap.removeEventListener('touchmove', blockTouchScroll)
+  }
+  // IME gate signal: viewport height vs the tallest height seen at this
+  // width. Android keeps the textarea focused after the IME closes, so focus
+  // cannot be the signal; height shrink >100px is. Width change (rotation/
+  // split-screen) resets the baseline; keyboard open/close only changes
+  // height, so max() rides it out. (A page mounted with the keyboard already
+  // up captures the shrunk height once — the first close rebases it.)
+  let imeLastW = window.innerWidth
+  let imeRestH = window.visualViewport?.height ?? window.innerHeight
+  const imeRebase = (): void => {
+    const h = window.visualViewport?.height ?? window.innerHeight
+    const w = window.innerWidth
+    if (w !== imeLastW) {
+      imeLastW = w
+      imeRestH = h
+    } else {
+      imeRestH = Math.max(imeRestH, h)
+    }
+  }
+  window.visualViewport?.addEventListener('resize', imeRebase)
+  window.addEventListener('resize', imeRebase)
+  const keyboardUp = (): boolean =>
+    (window.visualViewport?.height ?? window.innerHeight) < imeRestH - 100
+  taWrap.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0) return
+    // Armed-hold already live: a second finger's press must not reset the
+    // timer or rebind the listeners (its onUp would disarm finger #1's
+    // slide mid-gesture).
+    if (holdArmed) return
+    if (e.pointerType === 'touch' && keyboardUp()) return
+    const origin = { x: e.clientX, y: e.clientY, pointerId: e.pointerId }
+    // Stamped after the IME gate: a gated press mounts nothing, so its id
+    // must not satisfy the chat-side gate either.
+    holdPointerDownId = e.pointerId
+    holdTalkCancel()
+    taWrap.addEventListener('touchmove', blockTouchScroll, { passive: false })
+    taWrap.classList.add('vh-holding')
+    holdTalkTimer = setTimeout(() => {
+      holdTalkTimer = null
+      holdArmed = true
+      holdTalkCb?.(origin)
+    }, 300)
+    const onMove = (ev: PointerEvent): void => {
+      // Pre-arm drift only: once armed, movement IS the slide gesture and
+      // belongs to voice_hold — disarming here tears the hold down mid-slide
+      // (the browser retakes the pointer the moment the guard drops).
+      if (holdTalkTimer === null) return
+      if (Math.abs(ev.clientX - origin.x) > 12 || Math.abs(ev.clientY - origin.y) > 12) {
+        holdTalkCancel()
+        disarmHoldHost()
+        window.removeEventListener('pointermove', onMove)
+      }
+    }
+    window.addEventListener('pointermove', onMove)
+    // Pointer-id filtered: window-level up/cancel fires for ANY finger —
+    // a second finger's release must not tear down the first hold's host
+    // guards mid-slide (the R4 pointerdown gate alone left this side open).
+    const onInterrupt = (ev: PointerEvent): void => {
+      if (ev.pointerId === origin.pointerId) onUp()
+    }
+    const onUp = (ev?: PointerEvent): void => {
+      if (ev && ev.pointerId !== origin.pointerId) return
+      holdPointerDownId = null
+      holdTalkCancel()
+      disarmHoldHost()
+      window.removeEventListener('pointermove', onMove)
+      window.removeEventListener('pointerup', onUp)
+      window.removeEventListener('pointercancel', onInterrupt)
+    }
+    window.addEventListener('pointerup', onUp)
+    // System-interrupt cancel must clear the timer too, else hold fires
+    // spuriously later (voice_page/pointerup precedent, same as the mic).
+    // Named: an anonymous here leaked one listener per press for the
+    // session.
+    window.addEventListener('pointercancel', onInterrupt)
+  })
 
   // + button — toggles the attach popup panel (camera/image/doc). Initial
   // state: enabled when connected, disabled when not.
@@ -438,107 +554,7 @@ export function createInputBar(initial: {
     if (!effortRow.contains(ev.relatedTarget as Node)) closeStrip()
   })
 
-  // Mic button — resident left of plus (visual authority: stt-input-proto).
-  // Always visible: STT-unavailable renders red with a slash (a "disabled
-  // capability" reads better than a button that silently appears/disappears
-  // across config reloads); listening state is pure CSS.
-  const micBtn = createIconButton({
-    icon: 'mic',
-    label: t('voiceInput'),
-    labelKey: 'voiceInput',
-    variant: 'default',
-    size: 'sm',
-    // 21 not the siblings' 24: the mic glyph's full-height capsule+stem
-    // reads a notch larger than a plus cross at equal size.
-    iconSize: 21,
-    // Optical: the glyph fills the box top-to-bottom while the plus cross
-    // floats centered — without this 1px nudge the mic reads high.
-    className: 'relative flex-shrink-0 stt-mic stt-mic-off translate-y-px disabled:opacity-40 disabled:cursor-not-allowed',
-  })
-  micBtn.disabled = true
-  // The disable slash overlays the glyph (icon spans the whole button).
-  const micSlash = createNode('span', {
-    // 21px = the glyph's own box (iconSize above); inset-0 would stretch
-    // the line across the whole button and read oversized next to the mic.
-    className: 'stt-mic-slash absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 h-[21px] w-[21px]',
-    attrs: { 'aria-hidden': 'true' },
-  })
-  micSlash.innerHTML =
-    '<svg viewBox="0 0 24 24" class="w-full h-full"><line x1="4.5" y1="19.5" x2="19.5" y2="4.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>'
-  micBtn.appendChild(micSlash)
-  micBtn.addEventListener('click', () => {
-    if (!micBtn.disabled) {
-      // A completed long-press owns the gesture: the synthesized click after
-      // pointerup must not ALSO start dictation.
-      if (micSuppressClick) {
-        micSuppressClick = false
-        return
-      }
-      micToggleCb?.()
-    }
-  })
-  // Long-press 350ms → voice route entry (chat page gesture, D7). Pointer
-  // events cover touch and mouse alike; a >12px move cancels (scrolling),
-  // desktop gets the contextmenu equivalent.
-  let micHoldTimer: ReturnType<typeof setTimeout> | null = null
-  let micSuppressClick = false
-  const micCancelHold = (): void => {
-    if (micHoldTimer !== null) {
-      clearTimeout(micHoldTimer)
-      micHoldTimer = null
-    }
-  }
-  micBtn.addEventListener('pointerdown', (e) => {
-    if (micBtn.disabled) return
-    // Primary button only: a macOS right-press parks on the button >350ms
-    // before contextmenu fires — that must not arm the hold timer and enter
-    // voice (the contextmenu path below owns right-click entry).
-    if (e.button !== 0) return
-    const startX = e.clientX
-    const startY = e.clientY
-    micCancelHold()
-    micHoldTimer = setTimeout(() => {
-      micHoldTimer = null
-      micSuppressClick = true
-      micHoldCb?.(true)
-    }, 350)
-    const onMove = (ev: PointerEvent): void => {
-      if (Math.abs(ev.clientX - startX) > 12 || Math.abs(ev.clientY - startY) > 12) {
-        micCancelHold()
-        window.removeEventListener('pointermove', onMove)
-      }
-    }
-    window.addEventListener('pointermove', onMove)
-    const onUp = (): void => {
-      micCancelHold()
-      window.removeEventListener('pointermove', onMove)
-      window.removeEventListener('pointerup', onUp)
-      window.removeEventListener('pointercancel', onUp)
-    }
-    window.addEventListener('pointerup', onUp)
-    // System-interrupt cancel (call/notification) must clear the timer too,
-    // else it fires later and enters voice spuriously (voice_page/pointerup 判例).
-    window.addEventListener('pointercancel', onUp)
-  })
-  micBtn.addEventListener('contextmenu', (e) => {
-    e.preventDefault()
-    micCancelHold()
-    if (!micBtn.disabled) micHoldCb?.(false)
-  })
-  // flex on the anchor: tailwind-merge strips `flex` from the button itself
-  // (it conflicts with the initial `hidden`), so the bare button renders
-  // inline-block and inherits a 6-7px line-box descender gap — the flex
-  // parent blockifies it back to geometry with no baseline gap.
-  const micAnchor = createElement('div', 'relative flex-shrink-0 flex')
-  micAnchor.appendChild(micBtn)
-
-
-  // -ml-2 lives on the button, not the anchor: display:none (STT not
-  // configured) neutralizes it, so the textarea stays dead-center without
-  // STT and the pair tightens into one cluster when it appears.
-  micBtn.classList.add('-ml-2')
   row.appendChild(plusBtn)
-  row.appendChild(micAnchor)
   row.appendChild(taWrap)
   row.appendChild(sendAnchor)
   card.appendChild(effortRow)
@@ -1184,7 +1200,6 @@ export function createInputBar(initial: {
       uploading = u
       textarea.disabled = u || !connected
       plusBtn.disabled = u || !connected
-      micBtn.disabled = u || !sttAvailable || !connected
       if (u && attachHost.isOpen()) closeAttachPanel()
       recomputeCanSend()
     },
@@ -1309,20 +1324,8 @@ export function createInputBar(initial: {
     onHistoryPicker: (cb) => {
       historyPickerCb = cb
     },
-    setSttAvailable: (a) => {
-      sttAvailable = a
-      micBtn.classList.toggle('stt-mic-off', !a)
-      micSlash.classList.toggle('hidden', a)
-      micBtn.disabled = !a || !connected
-    },
-    setSttListening: (on) => {
-      // The error red clears only when a new attempt reaches listening
-      // (repainted green); a failed attempt keeps it red — the tap itself
-      // never clears it.
-      if (on) micBtn.classList.remove('stt-mic-err')
-      micBtn.classList.toggle('stt-mic-on', on)
-      card.classList.toggle('card-listening', on)
-    },
+    setSttAvailable: () => {},
+    setSttListening: () => {},
     beginSttUtterance: () => {
       pendingStart = textarea.value.length
       appended = ''
@@ -1359,24 +1362,16 @@ export function createInputBar(initial: {
       appended = ''
     },
     setSttStatus: (msg) => {
-      // Errors are a MIC COLOR signal (red until the next click) plus a
-      // console/log line — the chat surface stays text-free.
-      micBtn.classList.remove('stt-mic-on')
-      card.classList.remove('card-listening')
-      micBtn.classList.toggle('stt-mic-err', msg !== null)
       if (msg) console.log(`[stt] ${msg}`)
     },
-    onMicToggle: (cb) => {
-      micToggleCb = cb
+    onHoldTalk: (cb) => {
+      holdTalkCb = cb
     },
-    onMicHold: (cb) => {
-      micHoldCb = cb
-    },
+    holdPointerDownId: () => holdPointerDownId,
     setConnected: (c: boolean) => {
       connected = c
       textarea.disabled = !c
       plusBtn.disabled = !c
-      micBtn.disabled = !sttAvailable || !c
       if (!c && attachHost.isOpen()) closeAttachPanel()
       recomputeCanSend()
     },

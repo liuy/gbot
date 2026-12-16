@@ -4,6 +4,10 @@ import { setLocale } from './i18n'
 
 afterEach(() => {
   document.body.innerHTML = ''
+  // Mocked globals must not leak into later tests (a shrunk visualViewport
+  // would silently re-gate every subsequent hold press).
+  Reflect.deleteProperty(window, 'visualViewport')
+  Reflect.deleteProperty(window, 'innerWidth')
 })
 
 function mount() {
@@ -75,10 +79,6 @@ function sendBtnOf(ib: ReturnType<typeof createInputBar>): HTMLButtonElement {
   return ib.root.querySelector('button[aria-label="Send"]') as HTMLButtonElement
 }
 
-function micOf(ib: ReturnType<typeof createInputBar>): HTMLButtonElement {
-  return ib.root.querySelector('button[aria-label="Voice input"]') as HTMLButtonElement
-}
-
 function cancelableKeydown(el: HTMLElement, key: string, init: KeyboardEventInit = {}) {
   const ev = new KeyboardEvent('keydown', {
     key,
@@ -91,9 +91,10 @@ function cancelableKeydown(el: HTMLElement, key: string, init: KeyboardEventInit
 }
 
 describe('createInputBar', () => {
-  it('textarea ships without placeholder copy', () => {
+  it('textarea ships the hold-to-talk hint wired for locale switching', () => {
     const ib = mount()
-    expect(ib.textarea.placeholder).toBe('')
+    expect(ib.textarea.placeholder).toBe('Hold to talk')
+    expect(ib.textarea.getAttribute('data-i18n-placeholder')).toBe('sttHoldHint')
   })
 
   it('icon-button labels follow the locale', () => {
@@ -101,7 +102,6 @@ describe('createInputBar', () => {
     const en = (l: string) => ib.root.querySelector(`button[aria-label="${l}"]`)
     expect(en('Attach file')).toBeTruthy()
     expect(en('Send')).toBeTruthy()
-    expect(en('Voice input')).toBeTruthy()
     // Camera/Image/File ride the attach popup — body-level, revealed on open.
     ib.root.querySelector<HTMLButtonElement>('button[aria-label="Attach file"]')!.click()
     const enPanel = (l: string) => document.body.querySelector(`button[aria-label="${l}"]`)
@@ -117,7 +117,6 @@ describe('createInputBar', () => {
       const zh = (l: string) => ib2.root.querySelector(`button[aria-label="${l}"]`)
       expect(zh('添加附件')).toBeTruthy()
       expect(zh('发送')).toBeTruthy()
-      expect(zh('语音输入')).toBeTruthy()
       ib2.root.querySelector<HTMLButtonElement>('button[aria-label="添加附件"]')!.click()
       const zhPanel = (l: string) => document.body.querySelector(`button[aria-label="${l}"]`)
       expect(zhPanel('相机')).toBeTruthy()
@@ -821,11 +820,9 @@ describe('createInputBar — thinking effort control', () => {
     const ib = mount()
     expect(strip(ib).classList.contains('hidden')).toBe(true)
     expect(caption(ib).classList.contains('invisible')).toBe(true)
-    // Row is exactly plus → mic (hidden until STT is configured) → textarea → send.
+    // Row is exactly plus → textarea → send.
     const plus = ib.root.querySelector('button[aria-label="Attach file"]')!
-    const micAnchor = plus.nextSibling as HTMLElement
-    expect(micAnchor.querySelector('button[aria-label="Voice input"]')).toBeTruthy()
-    expect((micAnchor.nextSibling as HTMLElement).contains(ib.textarea as unknown as Node)).toBe(true)
+    expect((plus.nextSibling as HTMLElement).contains(ib.textarea as unknown as Node)).toBe(true)
     // The send anchor follows the textarea — no effort pill ever sits in
     // the row.
     const sendAnchorPrev = sendBtn(ib).closest('div')!.previousSibling as HTMLElement
@@ -969,62 +966,6 @@ describe('queue bubble enter animation', () => {
 })
 
 describe('createInputBar — STT rendering', () => {
-  it('mic always visible; unavailable renders red with slash', () => {
-    const ib = mount()
-    const micSel = 'button[aria-label="Voice input"]'
-    // Unavailable: resident, red, slashed, disabled.
-    const mic = ib.root.querySelector(micSel)! as HTMLButtonElement
-    expect(mic.classList.contains('hidden')).toBe(false)
-    expect(mic.classList.contains('stt-mic-off')).toBe(true)
-    expect(mic.querySelector('.stt-mic-slash')!.classList.contains('hidden')).toBe(false)
-    expect(mic.disabled).toBe(true)
-    ib.setSttAvailable(true)
-    // Available: slash gone, blue, enabled.
-    expect(mic.classList.contains('stt-mic-off')).toBe(false)
-    expect(mic.querySelector('.stt-mic-slash')!.classList.contains('hidden')).toBe(true)
-    expect(mic.disabled).toBe(false)
-    // Position: plus → mic → textarea wrap → send. The row is mic's
-    // anchor's PARENT (micAnchor is itself a flex div — closest('div.flex')
-    // would resolve to the anchor and make any index assertion a tautology).
-    const row = mic.closest('div')!.parentElement!
-    const children = Array.from(row.children)
-    expect(children.indexOf(mic.closest('div')!)).toBe(1)
-    expect(children.indexOf(mic.closest('div')!)).toBeLessThan(children.length - 2)
-    // Connected gating: disable on disconnect, re-enable on reconnect.
-    ib.setConnected(false)
-    expect(mic.disabled).toBe(true)
-    ib.setConnected(true)
-    expect(mic.disabled).toBe(false)
-  })
-
-  it('onMicToggle fires on mic click; setSttListening paints the state', () => {
-    const ib = mount()
-    ib.setSttAvailable(true)
-    const fired = vi.fn()
-    ib.onMicToggle(fired)
-    ;(ib.root.querySelector('button[aria-label="Voice input"]') as HTMLElement).click()
-    expect(fired).toHaveBeenCalledTimes(1)
-    // The error red clears when the new attempt reaches listening (green
-    // repaint); failed attempts stay red — the tap itself never clears it.
-    ib.setSttStatus('boom')
-    expect(ib.root.querySelector('.stt-mic')!.classList.contains('stt-mic-err')).toBe(true)
-    ib.setSttListening(true)
-    const mic = ib.root.querySelector('button[aria-label="Voice input"]')!
-    // The green mic + card glow IS the listening indicator — no text.
-    expect(mic.classList.contains('stt-mic-on')).toBe(true)
-    expect(mic.classList.contains('stt-mic-err')).toBe(false)
-    ib.setSttListening(false)
-    expect(mic.classList.contains('stt-mic-on')).toBe(false)
-  })
-
-  it('setSttStatus flags the mic red on error and clears on recovery', () => {
-    const ib = mount()
-    ib.setSttStatus('boom')
-    expect(ib.root.querySelector('.stt-mic')!.classList.contains('stt-mic-err')).toBe(true)
-    ib.setSttStatus(null)
-    expect(ib.root.querySelector('.stt-mic')!.classList.contains('stt-mic-err')).toBe(false)
-  })
-
   it('appendSttDelta joins CJK gaps and ASCII word boundaries', () => {
     const ib = mount()
     ib.beginSttUtterance()
@@ -1118,101 +1059,284 @@ describe('createInputBar — STT rendering', () => {
   })
 })
 
-// --- mic long-press → voice route (350ms), tap stays dictation -----------
+// --- input wrap hold-to-talk (300ms press; mic tap is retired) -------------
 
-describe('mic long-press (voice entry)', () => {
-  function micOf(ib: ReturnType<typeof createInputBar>): HTMLButtonElement {
-    return ib.root.querySelector('button[aria-label="Voice input"]')! as HTMLButtonElement
+describe('input wrap hold-to-talk', () => {
+  function taWrapOf(ib: ReturnType<typeof createInputBar>): HTMLElement {
+    return ib.textarea.parentElement as HTMLElement
   }
-  const pd = (el: HTMLElement, x = 10, y = 10) =>
-    el.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, cancelable: true, clientX: x, clientY: y }))
-  const pu = (el: HTMLElement, x = 10, y = 10) =>
-    el.dispatchEvent(new MouseEvent('pointerup', { bubbles: true, cancelable: true, clientX: x, clientY: y }))
-  const mv = (el: HTMLElement, x: number, y: number) =>
-    el.dispatchEvent(new MouseEvent('pointermove', { bubbles: true, cancelable: true, clientX: x, clientY: y }))
+  // jsdom events carry no pointerType/pointerId — stamp both like a real
+  // PointerEvent.
+  function pev(
+    type: string,
+    opts: { x?: number; y?: number; id?: number; pointerType?: string; button?: number } = {},
+  ): MouseEvent {
+    const ev = new MouseEvent(type, {
+      bubbles: true,
+      cancelable: true,
+      clientX: opts.x ?? 40,
+      clientY: opts.y ?? 40,
+      button: opts.button ?? 0,
+    })
+    Object.defineProperty(ev, 'pointerId', { value: opts.id ?? 7 })
+    Object.defineProperty(ev, 'pointerType', { value: opts.pointerType ?? 'touch' })
+    return ev
+  }
 
-  it('350ms hold fires onMicHold once and never the click toggle', () => {
+  it('300ms press fires onHoldTalk once with the pointerdown origin', () => {
     vi.useFakeTimers()
     const ib = mount()
-    const hold = vi.fn()
-    ib.onMicHold(hold)
-    ib.setSttAvailable(true)
-    const mic = micOf(ib)
-    pd(mic)
-    vi.advanceTimersByTime(349)
-    expect(hold).not.toHaveBeenCalled()
+    const talk = vi.fn()
+    ib.onHoldTalk(talk)
+    const wrap = taWrapOf(ib)
+    wrap.dispatchEvent(pev('pointerdown', { x: 60, y: 70, id: 7 }))
+    vi.advanceTimersByTime(299)
+    expect(talk).not.toHaveBeenCalled()
     vi.advanceTimersByTime(1)
-    expect(hold).toHaveBeenCalledTimes(1)
-    expect(hold).toHaveBeenCalledWith(true)
-    pu(mic)
-    mic.click()
-    expect(hold).toHaveBeenCalledTimes(1)
+    expect(talk).toHaveBeenCalledTimes(1)
+    expect(talk).toHaveBeenCalledWith({ x: 60, y: 70, pointerId: 7 })
     vi.useRealTimers()
   })
 
-  it('release before 350ms keeps the dictation toggle', () => {
+  it('a >12px drift cancels the hold window', () => {
     vi.useFakeTimers()
     const ib = mount()
-    const hold = vi.fn()
-    const toggle = vi.fn()
-    ib.onMicHold(hold)
-    ib.onMicToggle(toggle)
-    const mic = micOf(ib)
-    ib.setSttAvailable(true)
-    pd(mic)
-    vi.advanceTimersByTime(200)
-    pu(mic)
-    vi.advanceTimersByTime(500)
-    expect(hold).not.toHaveBeenCalled()
-    mic.click()
-    expect(toggle).toHaveBeenCalledTimes(1)
-    vi.useRealTimers()
-  })
-
-  it('moving >12px cancels the hold timer', () => {
-    vi.useFakeTimers()
-    const ib = mount()
-    const hold = vi.fn()
-    ib.onMicHold(hold)
-    const mic = micOf(ib)
-    pd(mic, 10, 10)
-    mv(mic, 25, 10) // 15px
+    const talk = vi.fn()
+    ib.onHoldTalk(talk)
+    const wrap = taWrapOf(ib)
+    wrap.dispatchEvent(pev('pointerdown', { x: 40, y: 40 }))
+    window.dispatchEvent(pev('pointermove', { x: 55, y: 40 })) // 15px
     vi.advanceTimersByTime(600)
-    expect(hold).not.toHaveBeenCalled()
+    expect(talk).not.toHaveBeenCalled()
     vi.useRealTimers()
   })
 
-  it('contextmenu (desktop right-click) enters voice WITHOUT a hold gesture', () => {
-    const ib = mount()
-    const hold = vi.fn()
-    ib.onMicHold(hold)
-    ib.setSttAvailable(true)
-    const mic = micOf(ib)
-    const ev = new MouseEvent('contextmenu', { bubbles: true, cancelable: true })
-    mic.dispatchEvent(ev)
-    expect(hold).toHaveBeenCalledTimes(1)
-    // Right-click has no finger to release: the entry must not start
-    // recording (holds=false), only open the page.
-    expect(hold).toHaveBeenCalledWith(false)
-    expect(ev.defaultPrevented).toBe(true)
-  })
-
-  it('right-button pointerdown does not arm the hold timer (macOS right-press >350ms must not enter voice)', () => {
+  it('quick touch release does not fire; focus rides the native tap (no preventDefault)', () => {
     vi.useFakeTimers()
     const ib = mount()
-    const hold = vi.fn()
-    ib.onMicHold(hold)
-    ib.setSttAvailable(true)
-    const mic = micOf(ib)
-    mic.dispatchEvent(
-      new MouseEvent('pointerdown', { bubbles: true, cancelable: true, clientX: 10, clientY: 10, button: 2 }),
-    )
+    const talk = vi.fn()
+    ib.onHoldTalk(talk)
+    const wrap = taWrapOf(ib)
+    const pd = pev('pointerdown', { x: 40, y: 40, pointerType: 'touch' })
+    const pdSpy = vi.spyOn(pd, 'preventDefault')
+    wrap.dispatchEvent(pd)
+    window.dispatchEvent(pev('pointerup', { x: 40, y: 40, pointerType: 'touch' }))
     vi.advanceTimersByTime(600)
-    expect(hold).not.toHaveBeenCalled()
-    // The contextmenu path on the same gesture still enters (enter-only).
-    mic.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }))
-    expect(hold).toHaveBeenCalledTimes(1)
-    expect(hold).toHaveBeenCalledWith(false)
+    expect(talk).not.toHaveBeenCalled()
+    // No preventDefault on touch pointerdown: the native tap→focus→caret
+    // chain stays intact, so there is nothing for the release to restore.
+    expect(pdSpy).not.toHaveBeenCalled()
+    vi.useRealTimers()
+  })
+
+  it('right-button press does not arm the hold (contextmenu delay parity with the mic)', () => {
+    vi.useFakeTimers()
+    const ib = mount()
+    const talk = vi.fn()
+    ib.onHoldTalk(talk)
+    taWrapOf(ib).dispatchEvent(pev('pointerdown', { x: 40, y: 40, button: 2 }))
+    vi.advanceTimersByTime(600)
+    expect(talk).not.toHaveBeenCalled()
+    vi.useRealTimers()
+  })
+
+  it('a system pointercancel mid-window clears the hold with no spurious later fire', () => {
+    vi.useFakeTimers()
+    const ib = mount()
+    const talk = vi.fn()
+    ib.onHoldTalk(talk)
+    taWrapOf(ib).dispatchEvent(pev('pointerdown', { x: 40, y: 40 }))
+    // System interrupt (the named onInterrupt path) alone — no pointerup:
+    // the window must close (the leak this pins was one listener per press).
+    window.dispatchEvent(pev('pointercancel', { x: 40, y: 40 }))
+    vi.advanceTimersByTime(600)
+    expect(talk).not.toHaveBeenCalled()
+    expect(ib.holdPointerDownId()).toBeNull()
+    vi.useRealTimers()
+  })
+
+  it('touch hold is gated while the keyboard is up; mouse is exempt', () => {
+    vi.useFakeTimers()
+    const ib = mount()
+    const talk = vi.fn()
+    ib.onHoldTalk(talk)
+    const vv = {
+      height: 500,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    }
+    Object.defineProperty(window, 'visualViewport', { value: vv, configurable: true })
+    const wrap = taWrapOf(ib)
+    wrap.dispatchEvent(pev('pointerdown', { x: 40, y: 40 })) // baseline 500
+    window.dispatchEvent(pev('pointerup', { x: 40, y: 40 }))
+    vv.height = 300 // keyboard up
+    wrap.dispatchEvent(pev('pointerdown', { x: 40, y: 40, pointerType: 'touch' }))
+    vi.advanceTimersByTime(600)
+    expect(talk).not.toHaveBeenCalled()
+    wrap.dispatchEvent(pev('pointerdown', { x: 40, y: 40, pointerType: 'mouse' }))
+    vi.advanceTimersByTime(600)
+    expect(talk).toHaveBeenCalledTimes(1)
+    window.dispatchEvent(pev('pointerup', { x: 40, y: 40, pointerType: 'mouse' }))
+    Reflect.deleteProperty(window, 'visualViewport')
+    vi.useRealTimers()
+  })
+
+  it('a second finger cannot tear down the armed hold (down and up sides)', () => {
+    vi.useFakeTimers()
+    const ib = mount()
+    ib.onHoldTalk(vi.fn())
+    const wrap = taWrapOf(ib)
+    wrap.dispatchEvent(pev('pointerdown', { x: 40, y: 40, id: 1 }))
+    vi.advanceTimersByTime(300) // armed
+    expect(wrap.classList.contains('vh-holding')).toBe(true)
+    wrap.dispatchEvent(pev('pointerdown', { x: 60, y: 60, id: 2 }))
+    window.dispatchEvent(pev('pointerup', { x: 60, y: 60, id: 2 })) // foreign release
+    expect(wrap.classList.contains('vh-holding')).toBe(true) // host guards intact
+    window.dispatchEvent(pev('pointerup', { x: 40, y: 40, id: 1 })) // origin release
+    expect(wrap.classList.contains('vh-holding')).toBe(false)
+    vi.useRealTimers()
+  })
+
+  it('post-arm movement belongs to the slide: the host never self-disarms', () => {
+    vi.useFakeTimers()
+    const ib = mount()
+    ib.onHoldTalk(vi.fn())
+    const wrap = taWrapOf(ib)
+    wrap.dispatchEvent(pev('pointerdown', { x: 40, y: 40, id: 1 }))
+    vi.advanceTimersByTime(300)
+    window.dispatchEvent(pev('pointermove', { x: 90, y: 40, id: 1 })) // 50px slide
+    expect(wrap.classList.contains('vh-holding')).toBe(true)
+    vi.useRealTimers()
+  })
+
+  it('drift at exactly the 12px gate keeps the hold alive', () => {
+    vi.useFakeTimers()
+    const ib = mount()
+    const talk = vi.fn()
+    ib.onHoldTalk(talk)
+    taWrapOf(ib).dispatchEvent(pev('pointerdown', { x: 40, y: 40 }))
+    window.dispatchEvent(pev('pointermove', { x: 52, y: 40 })) // exactly 12
+    vi.advanceTimersByTime(600)
+    expect(talk).toHaveBeenCalledTimes(1)
+    vi.useRealTimers()
+  })
+
+  it('touchmove is blocked once the hold is armed, free after release', () => {
+    vi.useFakeTimers()
+    const ib = mount()
+    const wrap = taWrapOf(ib)
+    wrap.dispatchEvent(pev('pointerdown', { x: 40, y: 40, id: 1 }))
+    const pre = new Event('touchmove', { bubbles: true, cancelable: true })
+    wrap.dispatchEvent(pre)
+    expect(pre.defaultPrevented).toBe(false) // pre-arm: native behavior intact
+    vi.advanceTimersByTime(300) // armed
+    const tm = new Event('touchmove', { bubbles: true, cancelable: true })
+    wrap.dispatchEvent(tm)
+    expect(tm.defaultPrevented).toBe(true)
+    window.dispatchEvent(pev('pointerup', { x: 40, y: 40, id: 1 }))
+    const tm2 = new Event('touchmove', { bubbles: true, cancelable: true })
+    wrap.dispatchEvent(tm2)
+    expect(tm2.defaultPrevented).toBe(false)
+    vi.useRealTimers()
+  })
+
+  it('structural invariants: pointer gate starts false, wrap carries layout class', () => {
+    const ib = mount()
+    expect(ib.holdPointerDownId()).toBeNull()
+    expect(taWrapOf(ib).className).toContain('self-center')
+  })
+
+  it('after a hold ends, a fresh press arms and fires again', () => {
+    vi.useFakeTimers()
+    const ib = mount()
+    const talk = vi.fn()
+    ib.onHoldTalk(talk)
+    const wrap = taWrapOf(ib)
+    wrap.dispatchEvent(pev('pointerdown', { x: 40, y: 40, id: 1 }))
+    vi.advanceTimersByTime(300)
+    window.dispatchEvent(pev('pointerup', { x: 40, y: 40, id: 1 }))
+    wrap.dispatchEvent(pev('pointerdown', { x: 40, y: 40, id: 2 }))
+    vi.advanceTimersByTime(300)
+    expect(talk).toHaveBeenCalledTimes(2)
+    vi.useRealTimers()
+  })
+
+  it('a width-change resize rebases the IME baseline (rotation)', () => {
+    vi.useFakeTimers()
+    const ib = mount()
+    const talk = vi.fn()
+    ib.onHoldTalk(talk)
+    const vv = { height: 300, width: 400, addEventListener: () => {}, removeEventListener: () => {} }
+    Object.defineProperty(window, 'visualViewport', { value: vv, configurable: true })
+    const wrap = taWrapOf(ib)
+    wrap.dispatchEvent(pev('pointerdown', { x: 40, y: 40 })) // baseline 300 @w400
+    window.dispatchEvent(pev('pointerup', { x: 40, y: 40 }))
+    // Keyboard-up territory: gate would fire here without a rebase.
+    vv.height = 200
+    // Rotation: width changes → the baseline re-ratchets to 200.
+    Object.defineProperty(window, 'innerWidth', { value: 800, configurable: true })
+    window.dispatchEvent(new Event('resize'))
+    wrap.dispatchEvent(pev('pointerdown', { x: 40, y: 40 }))
+    vi.advanceTimersByTime(600)
+    expect(talk).toHaveBeenCalledTimes(1) // hold works after the rotation rebase
+    vi.useRealTimers()
+  })
+
+  it('the IME gate falls back to innerHeight without visualViewport', () => {
+    vi.useFakeTimers()
+    const ib = mount()
+    const talk = vi.fn()
+    ib.onHoldTalk(talk)
+    const wrap = taWrapOf(ib)
+    wrap.dispatchEvent(pev('pointerdown', { x: 40, y: 40 })) // baseline = innerHeight
+    window.dispatchEvent(pev('pointerup', { x: 40, y: 40 }))
+    wrap.dispatchEvent(pev('pointerdown', { x: 40, y: 40 }))
+    vi.advanceTimersByTime(600)
+    expect(talk).toHaveBeenCalledTimes(1) // no shrink vs baseline → gate off
+    vi.useRealTimers()
+  })
+
+  it('a second press in the same window re-arms with the new origin', () => {
+    vi.useFakeTimers()
+    const ib = mount()
+    const talk = vi.fn()
+    ib.onHoldTalk(talk)
+    const wrap = taWrapOf(ib)
+    wrap.dispatchEvent(pev('pointerdown', { x: 10, y: 10, id: 1 }))
+    vi.advanceTimersByTime(100)
+    wrap.dispatchEvent(pev('pointerdown', { x: 90, y: 10, id: 1 })) // re-press
+    vi.advanceTimersByTime(300)
+    expect(talk).toHaveBeenCalledTimes(1) // the first timer was replaced
+    expect(talk).toHaveBeenCalledWith({ x: 90, y: 10, pointerId: 1 })
+    window.dispatchEvent(pev('pointerup', { x: 90, y: 10, id: 1 }))
+    vi.useRealTimers()
+  })
+
+  it('vertical drift past the gate cancels the hold too', () => {
+    vi.useFakeTimers()
+    const ib = mount()
+    const talk = vi.fn()
+    ib.onHoldTalk(talk)
+    const wrap = taWrapOf(ib)
+    wrap.dispatchEvent(pev('pointerdown', { x: 40, y: 40 }))
+    window.dispatchEvent(pev('pointermove', { x: 40, y: 55 })) // 15px down
+    expect(wrap.classList.contains('vh-holding')).toBe(false) // host disarmed
+    vi.advanceTimersByTime(600)
+    expect(talk).not.toHaveBeenCalled()
+    vi.useRealTimers()
+  })
+
+  it('a foreign pointercancel cannot disarm the armed hold host', () => {
+    vi.useFakeTimers()
+    const ib = mount()
+    ib.onHoldTalk(vi.fn())
+    const wrap = taWrapOf(ib)
+    wrap.dispatchEvent(pev('pointerdown', { x: 40, y: 40, id: 1 }))
+    vi.advanceTimersByTime(300)
+    window.dispatchEvent(pev('pointercancel', { x: 40, y: 40, id: 2 })) // foreign
+    expect(wrap.classList.contains('vh-holding')).toBe(true)
+    window.dispatchEvent(pev('pointercancel', { x: 40, y: 40, id: 1 })) // origin
+    expect(wrap.classList.contains('vh-holding')).toBe(false)
     vi.useRealTimers()
   })
 })
@@ -1444,129 +1568,6 @@ describe('input bar mutation kills: send long-press effort strip mechanics', () 
     const first = strip(ib).querySelector('button')!
     strip(ib).dispatchEvent(new FocusEvent('focusout', { relatedTarget: first }))
     expect(strip(ib).classList.contains('hidden')).toBe(false)
-    vi.useRealTimers()
-  })
-})
-
-describe('input bar mutation kills: mic gating, hold timer, and pointer tracking', () => {
-  const pd = (el: HTMLElement, x = 10, y = 10) =>
-    el.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, cancelable: true, clientX: x, clientY: y }))
-  const pu = (el: HTMLElement) =>
-    el.dispatchEvent(new MouseEvent('pointerup', { bubbles: true, cancelable: true }))
-  const mv = (el: HTMLElement, x: number, y: number) =>
-    el.dispatchEvent(new MouseEvent('pointermove', { bubbles: true, cancelable: true, clientX: x, clientY: y }))
-
-  it('clicking the mic while STT is unavailable fires nothing', () => {
-    const ib = mount()
-    const toggle = vi.fn()
-    ib.onMicToggle(toggle)
-    micOf(ib).dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
-    expect(toggle).not.toHaveBeenCalled()
-  })
-
-  it('pointerdown on the disabled mic never arms the hold timer', () => {
-    vi.useFakeTimers()
-    const ib = mount()
-    const hold = vi.fn()
-    ib.onMicHold(hold)
-    pd(micOf(ib), 5, 5)
-    vi.advanceTimersByTime(600)
-    expect(hold).not.toHaveBeenCalled()
-    vi.useRealTimers()
-  })
-
-  it('a second pointerdown restarts the hold window instead of stacking timers', () => {
-    vi.useFakeTimers()
-    const ib = mount()
-    const hold = vi.fn()
-    ib.onMicHold(hold)
-    ib.setSttAvailable(true)
-    const mic = micOf(ib)
-    pd(mic, 5, 5)
-    vi.advanceTimersByTime(300)
-    pd(mic, 5, 5)
-    vi.advanceTimersByTime(100)
-    expect(hold).not.toHaveBeenCalled()
-    vi.useRealTimers()
-  })
-
-  it('after a completed hold the first click is suppressed and the second toggles', () => {
-    vi.useFakeTimers()
-    const ib = mount()
-    const hold = vi.fn()
-    const toggle = vi.fn()
-    ib.onMicHold(hold)
-    ib.onMicToggle(toggle)
-    ib.setSttAvailable(true)
-    const mic = micOf(ib)
-    pd(mic, 5, 5)
-    vi.advanceTimersByTime(350)
-    pu(mic)
-    mic.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
-    expect(toggle).not.toHaveBeenCalled()
-    mic.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
-    expect(toggle).toHaveBeenCalledTimes(1)
-    vi.useRealTimers()
-  })
-
-  it('right-click cancels an armed hold timer so the hold never double-fires', () => {
-    vi.useFakeTimers()
-    const ib = mount()
-    const hold = vi.fn()
-    ib.onMicHold(hold)
-    ib.setSttAvailable(true)
-    const mic = micOf(ib)
-    pd(mic, 5, 5)
-    vi.advanceTimersByTime(100)
-    mic.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }))
-    vi.advanceTimersByTime(600)
-    expect(hold).toHaveBeenCalledTimes(1)
-    expect(hold).toHaveBeenCalledWith(false)
-    vi.useRealTimers()
-  })
-
-  it('right-click on the disabled mic does not enter voice', () => {
-    const ib = mount()
-    const hold = vi.fn()
-    ib.onMicHold(hold)
-    micOf(ib).dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }))
-    expect(hold).not.toHaveBeenCalled()
-  })
-
-  it('a system pointercancel clears the armed hold timer', () => {
-    vi.useFakeTimers()
-    const ib = mount()
-    const hold = vi.fn()
-    ib.onMicHold(hold)
-    ib.setSttAvailable(true)
-    pd(micOf(ib), 5, 5)
-    window.dispatchEvent(new Event('pointercancel'))
-    vi.advanceTimersByTime(600)
-    expect(hold).not.toHaveBeenCalled()
-    vi.useRealTimers()
-  })
-
-  it('move-cancel thresholds: 13px cancels, 12px and 7px do not, on both axes (OR)', () => {
-    vi.useFakeTimers()
-    const holdsAfter = (to: [number, number]) => {
-      document.body.innerHTML = ''
-      const ib = mount()
-      const hold = vi.fn()
-      ib.onMicHold(hold)
-      ib.setSttAvailable(true)
-      const mic = micOf(ib)
-      pd(mic, 10, 10)
-      mv(mic, to[0], to[1])
-      vi.advanceTimersByTime(600)
-      return hold
-    }
-    expect(holdsAfter([23, 10])).not.toHaveBeenCalled()
-    expect(holdsAfter([10, 23])).not.toHaveBeenCalled()
-    expect(holdsAfter([22, 23])).not.toHaveBeenCalled()
-    expect(holdsAfter([22, 10])).toHaveBeenCalledTimes(1)
-    expect(holdsAfter([10, 22])).toHaveBeenCalledTimes(1)
-    expect(holdsAfter([3, 10])).toHaveBeenCalledTimes(1)
-    expect(holdsAfter([10, 3])).toHaveBeenCalledTimes(1)
     vi.useRealTimers()
   })
 })
@@ -2094,7 +2095,7 @@ describe('input bar mutation kills: desktop keyboard routing edges', () => {
 })
 
 describe('input bar mutation kills: uploading and connection gating', () => {
-  it('setUploading(false) keeps every control gated by connection and STT config', () => {
+  it('setUploading(false) keeps every control gated by connection', () => {
     const offline = createInputBar({ connected: false })
     document.body.appendChild(offline.root)
     offline.setUploading(false)
@@ -2102,12 +2103,6 @@ describe('input bar mutation kills: uploading and connection gating', () => {
       'button[aria-label="Attach file"]',
     ) as HTMLButtonElement
     expect(plus.disabled).toBe(true)
-    const ib = mount()
-    ib.setUploading(false)
-    expect(micOf(ib).disabled).toBe(true)
-    ib.setSttAvailable(true)
-    ib.setUploading(false)
-    expect(micOf(ib).disabled).toBe(false)
   })
 
   it('an upload finishing does not close an open attach panel', () => {

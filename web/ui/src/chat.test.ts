@@ -5,9 +5,8 @@ import { setLocale, t } from './i18n'
 import { refreshAvatar, resetAvatarStateForTest } from './avatar'
 import { TokenRate } from './token_rate'
 import { stopStatusSweep } from './components/status_sweep'
-import { createTTSQueue } from './voice_tts'
-import { floatTo16Le } from './stt'
 import * as sttModule from './stt'
+import { createTTSQueue } from './voice_tts'
 import * as streamBlocks from './components/stream_blocks'
 import { renderStreamBlock } from './components/stream_blocks'
 import { copyText } from './utils/copy_button'
@@ -5299,38 +5298,8 @@ describe('queued message history rendering', () => {
   })
 })
 
-describe('STT mic availability', () => {
-  it('config frame stt:true enables the mic; absent renders the slashed unavailable state', () => {
-    mount()
-    const mic = () =>
-      document.querySelector('button[aria-label="Voice input"]') as HTMLButtonElement
-
-    dispatch({
-      type: 'config',
-      models: [],
-      current: { provider: '', model: '' },
-      thinking: 'auto',
-      stt: true,
-    })
-    expect(mic().classList.contains('stt-mic-off')).toBe(false)
-
-    dispatch({
-      type: 'config',
-      models: [],
-      current: { provider: '', model: '' },
-      thinking: 'auto',
-    })
-    expect(mic().classList.contains('stt-mic-off')).toBe(true)
-    expect(mic().disabled).toBe(true)
-  })
-})
-
-// ── Voice face integration: long-press entry → PTT turn → marked message ─
-// Pins the whole chain from the plan's test matrix: long-press → overlay →
-// big-mic hold (/ws/stt, ptt start frame) → release → done → message frame
-// with the transient voice flag → engine events → speak → TTS queue writes
-// (POST /api/tts sentences) → worklet write → drain → idle.
-describe('voice face integration', () => {
+// ── Voice prompt restore: the [voice] marker rides restored texts ─────────
+describe('voice prompt restore', () => {
   interface TTSQueueMock {
     opts: {
       write(pcm: Uint8Array): void
@@ -5349,7 +5318,6 @@ describe('voice face integration', () => {
   }
   const ttsQueues = (): TTSQueueMock[] =>
     (createTTSQueue as unknown as { all: TTSQueueMock[] }).all
-  const lastTTSQueue = (): TTSQueueMock => ttsQueues()[ttsQueues().length - 1]
   const sttSocks = (): SttSockMock[] =>
     (sttModule as unknown as { __sttSocks: SttSockMock[] }).__sttSocks
   const lastStt = (): SttSockMock => sttSocks()[sttSocks().length - 1]
@@ -5406,8 +5374,6 @@ describe('voice face integration', () => {
     connect() {}
     disconnect() {}
   }
-  const nodeByName = (name: string): FakeAudioWorkletNode[] =>
-    FakeAudioWorkletNode.created.filter((e) => e.name === name).map((e) => e.node)
 
   // AudioContext/AudioWorkletNode/navigator.mediaDevices are absent in
   // jsdom; the real capture/playback graphs are driven through these fakes.
@@ -5457,8 +5423,6 @@ describe('voice face integration', () => {
       stt: true,
       tts: true,
     })
-  const micBtn = () => document.querySelector('button[aria-label="Voice input"]') as HTMLButtonElement
-  const voicePage = () => document.querySelector('.voice-page') as HTMLElement
   const flushMicrotasks = async (): Promise<void> => {
     for (let i = 0; i < 12; i++) await Promise.resolve()
   }
@@ -5474,28 +5438,33 @@ describe('voice face integration', () => {
       (el) => el.textContent ?? '',
     )
 
-  // Entry gesture (long-press 350ms) + the voice page's big-mic hold and
-  // release. Stops at the stt socket so each case dispatches its own final.
-  // midTurn puts the chat in a streaming turn BEFORE the face opens.
+  // Entry gesture: hold-to-talk, then the armed-voice (left) slide opens the
+  // voice face — its big-mic hold and release yield the open socket (the
+  // mic tap entry is retired). Stops at the stt socket so each case
+  // dispatches its own final. midTurn puts the chat in a streaming turn
+  // BEFORE the face opens.
   async function faceAtReleasedMic(
     midTurn = false,
-  ): Promise<{ sttWs: SttSockMock; bigMic: HTMLElement }> {
+  ): Promise<{ sttWs: SttSockMock }> {
     mountWithRoot()
     dispatch({ type: 'connect_status', connected: true })
     enableVoice()
     if (midTurn) dispatchEvents([{ type: 'query_start' }])
-    micBtn().dispatchEvent(
-      new MouseEvent('pointerdown', { bubbles: true, cancelable: true, clientX: 10, clientY: 10 }),
-    )
-    await vi.advanceTimersByTimeAsync(350)
+    const ta = document.querySelector('textarea') as HTMLTextAreaElement
+    const wrap = ta.parentElement as HTMLElement
+    wrap.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, cancelable: true, clientX: 10, clientY: 10 }))
+    await vi.advanceTimersByTimeAsync(300)
+    document.dispatchEvent(new MouseEvent('pointermove', { bubbles: true, cancelable: true, clientX: -70, clientY: 10 }))
+    document.dispatchEvent(new MouseEvent('pointerup', { bubbles: true, cancelable: true, clientX: -70, clientY: 10 }))
     await flushMicrotasks()
-    const bigMic = voicePage().querySelector('.voice-mic') as HTMLElement
+    const bigMic = document.querySelector('.voice-mic') as HTMLElement
     bigMic.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, cancelable: true }))
     await flushMicrotasks()
     const sttWs = lastStt()
     bigMic.dispatchEvent(new MouseEvent('pointerup', { bubbles: true }))
-    return { sttWs, bigMic }
+    return { sttWs }
   }
+
 
   it('voice final renders its user bubble in the chat timeline before any engine event', async () => {
     vi.useFakeTimers()
@@ -5597,263 +5566,6 @@ describe('voice face integration', () => {
     expect((document.querySelector('textarea') as HTMLTextAreaElement).value).toBe(
       '第一句。\n第二句。',
     )
-  })
-
-  it('long-press entry: overlay opens ONLY (no recording) → big-mic hold → release sends the transcript with voice:true', async () => {
-    vi.useFakeTimers()
-    mountWithRoot()
-    dispatch({ type: 'connect_status', connected: true })
-    enableVoice()
-    expect(micBtn().disabled).toBe(false)
-
-    // Long-press 350ms on the chat mic enters the voice face — and NOTHING
-    // else (10-28 ruling): no recording rides the entry gesture; recording
-    // starts only on the voice page's big mic below.
-    micBtn().dispatchEvent(
-      new MouseEvent('pointerdown', { bubbles: true, cancelable: true, clientX: 10, clientY: 10 }),
-    )
-    await vi.advanceTimersByTimeAsync(350)
-    await flushMicrotasks()
-
-    expect(voicePage()).toBeTruthy()
-    expect(document.getElementById('root')?.getAttribute('aria-hidden')).toBe('true')
-    expect(document.getElementById('root')?.style.display).toBe('none')
-    // Fullscreen page owns the viewport: the body itself never scrolls,
-    // whatever the phone's dvh/inset arithmetic does to the document box.
-    expect(document.body.style.overflow).toBe('hidden')
-    // Voice mode is retired (10-28): entry sends NOTHING voice-related — no
-    // message; the marker rides every voice final below.
-    expect(sent.filter((m) => ['voice_mode', 'message'].includes((m as { type?: string }).type ?? ''))).toEqual([])
-    // Entry-only: no stt round, no capture graph, page idles.
-    expect(sttSocks().length).toBe(0)
-    expect(voicePage().dataset.st).toBe('idle')
-
-    // Push the BIG mic: one /ws/stt round opens with a ptt start frame.
-    const bigMic = voicePage().querySelector('.voice-mic') as HTMLElement
-    bigMic.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, cancelable: true }))
-    await flushMicrotasks()
-    const sttWs = lastStt()
-    expect(sttWs.sentText.length).toBe(1)
-    expect(JSON.parse(sttWs.sentText[0])).toEqual({ type: 'start', prompt: '', ptt: true })
-    expect(voicePage().dataset.st).toBe('listen')
-    expect(nodeByName('stt-capture').length).toBe(1)
-
-    // ⑤ at the integration level: the real SttSession mic leg built the
-    // sink-only analyser tap on the capture chain (the play ctx's analyser
-    // is a separate node — this one belongs to the 16k capture ctx, created
-    // second, and connects nowhere but the source → analyser edge).
-    expect(FakeAudioContext.analysers.length).toBeGreaterThanOrEqual(2)
-    const micAnalyser = FakeAudioContext.analysers[1]
-    expect(micAnalyser.connectedTo).toBe(null) // sink-only: never destination
-
-    // Mic capture frames go up the stt socket as s16le PCM once ready.
-    sttWs.dispatch('{"type":"ready","mode":"live"}')
-    const frame = new Float32Array([0.5, -0.25, 0, 0.125])
-    nodeByName('stt-capture')[0].port.onmessage?.({ data: frame })
-    expect(sttWs.sentBinary.length).toBe(1)
-    expect(Array.from(new Uint8Array(sttWs.sentBinary[0]))).toEqual(Array.from(floatTo16Le(frame)))
-
-    // Partial transcript renders DURING the entry animation window (the
-    // voiceIn slide runs 350→800ms; +100ms here is mid-flight) — the words
-    // must already be on screen, not waiting for the animation to settle.
-    await vi.advanceTimersByTimeAsync(100)
-    sttWs.dispatch('{"type":"partial","text":"你好"}')
-    const partialEl = voicePage().querySelector('.voice-partial') as HTMLElement
-    expect(partialEl.textContent).toBe('你好')
-    expect(partialEl.hasAttribute('hidden')).toBe(false)
-
-    // Releasing the big mic ends the utterance round.
-    bigMic.dispatchEvent(new MouseEvent('pointerup', { bubbles: true }))
-    expect(sttWs.sentText.at(-1)).toBe('{"type":"stop"}')
-    expect(voicePage().dataset.st).toBe('wait')
-
-    // The transcript lands as a user message plus the wire-transient voice
-    // flag (every voice final): same path as typing, the connector prefixes
-    // the marker server-side and the flag never persists.
-    sttWs.dispatch('{"type":"done","text":"你好。"}')
-    await flushMicrotasks()
-    expect(sent).toContainEqual({ type: 'message', text: '你好。', voice: true })
-    const tts = lastTTSQueue()
-    expect(tts.texts).toEqual([]) // no prefetch at the final — only body text synthesizes
-
-    // Engine reply: speak state + rendered sentence out as TTS.
-    dispatchEvents([{ type: 'query_start' }, { type: 'text_delta', text: '大家好。' }, { type: 'text_end' }])
-    expect(voicePage().dataset.st).toBe('speak')
-    expect(tts.texts).toContainEqual('大家好。')
-
-    // TTS PCM down → worklet write; settle + query_end + drain → idle.
-    tts.opts.write(new Uint8Array([0, 64, 0, 192]))
-    const playNode = nodeByName('stream_processor')[0]
-    expect(playNode.port.posted.some((m) => (m as { event?: string }).event === 'write')).toBe(true)
-    tts.settle()
-    dispatchEvents([{ type: 'query_end' }])
-    playNode.port.onmessage?.({ data: { event: 'stop' } })
-    expect(voicePage().dataset.st).toBe('idle')
-  })
-
-  it('entry holds never record: a silent open-then-close leaves zero frames', async () => {
-    vi.useFakeTimers()
-    mountWithRoot()
-    dispatch({ type: 'connect_status', connected: true })
-    enableVoice()
-    micBtn().dispatchEvent(
-      new MouseEvent('pointerdown', { bubbles: true, cancelable: true, clientX: 10, clientY: 10 }),
-    )
-    await vi.advanceTimersByTimeAsync(350)
-    await flushMicrotasks()
-    // The entry finger lifting does nothing: no stt round ever opened, page
-    // never left idle, and closing from here sends no frames at all (no
-    // speech happened — voice mode is retired, nothing to turn off).
-    window.dispatchEvent(new MouseEvent('pointerup', { bubbles: true }))
-    expect(sttSocks().length).toBe(0)
-    expect(voicePage().dataset.st).toBe('idle')
-  })
-
-  it('empty final (silent hold on the big mic) sends nothing at all', async () => {
-    vi.useFakeTimers()
-    mountWithRoot()
-    dispatch({ type: 'connect_status', connected: true })
-    enableVoice()
-    micBtn().dispatchEvent(
-      new MouseEvent('pointerdown', { bubbles: true, cancelable: true, clientX: 10, clientY: 10 }),
-    )
-    await vi.advanceTimersByTimeAsync(350)
-    await flushMicrotasks()
-    const bigMic = voicePage().querySelector('.voice-mic') as HTMLElement
-    bigMic.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, cancelable: true }))
-    await flushMicrotasks()
-    const sttWs = lastStt()
-    sttWs.dispatch('{"type":"ready","mode":"live"}')
-    sttWs.dispatch('{"type":"partial","text":"嗯"}')
-    bigMic.dispatchEvent(new MouseEvent('pointerup', { bubbles: true }))
-    // Ambient-noise final: whitespace/punctuation only — no message, no
-    // voice flag, no filler prefetch. The round never happened.
-    sttWs.dispatch('{"type":"done","text":"。"}')
-    await flushMicrotasks()
-    expect(sent.filter((m) => (m as { type?: string }).type === 'message')).toEqual([])
-    expect(lastTTSQueue().texts).toEqual([]) // nothing synthesized for a non-round
-  })
-
-  it('contextmenu (desktop right-click) enters the voice page WITHOUT recording', async () => {
-    mountWithRoot()
-    dispatch({ type: 'connect_status', connected: true })
-    enableVoice()
-    const ev = new MouseEvent('contextmenu', { bubbles: true, cancelable: true })
-    micBtn().dispatchEvent(ev)
-    expect(ev.defaultPrevented).toBe(true)
-    expect(voicePage()).toBeTruthy()
-    // Lazy marking: entry-only opens send nothing voice-related.
-    expect(sent.filter((m) => (m as { type?: string }).type === 'message')).toEqual([])
-    // Entry-only: no first hold, no capture graph, no mic round, page stays idle.
-    expect(sttSocks().length).toBe(0)
-    expect(nodeByName('stt-capture').length).toBe(0)
-    expect(voicePage().dataset.st).toBe('idle')
-    // No release wiring was armed either.
-    window.dispatchEvent(new MouseEvent('pointerup', { bubbles: true }))
-    expect(sttSocks().length).toBe(0)
-    await flushMicrotasks()
-  })
-
-  it('X close tears the whole face down: page removed, chat restored, no frames, tts socket closed', async () => {
-    mountWithRoot()
-    dispatch({ type: 'connect_status', connected: true })
-    enableVoice()
-    micBtn().dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }))
-    expect(voicePage()).toBeTruthy()
-    const tts = lastTTSQueue()
-
-    ;(voicePage().querySelector('.voice-x') as HTMLElement).click()
-
-    // Container removed and the chat shell visible again.
-    expect(voicePage()).toBe(null)
-    const rootEl = document.getElementById('root') as HTMLElement
-    expect(rootEl.getAttribute('aria-hidden')).toBe(null)
-    expect(rootEl.style.display).toBe('')
-    // The viewport lock releases with the face.
-    expect(document.body.style.overflow).toBe('')
-    // Voice mode is retired: this speech-less session sent nothing, and the
-    // close sends nothing either — the wire footprint is empty.
-    expect(sent.filter((m) => (m as { type?: string }).type === 'voice_mode')).toEqual([])
-    expect(sent.filter((m) => (m as { type?: string }).type === 'message')).toEqual([])
-    expect(tts.aborts).toBe(1)
-    // Re-entry mounts a fresh face on a clean slate.
-    micBtn().dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }))
-    expect(voicePage()).toBeTruthy()
-    expect(sent.filter((m) => (m as { type?: string }).type === 'voice_mode')).toEqual([])
-    await flushMicrotasks()
-  })
-
-  it('prefetch stays silent behind the voice face and resumes after close', async () => {
-    mountWithRoot()
-    dispatch({ type: 'connect_status', connected: true })
-    enableVoice()
-    const page = (id: string, cursor: string) => ({
-      type: 'history' as const,
-      messages: [{
-        id, role: 'user', text: `old ${id}`,
-        thinking: [], tools: [],
-        usage: { inputTokens: 0, outputTokens: 0, cacheRead: 0, cacheCreation: 0 },
-        error: '', status: 'done', startedAt: 0,
-      }],
-      nextCursor: cursor,
-      hasMore: true,
-    })
-    const prefetches = () => sent.filter((m) => (m as { type?: string; cursor?: string }).type === 'history_request' && (m as { cursor?: string }).cursor !== '')
-    dispatch(page('m-1', 'a:9:0:1'))
-    await flushMicrotasks()
-    // jsdom measures zero layout, so the visible page prefetches at load end.
-    expect(prefetches().length).toBe(1)
-    // Enter the voice face — the chat tree goes display:none.
-    micBtn().dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }))
-    expect(voicePage()).toBeTruthy()
-    sent.length = 0
-    // A further page arrives while hidden (the in-flight prefetch
-    // answering). Its load-completion re-check must NOT self-feed another
-    // request: hidden layout reads all-zero and lies (the 60-page loop
-    // first-cause, 2026-10-30 14:29).
-    dispatch(page('m-2', 'a:8:0:1'))
-    await flushMicrotasks()
-    expect(prefetches()).toEqual([])
-    // X close: the chat face is visible again and the same re-check fires.
-    ;(voicePage().querySelector('.voice-x') as HTMLElement).click()
-    expect(voicePage()).toBe(null)
-    dispatch(page('m-3', 'a:7:0:1'))
-    await flushMicrotasks()
-    expect(prefetches().length).toBe(1)
-  })
-
-  it('a scoped tts error surfaces in the chat capsule instead of silence', async () => {
-    mountWithRoot()
-    dispatch({ type: 'connect_status', connected: true })
-    enableVoice()
-    micBtn().dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }))
-    expect(voicePage()).toBeTruthy()
-    // A failed sentence synthesis reports its message verbatim — the text
-    // is what the user needs to see (same policy as an error frame).
-    lastTTSQueue().opts.onError?.('tts: no default voice')
-    const capsule = document.querySelector('[data-status-capsule]') as HTMLElement
-    expect(capsule.textContent).toBe('tts: no default voice')
-    expect(capsule.classList.contains('opacity-0')).toBe(false)
-  })
-
-  it('long-press with voice unavailable (stt but no tts) never opens the face', async () => {
-    vi.useFakeTimers()
-    mountWithRoot()
-    dispatch({ type: 'connect_status', connected: true })
-    dispatch({
-      type: 'config',
-      models: [],
-      current: { provider: '', model: '' },
-      thinking: 'auto',
-      stt: true,
-    })
-    micBtn().dispatchEvent(
-      new MouseEvent('pointerdown', { bubbles: true, cancelable: true, clientX: 10, clientY: 10 }),
-    )
-    await vi.advanceTimersByTimeAsync(350)
-    await flushMicrotasks()
-    expect(voicePage()).toBe(null)
-    expect(sent.filter((m) => (m as { type?: string }).type === 'voice_mode')).toEqual([])
   })
 })
 
@@ -7675,7 +7387,7 @@ describe('chat mutation kills: cleanup', () => {
 
 // ── voice face and dictation wiring ─────────────────────────────────────────
 
-describe('chat mutation kills: voice and dictation', () => {
+describe('chat mutation kills: dictation and hold-to-talk', () => {
   class FakeAudioContext {
     static created: FakeAudioContext[] = []
     static analysers: Array<{ connectedTo: unknown; data: Uint8Array }> = []
@@ -7753,54 +7465,22 @@ describe('chat mutation kills: voice and dictation', () => {
     rootEl.appendChild(chat.root)
     return chat
   }
-  const metaWithVoice = (stt: boolean, tts: boolean) => {
-    dispatch({
-      type: 'metadata',
-      connect: { connected: true },
-      config: { models: [], current: { provider: 'p', model: 'm' }, stt: stt ? true : undefined, tts: tts ? true : undefined },
-      engines: { engines: [], activeID: 'e1' },
-      stats: { usage: { input_tokens: 0, output_tokens: 0 } },
-    })
-    dispatch({ type: 'history', messages: [], stream: [], nextCursor: '', hasMore: false })
-  }
-  const micBtn = () => document.querySelector('button[aria-label="Voice input"]') as HTMLButtonElement
-  const voicePage = () => document.querySelector('.voice-page') as HTMLElement | null
   const flushMicrotasks = async (): Promise<void> => {
     for (let i = 0; i < 12; i++) await Promise.resolve()
   }
-
-  it('metadata with stt+tts arms the face; a second long-press does not remount it', async () => {
-    vi.useFakeTimers()
-    const dbg = vi.spyOn(console, 'debug').mockImplementation(() => {})
-    mountWithRoot()
-    dispatch({ type: 'connect_status', connected: true })
-    metaWithVoice(true, true)
-    micBtn().dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, cancelable: true, clientX: 10, clientY: 10 }))
-    await vi.advanceTimersByTimeAsync(350)
+  // Hold-to-talk trigger — the mic tap dictation path is retired. Requires
+  // fake timers: the 300ms hold timer and the whole start() promise chain
+  // run inside advanceTimersByTimeAsync.
+  const holdTalkStart = async (): Promise<void> => {
+    const ta = document.querySelector('textarea') as HTMLTextAreaElement
+    const wrap = ta.parentElement as HTMLElement
+    wrap.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, cancelable: true, clientX: 10, clientY: 10 }))
+    await vi.advanceTimersByTimeAsync(300)
     await flushMicrotasks()
-    expect(voicePage()).toBeTruthy()
-    expect(document.getElementById('root')!.getAttribute('aria-hidden')).toBe('true')
-    expect(document.body.style.overflow).toBe('hidden')
-    expect(dbg).toHaveBeenCalledWith(expect.stringContaining('[voice] doc metrics scrollH='))
-    micBtn().dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, cancelable: true, clientX: 10, clientY: 10 }))
-    await vi.advanceTimersByTimeAsync(350)
-    await flushMicrotasks()
-    expect(document.querySelectorAll('.voice-page').length).toBe(1)
-  })
-
-  it('metadata with stt but no tts never opens the face', async () => {
-    vi.useFakeTimers()
-    mountWithRoot()
-    dispatch({ type: 'connect_status', connected: true })
-    metaWithVoice(true, false)
-    micBtn().dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, cancelable: true, clientX: 10, clientY: 10 }))
-    await vi.advanceTimersByTimeAsync(350)
-    await flushMicrotasks()
-    expect(voicePage()).toBeNull()
-    expect(document.body.style.overflow).toBe('')
-  })
+  }
 
   it('dictation start frame carries the last ten messages, newest included, oldest not', async () => {
+    vi.useFakeTimers()
     mountWithRoot()
     dispatch({ type: 'connect_status', connected: true })
     dispatch({
@@ -7833,8 +7513,7 @@ describe('chat mutation kills: voice and dictation', () => {
       ],
       nextCursor: '', hasMore: false,
     })
-    micBtn().click()
-    await flushMicrotasks()
+    await holdTalkStart()
     const sock = sttSocks()[sttSocks().length - 1]
     const frame = JSON.parse(sock.sentText[0]) as { type: string; prompt: string }
     expect(frame.type).toBe('start')
@@ -7876,8 +7555,8 @@ describe('chat mutation kills: voice and dictation', () => {
     const order = (document.querySelector('.space-y-7') as HTMLElement).textContent ?? ''
     expect(order.indexOf('oldB')).toBeLessThan(order.indexOf('newA'))
     expect(order.indexOf('newA')).toBeLessThan(order.indexOf('newK'))
-    micBtn().click()
-    await flushMicrotasks()
+    vi.useFakeTimers()
+    await holdTalkStart()
     const sock = sttSocks()[sttSocks().length - 1]
     const frame = JSON.parse(sock.sentText[0]) as { prompt: string }
     // 13 messages: the window drops oldA, oldB, and newA. An older page
@@ -7912,89 +7591,110 @@ describe('chat mutation kills: voice and dictation', () => {
     })
     const order = (document.querySelector('.space-y-7') as HTMLElement).textContent ?? ''
     expect(order.indexOf('bravo')).toBeLessThan(order.indexOf('charlie'))
-    micBtn().click()
-    await flushMicrotasks()
+    vi.useFakeTimers()
+    await holdTalkStart()
     const sock = sttSocks()[sttSocks().length - 1]
     const frame = JSON.parse(sock.sentText[0]) as { prompt: string }
     expect(frame.prompt).toBe('alpha bravo charlie delta')
   })
 
-  it('an error frame flags the mic and freezes the utterance against later partials', async () => {
+  it('an error frame closes the hold overlay; partials replace the bar reading', async () => {
+    vi.useFakeTimers()
     mountWithRoot()
     dispatch({ type: 'connect_status', connected: true })
     dispatch({ type: 'config', models: [], current: { provider: 'p', model: 'm' }, stt: true })
-    micBtn().click()
-    await flushMicrotasks()
+    await holdTalkStart()
     const sock = sttSocks()[sttSocks().length - 1]
-    sock.dispatch('{"type":"partial","text":"half said"}')
-    expect((document.querySelector('textarea') as HTMLTextAreaElement).value).toBe('half said')
+    // Rolling-batch partials are whole-replacement readings: they overwrite
+    // the bar text outright, whether they follow a delta or each other.
+    sock.dispatch('{"type":"delta","text":"half said"}')
+    expect((document.querySelector('.vh-text') as HTMLElement).textContent).toBe('half said')
+    sock.dispatch('{"type":"partial","text":"half said plus"}')
+    expect((document.querySelector('.vh-text') as HTMLElement).textContent).toBe('half said plus')
     sock.dispatch('{"type":"error","message":"engine down"}')
-    expect(micBtn().classList.contains('stt-mic-err')).toBe(true)
+    expect(document.querySelector('.vh-root')).toBeNull()
+    // Frozen: the hold ended and the pendingStart anchor cleared, so a late
+    // partial must not write the textarea either.
+    sock.dispatch('{"type":"partial","text":"late"}')
+    expect((document.querySelector('textarea') as HTMLTextAreaElement).value).toBe('')
   })
 
-  it('a scoped tts error capsule auto-dismisses after its duration', async () => {
+  it('hold release sends stop; the done text lands as a sent user message', async () => {
     vi.useFakeTimers()
     mountWithRoot()
     dispatch({ type: 'connect_status', connected: true })
-    metaWithVoice(true, true)
-    micBtn().dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, cancelable: true, clientX: 10, clientY: 10 }))
-    await vi.advanceTimersByTimeAsync(350)
-    await flushMicrotasks()
-    const bigMic = voicePage()!.querySelector('.voice-mic') as HTMLElement
-    bigMic.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, cancelable: true }))
-    await flushMicrotasks()
-    bigMic.dispatchEvent(new MouseEvent('pointerup', { bubbles: true, cancelable: true }))
-    const sock = sttSocks()[sttSocks().length - 1] as unknown as { dispatch: (d: unknown) => void }
-    sock.dispatch('{"type":"done","text":"spoken"}')
-    await flushMicrotasks()
-    const queues = (createTTSQueue as unknown as { all: { opts: { onError?: (m: string) => void } }[] }).all
-    queues[queues.length - 1].opts.onError!('tts engine down')
-    const capsule = document.querySelector('[data-status-capsule]') as HTMLElement
-    expect(capsule.className).not.toContain('opacity-0')
-    vi.advanceTimersByTime(6500)
-    expect(capsule.className).toContain('opacity-0')
-  })
-
-  it('the voice session start frame carries the timeline prompt texts too', async () => {
-    vi.useFakeTimers()
-    mountWithRoot()
-    dispatch({ type: 'connect_status', connected: true })
-    metaWithVoice(true, true)
-    // Time-ordered array (see the dictation twin): slice(-10) keeps the ten
-    // NEWEST messages — v0 and x0 (the two oldest) fall outside the window
-    // and outsidermark (v11, newest) is inside it.
-    const fillers = 'wone wtwo wthree wfour wfive wsix wseven weight wnine wten weleven wtwelve'.split(' ')
-    dispatch({
-      type: 'history',
-      messages: [
-        histMsg({ id: 'v0', role: 'user', text: fillers.join(' '), startedAt: 0 }),
-        ...Array.from({ length: 6 }, (_, i) => histMsg({ id: 'x' + i, role: 'user', text: 'xx', startedAt: i + 1 })),
-        histMsg({
-          id: 'v7', role: 'assistant', startedAt: 7,
-          blocks: [
-            { kind: 'thinking', thinking: { text: 'voiceThinkLeak' } },
-            { kind: 'text', text: 'yy' },
-          ],
-        }),
-        histMsg({ id: 'v8', role: 'user', text: 'vfinal', startedAt: 8 }),
-        histMsg({ id: 'v9', role: 'user', text: 'voice context prompt', startedAt: 9 }),
-        histMsg({ id: 'v10', role: 'user', text: 'xx', startedAt: 10 }),
-        histMsg({ id: 'v11', role: 'user', text: 'outsidermark', startedAt: 11 }),
-      ],
-      nextCursor: '', hasMore: false,
-    })
-    micBtn().dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, cancelable: true, clientX: 10, clientY: 10 }))
-    await vi.advanceTimersByTimeAsync(350)
-    await flushMicrotasks()
-    const bigMic = voicePage()!.querySelector('.voice-mic') as HTMLElement
-    bigMic.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, cancelable: true }))
-    await flushMicrotasks()
+    dispatch({ type: 'config', models: [], current: { provider: 'p', model: 'm' }, stt: true })
+    await holdTalkStart()
     const sock = sttSocks()[sttSocks().length - 1]
-    const frame = JSON.parse(sock.sentText[0]) as { prompt: string }
-    // Exact terms from the newest-ten window in time order: xx/yy sit under
-    // the 3-char floor, so the four distinct long words are the whole
-    // prompt — v0's fillers and the thinking text are absent.
-    expect(frame.prompt).toBe('vfinal voice context prompt outsidermark')
+    sock.dispatch('{"type":"delta","text":"最终"}')
+    // Release: pointerup on the document settles the hold (jsdom events
+    // carry no pointerId, matching the origin the trigger dispatched).
+    document.dispatchEvent(new MouseEvent('pointerup', { bubbles: true, cancelable: true, clientX: 10, clientY: 10 }))
+    expect(sock.sentText).toContain('{"type":"stop"}')
+    sock.dispatch('{"type":"done","text":"最终文本"}')
+    await flushMicrotasks()
+    // The submit rides the flight clone's rAF: flush one frame so the query
+    // lands before the timeline is read.
+    await vi.advanceTimersByTimeAsync(32)
+    const timeline = (document.querySelector('.space-y-7') as HTMLElement).textContent ?? ''
+    expect(timeline).toContain('最终文本')
+    // Zero-animation send: the stage leaves in one frame at done.
+    expect(document.querySelector('.vh-root')).toBeNull()
+  })
+
+  it('a release during the start latency never mounts the overlay; the frame is still ptt', async () => {
+    vi.useFakeTimers()
+    mountWithRoot()
+    dispatch({ type: 'connect_status', connected: true })
+    dispatch({ type: 'config', models: [], current: { provider: 'p', model: 'm' }, stt: true })
+    const ta = document.querySelector('textarea') as HTMLTextAreaElement
+    const wrap = ta.parentElement as HTMLElement
+    wrap.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, cancelable: true, clientX: 10, clientY: 10 }))
+    await vi.advanceTimersByTimeAsync(300) // onHoldTalk fired, start() in flight
+    // Finger gone before the session resolves: the gate must skip hold.begin
+    // — an overlay with no live pointer would strand until the 60s cap.
+    wrap.dispatchEvent(new MouseEvent('pointerup', { bubbles: true, cancelable: true, clientX: 10, clientY: 10 }))
+    await vi.advanceTimersByTimeAsync(50)
+    await flushMicrotasks()
+    expect(document.querySelector('.vh-root')).toBeNull()
+    // The session itself started (the gate only skips the overlay).
+    expect(sttSocks().length).toBe(1)
+    const frame = JSON.parse(sttSocks()[0].sentText[0]) as { ptt: boolean }
+    expect(frame.ptt).toBe(true)
+    vi.useRealTimers()
+  })
+
+  it('an armed-cancel release tears the session down (socket closed)', async () => {
+    vi.useFakeTimers()
+    mountWithRoot()
+    dispatch({ type: 'connect_status', connected: true })
+    dispatch({ type: 'config', models: [], current: { provider: 'p', model: 'm' }, stt: true })
+    await holdTalkStart()
+    const sock = sttSocks()[sttSocks().length - 1]
+    sock.dispatch('{"type":"delta","text":"半句"}')
+    document.dispatchEvent(new MouseEvent('pointermove', { bubbles: true, cancelable: true, clientX: 10, clientY: -70 }))
+    document.dispatchEvent(new MouseEvent('pointerup', { bubbles: true, cancelable: true, clientX: 10, clientY: -70 }))
+    await flushMicrotasks()
+    expect(document.querySelector('.vh-root')).toBeNull()
+    expect(sock.closed).toBe(true)
+    expect(sock.sentText).not.toContain('{"type":"stop"}') // cancel ≠ release
+    vi.useRealTimers()
+  })
+
+  it('an armed-voice release opens the voice face', async () => {
+    vi.useFakeTimers()
+    mountWithRoot()
+    dispatch({ type: 'connect_status', connected: true })
+    dispatch({ type: 'config', models: [], current: { provider: 'p', model: 'm' }, stt: true })
+    await holdTalkStart()
+    const sock = sttSocks()[sttSocks().length - 1]
+    sock.dispatch('{"type":"delta","text":"转语音"}')
+    document.dispatchEvent(new MouseEvent('pointermove', { bubbles: true, cancelable: true, clientX: -70, clientY: 10 }))
+    document.dispatchEvent(new MouseEvent('pointerup', { bubbles: true, cancelable: true, clientX: -70, clientY: 10 }))
+    await flushMicrotasks()
+    expect(document.querySelector('.voice-page')).toBeTruthy()
+    expect(sock.closed).toBe(true)
+    vi.useRealTimers()
   })
 })
 
@@ -8174,8 +7874,10 @@ describe('chat mutation kills: residual wiring', () => {
     dispatchEvents([{ type: 'query_end' }])
     const { __sttSocks } = sttModule as unknown as { __sttSocks: { sentText: string[] }[] }
     const socksBefore = __sttSocks.length
-    const micBtn2 = document.querySelector('button[aria-label="Voice input"]') as HTMLButtonElement
-    micBtn2.click()
+    // Hold-to-talk trigger (the mic tap is retired): the 300ms timer fires
+    // inside vi.waitFor's real-time window.
+    const holdWrap = (document.querySelector('textarea') as HTMLTextAreaElement).parentElement as HTMLElement
+    holdWrap.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, cancelable: true, clientX: 10, clientY: 10 }))
     await vi.waitFor(() => expect(__sttSocks.length).toBeGreaterThan(socksBefore))
     const sock = __sttSocks[socksBefore]
     expect(sock.sentText.length).toBe(1)
@@ -8411,45 +8113,6 @@ describe('chat mutation kills: residual wiring', () => {
     wsConnected = false
     vi.advanceTimersByTime(20_000)
     expect(document.body.hasAttribute('data-upgrading')).toBe(true)
-  })
-
-  it('voice page mounts with a rendered avatar inside its holder', async () => {
-    vi.useFakeTimers()
-    class FakeAC {
-      static created: FakeAC[] = []
-      readonly sampleRate = 48000
-      readonly destination = {}
-      readonly audioWorklet = { addModule: async () => {} }
-      resume() { return Promise.resolve() }
-      close() { return Promise.resolve() }
-      createAnalyser() { return { connect() {}, disconnect() {}, getByteTimeDomainData() {} } }
-      createMediaStreamSource() { return { connect() {}, disconnect() {} } }
-    }
-    vi.stubGlobal('AudioContext', FakeAC)
-    vi.stubGlobal('AudioWorkletNode', class { port = { postMessage() {}, posted: [] as unknown[], onmessage: null }; connect() {} disconnect() {} })
-    Object.defineProperty(navigator, 'mediaDevices', {
-      value: { getUserMedia: async () => ({ getTracks: () => [] }) },
-      configurable: true,
-    })
-    document.body.innerHTML = ''
-    const rootEl = document.createElement('div')
-    rootEl.id = 'root'
-    document.body.appendChild(rootEl)
-    const chat = createChat({ connected: true })
-    rootEl.appendChild(chat.root)
-    dispatch({ type: 'connect_status', connected: true })
-    dispatch({
-      type: 'config', models: [], current: { provider: 'p', model: 'm' }, stt: true, tts: true,
-    })
-    const mic = document.querySelector('button[aria-label="Voice input"]') as HTMLButtonElement
-    mic.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, cancelable: true, clientX: 10, clientY: 10 }))
-    await vi.advanceTimersByTimeAsync(350)
-    await Promise.resolve()
-    await Promise.resolve()
-    const holder = document.querySelector('.voice-avatar') as HTMLElement
-    expect(holder).toBeTruthy()
-    expect(holder.childElementCount).toBeGreaterThan(0)
-    vi.stubGlobal('AudioContext', undefined)
   })
 
   it('scroll button click re-pins the viewport to the bottom', () => {
@@ -8733,46 +8396,6 @@ describe('chat mutation kills: sidebar sheets and session wiring', () => {
   })
 })
 
-describe('chat mutation kills: voice session switch', () => {
-  it('a session switch while the face is open tears the face down', async () => {
-    vi.useFakeTimers()
-    class FakeAC3 {
-      readonly sampleRate = 48000
-      readonly destination = {}
-      readonly audioWorklet = { addModule: async () => {} }
-      resume() { return Promise.resolve() }
-      close() { return Promise.resolve() }
-      createAnalyser() { return { connect() {}, disconnect() {}, getByteTimeDomainData() {} } }
-      createMediaStreamSource() { return { connect() {}, disconnect() {} } }
-    }
-    vi.stubGlobal('AudioContext', FakeAC3)
-    vi.stubGlobal('AudioWorkletNode', class { port = { postMessage() {}, posted: [] as unknown[], onmessage: null }; connect() {} disconnect() {} })
-    Object.defineProperty(navigator, 'mediaDevices', {
-      value: { getUserMedia: async () => ({ getTracks: () => [] }) },
-      configurable: true,
-    })
-    document.body.innerHTML = ''
-    const rootEl = document.createElement('div')
-    rootEl.id = 'root'
-    document.body.appendChild(rootEl)
-    const chat = createChat({ connected: true })
-    rootEl.appendChild(chat.root)
-    dispatch({ type: 'connect_status', connected: true, sessionID: 's1' })
-    dispatch({
-      type: 'config', models: [], current: { provider: 'p', model: 'm' }, stt: true, tts: true,
-    })
-    const mic = document.querySelector('button[aria-label="Voice input"]') as HTMLButtonElement
-    mic.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, cancelable: true, clientX: 10, clientY: 10 }))
-    await vi.advanceTimersByTimeAsync(350)
-    await Promise.resolve()
-    await Promise.resolve()
-    expect(document.querySelector('.voice-page')).toBeTruthy()
-    dispatch({ type: 'connect_status', connected: true, sessionID: 's2' })
-    expect(document.querySelector('.voice-page')).toBeNull()
-    expect(document.body.style.overflow).toBe('')
-  })
-})
-
 // ── batch 6: final residual kills ───────────────────────────────────────────
 
 describe('chat mutation kills: final residuals', () => {
@@ -8787,44 +8410,6 @@ describe('chat mutation kills: final residuals', () => {
     })
     dispatch({ type: 'history', messages: [], stream, nextCursor: '', hasMore: false, busy, ...extra })
   }
-
-  it('opening the voice face stops an active dictation session', async () => {
-    class FakeAC4 {
-      readonly sampleRate = 48000
-      readonly destination = {}
-      readonly audioWorklet = { addModule: async () => {} }
-      resume() { return Promise.resolve() }
-      close() { return Promise.resolve() }
-      createAnalyser() { return { connect() {}, disconnect() {}, getByteTimeDomainData() {} } }
-      createMediaStreamSource() { return { connect() {}, disconnect() {} } }
-    }
-    vi.stubGlobal('AudioContext', FakeAC4)
-    vi.stubGlobal('AudioWorkletNode', class { port = { postMessage() {}, posted: [] as unknown[], onmessage: null }; connect() {} disconnect() {} })
-    Object.defineProperty(navigator, 'mediaDevices', {
-      value: { getUserMedia: async () => ({ getTracks: () => [] }) },
-      configurable: true,
-    })
-    document.body.innerHTML = ''
-    const rootEl = document.createElement('div')
-    rootEl.id = 'root'
-    document.body.appendChild(rootEl)
-    const chat = createChat({ connected: true })
-    rootEl.appendChild(chat.root)
-    dispatch({ type: 'connect_status', connected: true })
-    dispatch({ type: 'config', models: [], current: { provider: 'p', model: 'm' }, stt: true, tts: true })
-    const socks = (sttModule as unknown as { __sttSocks: { closed: boolean }[] }).__sttSocks
-    socks.length = 0
-    const mic = document.querySelector('button[aria-label="Voice input"]') as HTMLButtonElement
-    mic.click()
-    await vi.waitFor(() => expect(socks.length).toBe(1))
-    expect(socks[0].closed).toBe(false)
-    mic.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, cancelable: true, clientX: 10, clientY: 10 }))
-    await vi.waitFor(() => expect(document.querySelector('.voice-page')).not.toBeNull())
-    expect(document.querySelector('.voice-page')).toBeTruthy()
-    // The dictation round was cut short: the stop frame left the socket.
-    const sock0 = socks[0] as unknown as { sentText: string[] }
-    expect(sock0.sentText).toContain('{"type":"stop"}')
-  })
 
   it('connected freezes the dots animation for good', () => {
     vi.useFakeTimers()

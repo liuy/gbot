@@ -3028,6 +3028,45 @@ describe('audio model task badges', () => {
     })
   })
 
+  it('speech.cpp task:"recognition" aliases onto asr and lands on the STT card', async () => {
+    const payload: SettingsPayload = {
+      ...PAYLOAD,
+      providers: [
+        ...PAYLOAD.providers,
+        {
+          name: 'speechcpp',
+          url: 'http://127.0.0.1:8084/v1',
+          type: 'audio',
+          keys: [],
+          models: { 'Qwen3-ASR-0.6B': {} },
+        },
+      ],
+      stt: { provider: 'speechcpp', model: 'Qwen3-ASR-0.6B' },
+    }
+    const page = await openPage(
+      makeFetchHandler({
+        payload,
+        models: { mode: 'fetched', models: [{ id: 'Qwen3-ASR-0.6B', task: 'recognition' }] },
+      }),
+      payload,
+    )
+    const sttCard = page.root.querySelector('[data-stt-card]') as HTMLElement
+    ;(sttCard.firstElementChild as HTMLElement).click()
+    // Without the alias "recognition" would read as a known other-task and
+    // the model would be filtered off the STT card entirely.
+    await vi.waitFor(() => {
+      const sttPanel = page.root.querySelector('[data-stt-panel]') as HTMLElement
+      expect(sttPanel.querySelectorAll('[data-stt-model="speechcpp/Qwen3-ASR-0.6B"]').length).toBe(1)
+    })
+    // Aliased — not taskless-listed: the model must stay off the TTS card.
+    const ttsCard = page.root.querySelector('[data-tts-card]') as HTMLElement
+    ;(ttsCard.firstElementChild as HTMLElement).click()
+    await vi.waitFor(() => {
+      const ttsPanel = page.root.querySelector('[data-tts-panel]') as HTMLElement
+      expect(ttsPanel.querySelectorAll('[data-tts-model="speechcpp/Qwen3-ASR-0.6B"]').length).toBe(0)
+    })
+  })
+
   it('taskless /v1/models response → full config list, no badges', async () => {
     const page = await openPage(
       makeFetchHandler({

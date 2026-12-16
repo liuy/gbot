@@ -4,16 +4,35 @@
   "vitest": {
     "configFile": "vitest.config.ts"
   },
-  "checkers": ["typescript"],
+  "checkers": [
+    "typescript"
+  ],
   "coverageAnalysis": "perTest",
   "ignoreStatic": true,
-  "reporters": ["clear-text", "progress", "html", "json"],
+  "reporters": [
+    "clear-text",
+    "progress",
+    "html",
+    "json"
+  ],
   "htmlReporter": {
     "fileName": "reports/mutation/mutation.html"
   },
-  "mutate": ["src/**/*.ts", "!src/**/*.test.ts", "!src/vitest-setup.ts", "plugins-browser/*.js"],
-  "ignorePatterns": ["node_modules", "dist", ".stryker-tmp", "reports", "plugins-terminal/assets"],
+  "mutate": [
+    "src/**/*.ts",
+    "!src/**/*.test.ts",
+    "!src/vitest-setup.ts",
+    "plugins-browser/*.js"
+  ],
+  "ignorePatterns": [
+    "node_modules",
+    "dist",
+    ".stryker-tmp",
+    "reports",
+    "plugins-terminal/assets"
+  ],
   "tempDirName": ".stryker-tmp",
   "allowConsoleColors": true,
-  "concurrency": 8
+  "concurrency": 8,
+  "timeoutMS": 60000
 }

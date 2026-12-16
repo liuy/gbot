@@ -104,6 +104,75 @@ func TestResolveSTT(t *testing.T) {
 	})
 }
 
+// Engine routing: the resolved provider's Engine must be "" or "speechcpp" —
+// validated at both ResolveSTT return paths (explicit provider prefix and the
+// model-only cross-provider loop), erroring instead of silently probing.
+func TestResolveSTT_Engine(t *testing.T) {
+	engineProviders := func(engine string) []config.Provider {
+		return []config.Provider{
+			{Name: "speechcpp", URL: "http://127.0.0.1:8084/v1", Type: config.ProviderTypeAudio, Engine: engine, Models: config.NewModelsFromMap(map[string]config.ModelConfig{"Qwen3-ASR-0.6B": {}})},
+		}
+	}
+	t.Run("speechcpp resolves and carries the engine field", func(t *testing.T) {
+		t.Parallel()
+		cfg := &config.Config{Providers: engineProviders("speechcpp"), STT: config.STTConfig{Default: "speechcpp/Qwen3-ASR-0.6B"}}
+		p, m, err := cfg.ResolveSTT()
+		if err != nil {
+			t.Fatalf("ResolveSTT: %v", err)
+		}
+		if p.Name != "speechcpp" || m != "Qwen3-ASR-0.6B" {
+			t.Errorf("ResolveSTT = %q/%q, want speechcpp/Qwen3-ASR-0.6B", p.Name, m)
+		}
+		if p.Engine != "speechcpp" {
+			t.Errorf("Provider.Engine = %q, want speechcpp (handleStart routes on this value)", p.Engine)
+		}
+	})
+	t.Run("bogus engine on explicit provider errors", func(t *testing.T) {
+		t.Parallel()
+		cfg := &config.Config{Providers: engineProviders("whisperx"), STT: config.STTConfig{Default: "speechcpp/Qwen3-ASR-0.6B"}}
+		_, _, err := cfg.ResolveSTT()
+		if err == nil {
+			t.Fatal("ResolveSTT with engine=whisperx must error, not fall back to the probe path")
+		}
+		if got := err.Error(); got != `stt: provider "speechcpp": unknown engine "whisperx"` {
+			t.Errorf("error = %q, want the exact engine-validation message", got)
+		}
+	})
+	t.Run("empty engine keeps the probe path", func(t *testing.T) {
+		t.Parallel()
+		cfg := &config.Config{Providers: engineProviders(""), STT: config.STTConfig{Default: "speechcpp/Qwen3-ASR-0.6B"}}
+		p, m, err := cfg.ResolveSTT()
+		if err != nil {
+			t.Fatalf("ResolveSTT: %v", err)
+		}
+		if p.Engine != "" || m != "Qwen3-ASR-0.6B" {
+			t.Errorf("ResolveSTT = %q/%q with engine %q, want untouched probe resolution", p.Name, m, p.Engine)
+		}
+	})
+	t.Run("model-only default resolves through the loop with engine=speechcpp", func(t *testing.T) {
+		t.Parallel()
+		cfg := &config.Config{Providers: engineProviders("speechcpp"), STT: config.STTConfig{Default: "Qwen3-ASR-0.6B"}}
+		p, m, err := cfg.ResolveSTT()
+		if err != nil {
+			t.Fatalf("ResolveSTT: %v (the loop must accept speechcpp, not error)", err)
+		}
+		if p.Engine != "speechcpp" || m != "Qwen3-ASR-0.6B" {
+			t.Errorf("ResolveSTT = %q/%q engine %q, want the loop hit with speechcpp", p.Name, m, p.Engine)
+		}
+	})
+	t.Run("bogus engine hit in the model-only loop errors, does not skip", func(t *testing.T) {
+		t.Parallel()
+		cfg := &config.Config{Providers: engineProviders("bogus"), STT: config.STTConfig{Default: "Qwen3-ASR-0.6B"}}
+		_, _, err := cfg.ResolveSTT()
+		if err == nil {
+			t.Fatal("model-only default hitting a bogus-engine audio provider must error")
+		}
+		if got := err.Error(); got != `stt: provider "speechcpp": unknown engine "bogus"` {
+			t.Errorf("error = %q, want the exact engine-validation message (loop branch)", got)
+		}
+	})
+}
+
 // Audio providers must be invisible to chat-model resolution in all three
 // lookup paths (empty-model first-provider, explicit provider, cross-provider
 // fuzzy).

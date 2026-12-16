@@ -79,7 +79,8 @@ if (lineCount > maxLines && process.env.FORCE !== '1') {
 }
 
 console.log(`mutating ${mutate.length} range(s) in ${hunks.size} file(s):\n  ${mutate.join('\n  ')}`);
-execFileSync('npx', ['stryker', 'run', '--mutate', mutate.join(',')], {
+execFileSync('npx', ['stryker', 'run', '--mutate', mutate.join(','),
+  ...(process.env.WEB_MUTATE_CONCURRENCY ? ['--concurrency', process.env.WEB_MUTATE_CONCURRENCY] : [])], {
   cwd: new URL('..', import.meta.url).pathname,
   stdio: 'inherit',
 });

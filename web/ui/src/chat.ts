@@ -65,7 +65,8 @@ import { createVNCSheet } from './vnc_console'
 import { createSettingsPage } from './settings'
 import { createDesktopShell, type DesktopShellHandles } from './desktop_shell'
 import { t } from './i18n'
-import { SttSession } from './stt'
+import { SttSession, joinSttText } from './stt'
+import { createVoiceHold } from './voice_hold'
 import { nativeSttDeps } from './stt_native'
 import { createVoiceController } from './voice_controller'
 import { createVoicePage, type VoiceState } from './voice_page'
@@ -863,19 +864,33 @@ export function createChat(initial: { connected: boolean }): ChatHandles {
   inputBar.root.className = 'composer-col mx-auto px-5 pb-3 pt-1'
   inputBar.onThinkingSelect((effort) => conn.send({ type: 'thinking_switch', effort }))
 
-  // Dictation session: one mic tap = one utterance over /ws/stt. Text
-  // joins happen inside input_bar (it owns the textarea); the session
-  // passes raw deltas through.
+  // Dictation session: one hold-to-talk press = one utterance over /ws/stt.
+  // Text joins happen inside input_bar (it owns the textarea); the session
+  // passes raw deltas through. ptt=true — the finger is the endpointer
+  // (hold-to-talk); only the manual stop and the 60s cap can close a round.
   const sttSession = new SttSession({
     // APK native capture when the GBotVoice bridges exist (undefined on
     // desktop/jsdom → the browser path is untouched).
     deps: nativeSttDeps(),
-    onText: (txt) => inputBar.appendSttDelta(txt),
-    onPartial: (txt) => inputBar.replaceSttSpan(txt),
-    onDone: (txt) => inputBar.commitSttUtterance(txt),
+    ptt: true,
+    // hold.active splits the routing: while the overlay owns the utterance,
+    // deltas/partial/done go to the hold controller (streaming bar → direct
+    // send or edit); otherwise the dictation paths write the textarea.
+    onText: (txt) => (hold.active ? hold.appendDelta(txt) : inputBar.appendSttDelta(txt)),
+    // rolling-batch partials replace the whole reading: into the overlay bar
+    // while the hold owns the utterance, else straight into the input bar.
+    onPartial: (txt) => {
+      if (hold.active) hold.setPartial(txt)
+      else inputBar.replaceSttSpan(txt)
+    },
+    onDone: (txt) => (hold.active ? hold.finishWithText(txt) : inputBar.commitSttUtterance(txt)),
     onListening: (on) => inputBar.setSttListening(on),
     onUtteranceStart: () => inputBar.beginSttUtterance(),
     onStatus: (m) => {
+      // An error mid-hold closes the overlay (this also covers the stop()
+      // 5s timeout, which reports through onStatus), paints the mic red,
+      // and clears the pendingStart anchor — same as the dictation path.
+      if (hold.active && m) hold.fail(m)
       inputBar.setSttStatus(m)
       if (m) inputBar.endSttUtterance()
     },
@@ -886,14 +901,41 @@ export function createChat(initial: { connected: boolean }): ChatHandles {
           m.blocks.filter((b) => b.kind === 'text').map((b) => (b as { text: string }).text),
         ),
   })
-  inputBar.onMicToggle(() => void sttSession.toggle())
+  // Hold-to-talk wiring. begin is gated on sttSession.active because a mic
+  // rejection does not reject start() — it only fires onStatus; without the
+  // gate a dead overlay would pop up with no capture behind it.
+  const hold = createVoiceHold({
+    sendText: (t) => sendUserMessage(t, [], {}),
+    editIntoBar: (t) => {
+      inputBar.setInputText(joinSttText(t, inputBar.textarea.value))
+      inputBar.textarea.focus() // edit lands for review — caret must be there
+    },
+    endUtterance: () => inputBar.endSttUtterance(),
+    openVoicePage: () => mountVoicePage(),
+    stop: () => sttSession.stop(),
+    teardown: () => sttSession.teardown(),
+    status: (m) => inputBar.setSttStatus(m),
+    level: () => sttSession.micRMS(),
+  })
+  inputBar.onHoldTalk((origin) => {
+    if (!sttSession.active) {
+      void sttSession.start().then(() => {
+        // The finger may have lifted during the start latency, or a different
+        // finger may be down now (fresh ids per contact): only the SAME id
+        // may mount the overlay, else it strands (no live pointer can settle
+        // it). A rejected start must not surface as an unhandled rejection —
+        // log it; the visible failure surface is a follow-up.
+        if (sttSession.active && inputBar.holdPointerDownId() === origin.pointerId) hold.begin(origin)
+      }).catch((e) => inputBar.setSttStatus(String(e)))
+    }
+  })
 
   // ── Voice face (second interaction surface, voice-ui plan) ─────────────
-  // Long-press on the mic opens the voice overlay (pure show/hide, URL
-  // untouched — 10-28 ruling); the entry is gated on
-  // stt AND tts both resolving (the button itself stays slash-disabled on
-  // stt alone; a tts-less config keeps dictation but never the face).
-  let voiceReady = false
+  // Entry: the hold overlay's armed-voice slide (up=cancel / left=this face /
+  // right=edit). Pure show/hide, URL untouched — 10-28 ruling. The old mic
+  // long-press entry and its stt+tts gate are gone (mic retired); the face
+  // opens ungated now — a tts-less config renders the face but speech
+  // playback fails.
   // Shared event→Block truth for the voice face: the controller reduces the
   // engine's think/tool events into it, the page renders it through the same
   // feed sink the task panel uses (user ruling: one pipeline, no per-face
@@ -968,16 +1010,6 @@ export function createChat(initial: { connected: boolean }): ChatHandles {
     voiceFace = page
     voiceController.open({ autoListen: false })
   }
-
-  inputBar.onMicHold((holds) => {
-    if (!voiceReady) return
-    if (sttSession.active) void sttSession.stop()
-    if (!voiceFace) mountVoicePage()
-    // Entry gesture only opens the page (10-28 ruling): recording starts
-    // solely on the voice page's big mic. The `holds` flag remains for the
-    // contextmenu path (false) and future callers; long-press never records.
-    void holds
-  })
 
   const taskPanel = createTaskPanel({
     // conn is assigned below the panel construction; the closures only run
@@ -1615,6 +1647,16 @@ export function createChat(initial: { connected: boolean }): ChatHandles {
     displayedIn = totalInputTarget()
     displayedOut = progressUsage.outputTokens + tokenRate().localTokens()
     refreshInterval = window.setInterval(() => {
+      // Self-heal orphaned intervals: once the streamed message's DOM left
+      // the document (env teardown, session switch), the tick has no surface
+      // left — kill the interval instead of drawing into a dead tree.
+      if (!streamContainer?.isConnected) {
+        if (refreshInterval !== null) {
+          clearInterval(refreshInterval)
+          refreshInterval = null
+        }
+        return
+      }
       toolEntries.forEach((entry) => {
         if (entry.pendingBlock.state === 'running') {
           refreshToolDuration(entry.handles, entry.startedAt)
@@ -2962,7 +3004,6 @@ export function createChat(initial: { connected: boolean }): ChatHandles {
         header.setEngines(msg.engines.engines, msg.engines.activeID)
         inputBar.setThinking(msg.config.thinking ?? 'auto')
         inputBar.setSttAvailable(!!msg.config.stt)
-        voiceReady = !!msg.config.stt && !!msg.config.tts
         setDegradedBanner(msg.config.degraded)
         if (msg.tasks) taskPanel.setTasks(msg.tasks.tasks)
         if (msg.jobs) {
@@ -3087,7 +3128,6 @@ export function createChat(initial: { connected: boolean }): ChatHandles {
         header.setModels(msg.models, msg.current.provider, msg.current.model)
         inputBar.setThinking(msg.thinking ?? 'auto')
         inputBar.setSttAvailable(!!msg.stt)
-        voiceReady = !!msg.stt && !!msg.tts
         setDegradedBanner(msg.degraded)
         return
       case 'model_switched':
