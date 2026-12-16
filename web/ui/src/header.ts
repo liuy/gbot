@@ -83,7 +83,9 @@ function createModelPicker(
     for (const entry of filtered) {
       if (entry.provider !== lastProvider) {
         lastProvider = entry.provider
-        const header = createElement('div', 'px-3 pt-2 pb-1 text-[13px] text-t3 uppercase tracking-wider')
+        // Group titles follow the sidebar's 11px label language: a title
+        // that outsizes its rows inverts the title-small/content-big rule.
+        const header = createElement('div', 'px-3 pt-2 pb-1 text-[11px] text-t3 font-medium')
         header.textContent = entry.provider
         listContainer.appendChild(header)
       }
@@ -280,7 +282,7 @@ function createEnginePicker(
     const nameSpan = createElement('span', cx('text-[13px]', nameCls))
     nameSpan.textContent = entry.name || entry.id
     item.appendChild(nameSpan)
-    const modelSpan = createElement('span', 'text-[13px] text-t3 ml-2')
+    const modelSpan = createElement('span', 'text-[12px] text-t3 ml-2')
     modelSpan.textContent = entry.model
     item.appendChild(modelSpan)
     appendTrash(item, entry)
@@ -349,7 +351,7 @@ function createEnginePicker(
     })
     input.addEventListener('blur', () => finishRename(true))
     item.appendChild(input)
-    const modelSpan = createElement('span', 'text-[13px] text-t3 ml-2')
+    const modelSpan = createElement('span', 'text-[12px] text-t3 ml-2')
     modelSpan.textContent = entry.model
     item.appendChild(modelSpan)
     appendTrash(item, entry)

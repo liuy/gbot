@@ -330,7 +330,7 @@ describe('engine rename chat wiring', () => {
     expect(dot.className).toBe('h-2 w-2 rounded-full shrink-0 bg-blue')
     const model = [...row.querySelectorAll('span')].find((s) => s.textContent === 'm1') as HTMLElement
     // A missing model echo fails on the deref, an altered one on the class.
-    expect(model.className).toBe('text-[13px] text-t3 ml-2')
+    expect(model.className).toBe('text-[12px] text-t3 ml-2')
     // main is not deletable, so its edit row stays trash-free even with the
     // mode on.
     const delToggle = panel.querySelector('button[aria-label="Delete engines"]') as HTMLButtonElement

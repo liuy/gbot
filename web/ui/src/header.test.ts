@@ -1042,7 +1042,7 @@ describe('Header model picker list', () => {
     const children = list(panel).children
     expect(children.length).toBe(5)
     expect(children[0].textContent).toBe('openai')
-    expect(children[0].className).toBe('px-3 pt-2 pb-1 text-[13px] text-t3 uppercase tracking-wider')
+    expect(children[0].className).toBe('px-3 pt-2 pb-1 text-[11px] text-t3 font-medium')
     expect(children[3].textContent).toBe('anthropic')
   })
 
@@ -1210,7 +1210,7 @@ describe('Header engine picker list', () => {
     expect(active.children[0].className).toBe('h-2 w-2 rounded-full shrink-0 bg-blue')
     expect(active.children[1].className).toBe('text-[13px] text-blue')
     expect(active.children[1].textContent).toBe('Main')
-    expect(active.children[2].className).toBe('text-[13px] text-t3 ml-2')
+    expect(active.children[2].className).toBe('text-[12px] text-t3 ml-2')
     expect(active.children[2].textContent).toBe('m1')
     const other = rows[1] as HTMLElement
     expect(other.children[0].className).toBe('h-2 w-2 rounded-full shrink-0 bg-t3/30')
