@@ -381,14 +381,11 @@ button:not(:disabled) {
   position: relative;
   margin: 0.5em 0;
 }
-/* Dark v2: the code block is a RECESSED panel — one step below the card
-   surface (ink), dark inset edge, rounded. The wrapper owns the surface;
-   hljs keeps supplying only syntax colors, its baked-in github background
-   is stripped so the block reads on the new warm palette. */
+/* Dark v2: the code block melts into the chat ground — no own surface, no
+   edge, no shadow. A tinted recessed panel read as a box inside the bubble;
+   the language tag and syntax colors carry the "code" signal on their own. */
 [data-theme="dark"] .code-block-wrapper {
-  background: var(--color-ink);
-  border: 1px solid rgba(0, 0, 0, 0.5);
-  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.35);
+  background: transparent;
   border-radius: 10px;
   overflow: hidden;
 }
