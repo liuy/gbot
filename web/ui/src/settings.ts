@@ -544,7 +544,7 @@ export function createSettingsPage(
   // context (relative), so the toast now hangs from the frame's top edge.
   const toastEl = createNode('div', {
     className:
-      'absolute left-1/2 top-4 -translate-x-1/2 z-[80] bg-ink3 border border-hairline text-t1 text-[12px] px-4 py-2 rounded-full opacity-0 transition-opacity duration-300 pointer-events-none whitespace-nowrap',
+      'absolute left-1/2 top-[calc(16px+env(safe-area-inset-top))] -translate-x-1/2 z-[80] bg-ink3 border border-hairline text-t1 text-[12px] px-4 py-2 rounded-full opacity-0 transition-opacity duration-300 pointer-events-none whitespace-nowrap',
     attrs: { 'data-toast': '' },
   })
   let toastTimer: number | undefined
@@ -1219,7 +1219,7 @@ export function createSettingsPage(
   let reloadDoneTimer: number | undefined
 
   const renderReloadMeta = (kind: 'stale' | 'synced' | 'unknown', n = 0) => {
-    reloadMeta.className = 'text-[12px] ' + (kind === 'stale' ? 'text-amber' : 'text-t3')
+    reloadMeta.className = 'text-[12px] ' + (kind === 'stale' ? 'text-amber' : 'text-t2')
     if (kind === 'stale') {
       reloadMeta.textContent = t('configPendingCount')(n)
       reloadMeta.setAttribute('data-i18n', 'configPendingCount')
@@ -2229,9 +2229,20 @@ export function createSettingsPage(
       scratch.select()
       const ok = document.execCommand('copy')
       scratch.remove()
+      if (ok) flashCopySuccess()
       toast(ok ? t('appLogCopied') : t('appLogCopyFailed'))
     }
 
+    let copyFeedbackTimer: number | undefined
+    const flashCopySuccess = () => {
+      copyBtn.replaceChildren(renderIcon('check', { size: 14 }))
+      copyBtn.classList.add('text-t1')
+      window.clearTimeout(copyFeedbackTimer)
+      copyFeedbackTimer = window.setTimeout(() => {
+        copyBtn.replaceChildren(renderIcon('copy', { size: 14 }))
+        copyBtn.classList.remove('text-t1')
+      }, 1600)
+    }
     copyBtn.addEventListener('click', () => {
       // Primary: the clipboard API (https entrances). Fallback: execCommand
       // — the Android WebView on http has no navigator.clipboard at all,
@@ -2241,7 +2252,10 @@ export function createSettingsPage(
       if (clip) {
         void clip
           .writeText(appLogText)
-          .then(() => toast(t('appLogCopied')))
+          .then(() => {
+            flashCopySuccess()
+            toast(t('appLogCopied'))
+          })
           .catch(() => copyAppLogViaExecCommand())
         return
       }

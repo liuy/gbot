@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest'
 import { setLocale, initLocale, localeOptions, t } from './i18n'
 import { pushDebugLog } from './log'
+import { renderIcon } from './icons'
 import { AVATAR_TOO_LARGE, refreshAvatar, resetAvatarStateForTest } from './avatar'
 import { openAvatarCropper } from './avatar_crop'
 import { createHeader } from './header'
@@ -1579,14 +1580,25 @@ describe('app log card', () => {
   it('copy writes the fetched tail via the clipboard API and toasts success', async () => {
     const writeText = vi.fn().mockResolvedValue(undefined)
     Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
+    vi.useFakeTimers()
     try {
       const page = await openAppLog(vi.fn(() => LINES))
-      ;(page.root.querySelector('[data-applog-copy]') as HTMLElement).click()
+      const copyBtn = page.root.querySelector('[data-applog-copy]') as HTMLElement
+      copyBtn.click()
+      // Success flips the icon to a check for a beat, then back to copy.
       await vi.waitFor(() => {
-        expect((page.root.querySelector('[data-toast]') as HTMLElement).textContent).toBe('Copied')
+        expect(writeText).toHaveBeenCalledWith(LINES)
       })
-      expect(writeText).toHaveBeenCalledWith(LINES)
+      await vi.waitFor(() => {
+        expect(copyBtn.querySelector('svg path')?.getAttribute('d')).toBe(
+          renderIcon('check', { size: 14 }).querySelector('path')?.getAttribute('d'),
+        )
+      })
+      expect((page.root.querySelector('[data-toast]') as HTMLElement).textContent).toBe('Copied')
+      vi.advanceTimersByTime(1700)
+      expect(copyBtn.innerHTML).toBe(renderIcon('copy', { size: 14 }).outerHTML)
     } finally {
+      vi.useRealTimers()
       Reflect.deleteProperty(navigator, 'clipboard')
     }
   })
@@ -5849,7 +5861,8 @@ describe('save, delete, open, close', () => {
     // old fixed placement landed it on the chat input bar.
     const toastEl = page.root.querySelector('[data-toast]') as HTMLElement
     expect(toastEl.className).toContain('absolute')
-    expect(toastEl.className).toContain('top-4')
+    // Toast clears the phone status bar via the safe-area inset.
+    expect(toastEl.className).toContain('top-[calc(16px+env(safe-area-inset-top))]')
     input(field(page, 'name'), 'zhipu')
     input(field(page, 'url'), '   ')
     ;(page.root.querySelector('[data-save]') as HTMLElement).click()
@@ -6871,7 +6884,7 @@ describe('config files row', () => {
     expect(page.root.querySelectorAll('[data-general-row]')[4]).toBe(page.root.querySelector('[data-reload-row=""]'))
     const meta = page.root.querySelector('[data-reload-meta=""]') as HTMLElement
     expect(meta.textContent).toBe('Synced')
-    expect(meta.className).toBe('text-[12px] text-t3')
+    expect(meta.className).toBe('text-[12px] text-t2')
     expect(meta.getAttribute('data-i18n')).toBe('configStateSynced')
     const settingsRow = page.root.querySelector('[data-reload-file="settings_json"]') as HTMLElement
     expect((settingsRow.children[0] as HTMLElement).textContent).toBe('settings.json')
