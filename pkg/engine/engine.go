@@ -4509,11 +4509,10 @@ func (e *Engine) Close() {
 		e.logger.Warn("engine:close_join_timeout", "session", e.sessionID, "cap", closeJoinTimeout)
 	}
 
-	// Stop the cron scheduler and release the durable lock. The !isSubagent
-	// guard is load-bearing: sub-engines alias the parent's toolRefs
-	// (NewSubEngine), and the session-notes extractor closes a sub-engine
-	// mid-session — an unguarded stop would kill the parent's scheduler and
-	// silently release the lock.
+	// Stop the cron scheduler. The !isSubagent guard is load-bearing: sub-engines
+	// alias the parent's toolRefs (NewSubEngine), and the session-notes extractor
+	// closes a sub-engine mid-session — an unguarded stop would kill the parent's
+	// scheduler. (The old scheduler-lock release rationale is gone with the lock.)
 	if e.toolRefs.Cron != nil && !e.isSubagent {
 		e.toolRefs.Cron.Stop()
 	}

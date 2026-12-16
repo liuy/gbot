@@ -101,8 +101,7 @@ type CreateToolsOption func(*createToolsOpts)
 
 // WithoutCron suppresses the Cron tool and its scheduler Manager. Used by the
 // dream engine, which is materialized eagerly at daemon boot and must not
-// steal the per-project scheduler lock or fire durable prompts into the
-// dream system prompt.
+// run a scheduler or fire durable prompts into the dream system prompt.
 func WithoutCron() CreateToolsOption {
 	return func(o *createToolsOpts) { o.withoutCron = true }
 }
@@ -173,6 +172,9 @@ func CreateTools(deps SharedDeps, taskList *task.List, opts ...CreateToolsOption
 	var cronMgr *cronpkg.Manager
 	if !ctOpts.withoutCron && cronpkg.Enabled() {
 		cronMgr = cronpkg.NewManager(project.Dir(deps.WorkingDir))
+		if deps.ShortStore != nil {
+			cronMgr.SetSessionExists(deps.ShortStore.SessionExists)
+		}
 		reg.MustRegister(cronpkg.New(cronMgr))
 	}
 
@@ -310,10 +312,11 @@ func WireEngine(eng *Engine, refs ToolRefs, mcpReg *mcp.Registry) {
 		refs.BashReg.OnJobEvent = emitJob
 		refs.Agent.Registry().SetOnJobEvent(emitJob)
 
-		// Cron scheduler lifecycle: the engine is the fire sink. Sub-agent
-		// engines get a sessionOnly Manager (CC-teammate parity: session
-		// crons fire on their own ticker, no lock, no file store); root
-		// engines auto-start when durable tasks exist (CC hasCronTasksSync).
+		// Cron scheduler lifecycle: the engine is the fire sink and its live
+		// session is the durable-task owner key. Sub-agent engines get a
+		// sessionOnly Manager (CC-teammate parity: session crons fire on
+		// their own ticker, no file store); root engines auto-start when
+		// durable tasks exist (CC hasCronTasksSync).
 		// Boot-order note: a fire landing between WireEngine and
 		// SetSystemPrompt strands in the queue until the first query drains
 		// it — harmless (nothing lost).

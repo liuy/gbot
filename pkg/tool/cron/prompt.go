@@ -7,7 +7,7 @@ package cron
 // cronDescription is the tool-list description. Source: prompt.ts
 // buildCronCreateDescription(true), extended with the list/delete actions of
 // the merged tool.
-const cronDescription = "Schedule a prompt to run at a future time — recurring on a cron schedule, or once at a specific time. Also lists and deletes scheduled jobs. durable: true persists to this project's gbot projectspace and survives restarts; otherwise session-only."
+const cronDescription = "Schedule a prompt to run at a future time — recurring on a cron schedule, or once at a specific time. Also lists and deletes scheduled jobs. durable: true persists to this project's gbot projectspace and survives restarts; otherwise session-only. Durable jobs belong to the session that created them: they fire, list, and delete only in that session."
 
 // cronPrompt is the system-prompt block. Source: prompt.ts
 // buildCronCreatePrompt(true) with the durability wording adapted, plus one
@@ -42,9 +42,11 @@ Only use minute 0 or 30 when the user names that exact time and clearly means it
 
 By default (durable: false) the job lives only in this gbot session — nothing is written to disk, and the job is gone when gbot exits. Pass durable: true to write to the project's gbot projectspace so the job survives restarts. Only use durable: true when the user explicitly asks for the task to persist ("keep doing this every day", "set this up permanently"). Most "remind me in 5 minutes" / "check back in an hour" requests should stay session-only.
 
+A durable job belongs to the session that created it. Other sessions cannot see or delete it, and it stays dormant until its owner session runs again. When the owning session is deleted from the projectspace, its durable tasks are removed along with it. Running two gbot processes on the same projectspace is not supported — file writes are last-writer-wins.
+
 ## Runtime behavior
 
-Jobs only fire while the engine is idle (not mid-query). Durable jobs survive session restarts — on next launch they resume automatically. One-shot durable tasks that were missed while gbot was not running are surfaced for catch-up. Session-only jobs die with the process. The scheduler adds a small deterministic jitter on top of whatever you pick: recurring tasks fire up to 10% of their period late (max 15 min); one-shot tasks landing on :00 or :30 fire up to 90 s early. Picking an off-minute is still the bigger lever.
+Jobs only fire while the engine is idle (not mid-query). Durable jobs survive session restarts — on next launch they resume automatically. One-shot durable tasks that were missed while the owner session was not running are surfaced for catch-up. Session-only jobs die with the process. The scheduler adds a small deterministic jitter on top of whatever you pick: recurring tasks fire up to 10% of their period late (max 15 min); one-shot tasks landing on :00 or :30 fire up to 90 s early. Picking an off-minute is still the bigger lever.
 
 Recurring tasks auto-expire after 7 days — they fire one final time, then are deleted. This bounds session lifetime. Tell the user about the 7-day limit when scheduling recurring jobs.
 

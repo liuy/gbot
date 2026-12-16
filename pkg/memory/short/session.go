@@ -3,6 +3,7 @@ package short
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"regexp"
@@ -109,6 +110,21 @@ func (s *Store) GetSession(sessionID string) (*Session, error) {
 	}
 
 	return &ses, nil
+}
+
+// SessionExists reports whether a session row exists for sessionID.
+// (false, nil) = no row; (false, err) = query failure — callers must treat
+// that as "uncertain" and must not delete based on it.
+func (s *Store) SessionExists(sessionID string) (bool, error) {
+	var one int
+	err := s.readDB.QueryRow(`SELECT 1 FROM sessions WHERE session_id = ?`, sessionID).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("query session exists: %w", err)
+	}
+	return true, nil
 }
 
 // ListSessions returns sessions for a project directory, sorted by updated_at DESC.

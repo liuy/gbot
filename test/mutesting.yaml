@@ -175,3 +175,26 @@ exclude_dirs:
 #      inner loop's `len(windows) == 0` guard rejects every remaining
 #      candidate, so falling through — or continuing past the break —
 #      re-enters only no-op iterations and leaves windows/pid untouched.
+# 11. cron owner-routing run (2026-12-16, base cf8887c6; the kills of that
+#    run landed as test(cron): pin orphan-sweep escape paths and blacklist
+#    equivalents — 13 escapes → 6 killed by test patches, 7 here):
+#    - orphan-sweep empty-gate twins (scheduler.go 270 comparison `>= 0` and
+#      decrementer `> -1`): with no orphans the gate guards Store.Remove,
+#      which early-returns on an empty id list (tasks.go Remove's
+#      len(ids)==0 check) — Remove(nil/empty) is a no-op either way.
+#    - oracle-error break→continue (262): the uncertain flag set on the same
+#      iteration poisons the round regardless of loop shape — any orphans
+#      collected before or after the failing call are discarded by the
+#      uncertain gate (no Remove), so the observable is identical.
+#    - check()'s dropped `owner != ""` conjunct (392): ownsTask returns false
+#      for a "" owner by construction (the boot-window safety), so the file
+#      loop it guards is inert at owner=="" — Refresh runs, nothing else.
+#    - CountAll's defer→direct Unlock (451): the body reads only m.session
+#      after the misplaced unlock; the race is observable solely under
+#      -race and the suite's built-in exec runs without it.
+#    - CountAll's explicit Refresh (455): Store.Read refreshes internally
+#      (tasks.go Read → refreshLocked), so the statement is redundant
+#      bookkeeping.
+#    - CountAll's inert return `len(m.session)` → 0 (453): create() errors
+#      for dir=="" (both durable and session shapes), so an inert manager
+#      can never hold session tasks — the expression is constant zero.

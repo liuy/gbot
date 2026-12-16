@@ -16,17 +16,20 @@ import (
 
 // Task is one scheduled prompt. Source: utils/cronTasks.ts CronTask. The
 // on-disk shape is { id, cron, prompt, createdAt, lastFiredAt?, recurring?,
-// permanent? } — the runtime-only Durable flag is stripped on write (CC strips
-// its durable flag the same way).
+// permanent?, ownerSessionId? } — the runtime-only Durable flag is stripped on
+// write (CC strips its durable flag the same way). OwnerSessionID is the
+// durable-task ownership stamp; an empty stamp is an orphan — session ""
+// never exists, so the owner-online sweep deletes it.
 type Task struct {
-	ID          string `json:"id"`
-	Cron        string `json:"cron"`
-	Prompt      string `json:"prompt"`
-	CreatedAt   int64  `json:"createdAt"`
-	LastFiredAt int64  `json:"lastFiredAt,omitempty"`
-	Recurring   bool   `json:"recurring,omitempty"`
-	Permanent   bool   `json:"permanent,omitempty"`
-	Durable     bool   `json:"-"`
+	ID             string `json:"id"`
+	Cron           string `json:"cron"`
+	Prompt         string `json:"prompt"`
+	CreatedAt      int64  `json:"createdAt"`
+	LastFiredAt    int64  `json:"lastFiredAt,omitempty"`
+	Recurring      bool   `json:"recurring,omitempty"`
+	Permanent      bool   `json:"permanent,omitempty"`
+	OwnerSessionID string `json:"ownerSessionId,omitempty"`
+	Durable        bool   `json:"-"`
 }
 
 const tasksFileName = "scheduled_tasks.json"
@@ -262,13 +265,14 @@ func readTasksFile(path string) []Task {
 	var out []Task
 	for _, row := range file.Tasks {
 		var f struct {
-			ID          any `json:"id"`
-			Cron        any `json:"cron"`
-			Prompt      any `json:"prompt"`
-			CreatedAt   any `json:"createdAt"`
-			LastFiredAt any `json:"lastFiredAt"`
-			Recurring   any `json:"recurring"`
-			Permanent   any `json:"permanent"`
+			ID             any `json:"id"`
+			Cron           any `json:"cron"`
+			Prompt         any `json:"prompt"`
+			CreatedAt      any `json:"createdAt"`
+			LastFiredAt    any `json:"lastFiredAt"`
+			Recurring      any `json:"recurring"`
+			Permanent      any `json:"permanent"`
+			OwnerSessionID any `json:"ownerSessionId"`
 		}
 		if err := json.Unmarshal(row, &f); err != nil {
 			continue
@@ -289,10 +293,21 @@ func readTasksFile(path string) []Task {
 		if !ok {
 			continue
 		}
+		// A wrong-typed ownerSessionId drops the ROW, unlike the silent-default
+		// fields below: a mis-typed owner would silently relabel the task as
+		// unowned and the next owner-online would orphan-sweep it.
+		owner := ""
+		if f.OwnerSessionID != nil {
+			ownerStr, ok := f.OwnerSessionID.(string)
+			if !ok {
+				continue
+			}
+			owner = ownerStr
+		}
 		if ParseCronExpression(cronExpr) == nil {
 			continue
 		}
-		t := Task{ID: id, Cron: cronExpr, Prompt: prompt, CreatedAt: int64(createdAtF)}
+		t := Task{ID: id, Cron: cronExpr, Prompt: prompt, CreatedAt: int64(createdAtF), OwnerSessionID: owner}
 		if lf, ok := f.LastFiredAt.(float64); ok {
 			t.LastFiredAt = int64(lf)
 		}

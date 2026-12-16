@@ -435,6 +435,42 @@ func TestStoreWriteErrorSurfaced(t *testing.T) {
 	}
 }
 
+func TestStoreRoundTripOwnerSessionID(t *testing.T) {
+	dir := t.TempDir()
+	s := storeFor(dir)
+	if err := s.Add(Task{ID: "ownr0001", Cron: "0 9 * * *", Prompt: "owned", CreatedAt: 1000, OwnerSessionID: "sess-a"}); err != nil {
+		t.Fatalf("Add: %v", err)
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, tasksFileName))
+	if err != nil {
+		t.Fatalf("read file: %v", err)
+	}
+	if !strings.Contains(string(raw), `"ownerSessionId": "sess-a"`) {
+		t.Errorf("file bytes lack the owner key: %s", raw)
+	}
+	tasks := s.Read()
+	if len(tasks) != 1 || tasks[0].OwnerSessionID != "sess-a" {
+		t.Fatalf("round-trip = %+v, want owner %q", tasks, "sess-a")
+	}
+
+	// Empty owner: the key must be omitted (omitempty), never written as "".
+	dir2 := t.TempDir()
+	s2 := storeFor(dir2)
+	if err := s2.Add(Task{ID: "unown001", Cron: "0 9 * * *", Prompt: "unowned", CreatedAt: 1000}); err != nil {
+		t.Fatalf("Add unowned: %v", err)
+	}
+	raw2, err := os.ReadFile(filepath.Join(dir2, tasksFileName))
+	if err != nil {
+		t.Fatalf("read file 2: %v", err)
+	}
+	if strings.Contains(string(raw2), "ownerSessionId") {
+		t.Errorf("empty owner wrote the key (must be omitted): %s", raw2)
+	}
+	if tasks := s2.Read(); len(tasks) != 1 || tasks[0].OwnerSessionID != "" {
+		t.Fatalf("unowned round-trip = %+v, want empty owner", tasks)
+	}
+}
+
 func TestReadTasksFieldTypes(t *testing.T) {
 	dir := t.TempDir()
 	body := `{"tasks":[` +
@@ -443,15 +479,19 @@ func TestReadTasksFieldTypes(t *testing.T) {
 		`{"id":"t3","cron":"0 9 * * *","prompt":"p","createdAt":1000,"permanent":"1"},` +
 		`{"id":"t4","cron":"0 9 * * *","prompt":42,"createdAt":1000},` +
 		`{"id":"t5","cron":"0 9 * * *","prompt":"p","createdAt":"1700"},` +
-		`{"id":"t6","cron":"0 9 * * *","prompt":"p","createdAt":1000,"unknown":"field"}` +
+		`{"id":"t6","cron":"0 9 * * *","prompt":"p","createdAt":1000,"unknown":"field"},` +
+		`{"id":"t7","cron":"0 9 * * *","prompt":"p","createdAt":1000},` +
+		`{"id":"t8","cron":"0 9 * * *","prompt":"p","createdAt":1000,"ownerSessionId":"sess-8"},` +
+		`{"id":"t9","cron":"0 9 * * *","prompt":"p","createdAt":1000,"ownerSessionId":123},` +
+		`{"id":"t10","cron":"0 9 * * *","prompt":"p","createdAt":1000,"ownerSessionId":""}` +
 		`]}`
 	if err := os.WriteFile(filepath.Join(dir, tasksFileName), []byte(body), 0o644); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
 	s := storeFor(dir)
 	tasks := s.Read()
-	if len(tasks) != 4 {
-		t.Fatalf("Read = %d tasks, want 4 (t1/t2/t3 row-kept-field-dropped, t6; t4/t5 dropped)", len(tasks))
+	if len(tasks) != 7 {
+		t.Fatalf("Read = %d tasks, want 7 (t1/t2/t3/t6/t7/t8/t10; t4/t5/t9 dropped)", len(tasks))
 	}
 	byID := map[string]Task{}
 	for _, task := range tasks {
@@ -479,6 +519,20 @@ func TestReadTasksFieldTypes(t *testing.T) {
 	t6, ok := byID["t6"]
 	if !ok || t6.ID != "t6" || t6.Prompt != "p" {
 		t.Errorf("t6 (unknown fields) = %+v, want kept intact", t6)
+	}
+	// ownerSessionId: missing key → ""; string → passthrough; "" → "".
+	// Mixed rows (owner/no-owner) in one file must not interfere.
+	if t7, ok := byID["t7"]; !ok || t7.OwnerSessionID != "" {
+		t.Errorf("t7 (missing ownerSessionId) owner = %q, want %q", t7.OwnerSessionID, "")
+	}
+	if t8, ok := byID["t8"]; !ok || t8.OwnerSessionID != "sess-8" || t8.Cron != "0 9 * * *" {
+		t.Errorf("t8 = %+v, want owner %q and cron %q", t8, "sess-8", "0 9 * * *")
+	}
+	if _, ok := byID["t9"]; ok {
+		t.Error("t9 (ownerSessionId number) kept, want dropped")
+	}
+	if t10, ok := byID["t10"]; !ok || t10.OwnerSessionID != "" {
+		t.Errorf("t10 (empty ownerSessionId) owner = %q, want %q", t10.OwnerSessionID, "")
 	}
 }
 

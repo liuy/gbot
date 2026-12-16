@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/liuy/gbot/pkg/hooks"
 	"github.com/liuy/gbot/pkg/llm"
+	"github.com/liuy/gbot/pkg/memory/short"
 	"github.com/liuy/gbot/pkg/project"
 	"github.com/liuy/gbot/pkg/skills"
 	"github.com/liuy/gbot/pkg/tool"
@@ -184,19 +186,21 @@ func TestCronIntegration_WakeTheAgent(t *testing.T) {
 }
 
 // TestCronIntegration_MissedPolicyOnStart is the recovery/missed scenario: an
-// overdue durable one-shot written while gbot was down surfaces ONE
-// notification on Start, is removed from the file, and never double-fires.
+// overdue durable one-shot owned by this engine's session surfaces ONE
+// notification when the owner comes online (first tick), is removed from the
+// file, and never double-fires.
 func TestCronIntegration_MissedPolicyOnStart(t *testing.T) {
 	dir := t.TempDir()
 	eng, m, _, mp := newCronEngine(t, dir, textStreamEvents("test-model", "acknowledged the missed task"))
 	eng.SetSystemPrompt("sys")
 	eng.SetToolRefs(ToolRefs{Cron: m})
+	eng.SetSessionID("miss-sess")
 
 	t0 := time.Date(2026, 11, 11, 3, 0, 0, 0, time.Local)
 	store := cronpkg.StoreFor(dir)
 	if err := store.Write([]cronpkg.Task{{
 		ID: "missd001", Cron: "0 6 * * *", Prompt: "missed morning task",
-		CreatedAt: t0.Add(-7 * time.Hour).UnixMilli(),
+		CreatedAt: t0.Add(-7 * time.Hour).UnixMilli(), OwnerSessionID: "miss-sess",
 	}}); err != nil {
 		t.Fatalf("seed missed task: %v", err)
 	}
@@ -205,6 +209,8 @@ func TestCronIntegration_MissedPolicyOnStart(t *testing.T) {
 		t.Fatalf("Start: %v", err)
 	}
 
+	// The owner-online scan runs on the first tick (the transition fires
+	// once the ticker sees the non-empty session).
 	deadline := time.Now().Add(5 * time.Second) // REAL-TIME: 1s ticker
 	for time.Now().Before(deadline) {
 		if mp.callCount() >= 1 {
@@ -217,7 +223,7 @@ func TestCronIntegration_MissedPolicyOnStart(t *testing.T) {
 	notifSeen := false
 	for _, msg := range eng.Messages() {
 		for _, b := range msg.Content {
-			if b.Type == types.ContentTypeText && strings.Contains(b.Text, "missed while gbot was not running") &&
+			if b.Type == types.ContentTypeText && strings.Contains(b.Text, "missed while its session was not running") &&
 				strings.Contains(b.Text, "missed morning task") {
 				notifSeen = true
 			}
@@ -236,12 +242,14 @@ func TestCronIntegration_MissedPolicyOnStart(t *testing.T) {
 
 // TestCronIntegration_DurableReloadAcrossManagers is the recovery/reload
 // scenario: a stopped Manager's durable recurring task reloads into a fresh
-// Manager, the session task dies with the old one, and lastFiredAt anchoring
-// prevents an immediate refire.
+// Manager on the SAME owner session (restart semantics), the session task
+// dies with the old one, and lastFiredAt anchoring prevents an immediate
+// refire.
 func TestCronIntegration_DurableReloadAcrossManagers(t *testing.T) {
 	dir := t.TempDir()
 	eng, m, _, _ := newCronEngine(t, dir)
 	eng.SetSystemPrompt("sys")
+	eng.SetSessionID("reload-sess")
 	eng.SetToolRefs(ToolRefs{Cron: m})
 
 	if _, err := m.Create("0 9 * * *", "daily check", true, true); err != nil {
@@ -254,6 +262,7 @@ func TestCronIntegration_DurableReloadAcrossManagers(t *testing.T) {
 
 	eng2, m2, _, _ := newCronEngine(t, dir)
 	eng2.SetSystemPrompt("sys")
+	eng2.SetSessionID("reload-sess")
 	eng2.SetToolRefs(ToolRefs{Cron: m2})
 	if err := m2.Start(); err != nil {
 		t.Fatalf("second Start: %v", err)
@@ -278,19 +287,31 @@ func TestCronIntegration_DurableReloadAcrossManagers(t *testing.T) {
 	m2.Stop()
 }
 
-// TestCronIntegration_CloseReleasesLockAndSubEngineGuard pins both lifecycle
-// protections: Close stops the scheduler and releases the durable lock, and a
-// sub-engine's Close (whose toolRefs alias the parent's) must NOT stop the
-// parent's Manager — the session-notes extractor closes sub-engines
-// mid-session.
-func TestCronIntegration_CloseReleasesLockAndSubEngineGuard(t *testing.T) {
+// TestCronIntegration_CloseStopsSchedulerSubEngineGuard pins both lifecycle
+// protections: Close stops the scheduler, and a sub-engine's Close (whose
+// toolRefs alias the parent's) must NOT stop the parent's Manager — the
+// session-notes extractor closes sub-engines mid-session.
+func TestCronIntegration_CloseStopsSchedulerSubEngineGuard(t *testing.T) {
 	dir := t.TempDir()
 	eng, m, _, _ := newCronEngine(t, dir)
 	eng.SetSystemPrompt("sys")
 	eng.SetToolRefs(ToolRefs{Cron: m})
 
+	baseline := cronpkg.LiveManagers()
 	if err := m.Start(); err != nil {
 		t.Fatalf("Start: %v", err)
+	}
+	deadline := time.Now().Add(2 * time.Second) // REAL-TIME: goroutine start latency
+	up := false
+	for time.Now().Before(deadline) { // REAL-TIME poll loop
+		if cronpkg.LiveManagers() == baseline+1 {
+			up = true
+			break
+		}
+		time.Sleep(5 * time.Millisecond) // REAL-TIME
+	}
+	if !up {
+		t.Fatalf("manager ticker never reached baseline+1 (%d)", baseline+1)
 	}
 
 	// Sub-engine mirrors start.go:538-547 (session-notes extractor shape).
@@ -299,19 +320,20 @@ func TestCronIntegration_CloseReleasesLockAndSubEngineGuard(t *testing.T) {
 		Tools:        map[string]tool.Tool{},
 		AgentType:    "session_memory",
 	})
-	// The lock MUST exist before the sub closes — a loud setup failure if the
-	// manager never acquired it.
-	if !cronpkg.LockFileExists(dir) {
-		t.Fatal("setup: scheduler lock file missing before sub-engine Close")
-	}
 	subEng.Close()
-	if !cronpkg.LockFileExists(dir) {
-		t.Fatal("sub-engine Close released the parent's scheduler lock — the !isSubagent guard failed")
+	if !m.Running() {
+		t.Fatal("sub-engine Close stopped the parent's scheduler — the !isSubagent guard failed")
+	}
+	if got := cronpkg.LiveManagers(); got != baseline+1 {
+		t.Fatalf("live managers after sub Close = %d, want %d", got, baseline+1)
 	}
 
 	eng.Close()
-	if cronpkg.LockFileExists(dir) {
-		t.Error("engine Close left the scheduler lock behind")
+	if m.Running() {
+		t.Error("engine Close left the scheduler running")
+	}
+	if got := cronpkg.LiveManagers(); got != baseline {
+		t.Errorf("live managers after engine Close = %d, want %d (tick loop leaked)", got, baseline)
 	}
 }
 
@@ -726,14 +748,14 @@ func TestCronRegistration_GatesAndWiring(t *testing.T) {
 	if !subRefs.Cron.Running() {
 		t.Error("sub manager not running after a session create")
 	}
-	if cronpkg.LockFileExists(subRefs.Cron.Dir()) {
-		t.Error("sessionOnly manager acquired the scheduler lock")
+	if got := len(subRefs.Cron.List()); got != 1 {
+		t.Errorf("sub manager List = %d tasks, want 1 (session-only surface)", got)
 	}
 }
 
 // TestCronRegistration_StartIfTasksExist pins the boot auto-enable: a
 // projectspace with durable tasks starts the scheduler at WireEngine time,
-// and closing the engine releases the projectspace lock.
+// and closing the engine stops it.
 func TestCronRegistration_StartIfTasksExist(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -748,7 +770,7 @@ func TestCronRegistration_StartIfTasksExist(t *testing.T) {
 
 	// Seed a durable task in the projectspace, rebuild, wire → started.
 	if err := cronpkg.StoreFor(refs.Cron.Dir()).Write([]cronpkg.Task{{
-		ID: "boot0001", Cron: "0 9 * * *", Prompt: "boot task", CreatedAt: time.Now().UnixMilli(), Recurring: true, // REAL-TIME: real created-at for the reload anchor
+		ID: "boot0001", Cron: "0 9 * * *", Prompt: "boot task", CreatedAt: time.Now().UnixMilli(), Recurring: true, OwnerSessionID: "boot-sess", // REAL-TIME: real created-at for the reload anchor
 	}}); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
@@ -760,13 +782,10 @@ func TestCronRegistration_StartIfTasksExist(t *testing.T) {
 	if !refs2.Cron.Running() {
 		t.Fatal("WireEngine did not auto-start the scheduler despite durable tasks")
 	}
-	if !cronpkg.LockFileExists(refs2.Cron.Dir()) {
-		t.Fatal("auto-started manager does not own the projectspace lock")
-	}
 	eng.SetToolRefs(ToolRefs{Cron: refs2.Cron})
 	eng.Close()
-	if cronpkg.LockFileExists(refs2.Cron.Dir()) {
-		t.Error("engine Close left the scheduler lock behind")
+	if refs2.Cron.Running() {
+		t.Error("engine Close left the scheduler running")
 	}
 }
 
@@ -815,6 +834,124 @@ func TestCronRunAgentSubCronLifecycle(t *testing.T) {
 	if got := cronpkg.LiveManagers(); got != baseline {
 		t.Errorf("live cron managers after RunAgent = %d, want baseline %d (sub manager tick loop leaked)", got, baseline)
 	}
+}
+
+// TestCronIntegration_IncidentOwnerRouting is the incident regression: two
+// engines over one projectspace, B booting first (pre-owner-routing code made
+// the first boot the sole file processor). The durable task A creates fires
+// ONLY into A; B never sees it; a new manager on A's session picks it up
+// after A goes away.
+func TestCronIntegration_IncidentOwnerRouting(t *testing.T) {
+	dir := t.TempDir()
+
+	// All three engines are built UP FRONT: each newCronEngine swaps the
+	// time.Local global, and a swap while a manager ticker is running is a
+	// data race on it (the ticker's cron math reads time.Local). Build, then
+	// boot — B still boots first as the incident premise requires.
+	engB, mB, clockB, mpB := newCronEngine(t, dir)
+	engB.SetSystemPrompt("sys-b")
+	engB.SetSessionID("SB")
+
+	engA, mA, clockA, mpA := newCronEngine(t, dir, textStreamEvents("test-model", "A fired the daily report"))
+	engA.SetSystemPrompt("sys-a")
+	engA.SetSessionID("SA")
+	t.Cleanup(mA.Stop)
+
+	engC, mC, clockC, mpC := newCronEngine(t, dir, textStreamEvents("test-model", "C resumed the daily report"))
+	engC.SetSystemPrompt("sys-c")
+	engC.SetSessionID("SA")
+	t.Cleanup(mC.Stop)
+
+	// Cold start: B boots first over the empty projectspace.
+	if err := mB.Start(); err != nil {
+		t.Fatalf("B Start: %v", err)
+	}
+	t.Cleanup(mB.Stop)
+
+	// Hot path: A creates a durable recurring task through the tool.
+	cronToolA := cronpkg.New(mA)
+	if _, err := cronToolA.Call(context.Background(), json.RawMessage(`{"action":"create","cron":"*/5 * * * *","prompt":"daily report","recurring":true,"durable":true}`), nil); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	tasks := cronpkg.StoreFor(dir).Read()
+	if len(tasks) != 1 || tasks[0].OwnerSessionID != "SA" {
+		t.Fatalf("created task = %+v, want owner SA stamped", tasks)
+	}
+
+	// Fire point passes (*/5 + jitter ≤ 5.5 min; +7 min stays below the
+	// rescheduled second fire). A fires exactly once; B — running the whole
+	// time, old-code lock holder — never does.
+	clockA.Add(7 * time.Minute)
+	clockB.Add(7 * time.Minute)
+	deadline := time.Now().Add(5 * time.Second) // REAL-TIME: 1s ticker
+	for time.Now().Before(deadline) {           // REAL-TIME poll loop
+		if mpA.callCount() >= 1 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond) // REAL-TIME
+	}
+	waitIdle(t, engA)
+	if got := mpA.callCount(); got != 1 {
+		t.Fatalf("A provider calls = %d, want exactly 1", got)
+	}
+	if got := mpB.callCount(); got != 0 {
+		t.Fatalf("B provider calls = %d, want 0 (the task belongs to SA)", got)
+	}
+	wantEnvelope := utils.BuildCronReminderEnvelope("daily report")
+	if !messageHasText(engA, wantEnvelope) {
+		t.Fatal("A history lacks the cron fire envelope")
+	}
+	if len(engB.Messages()) != 0 {
+		t.Fatalf("B history = %d messages, want 0 (foreign task never routed)", len(engB.Messages()))
+	}
+
+	// Recovery: A goes offline; the next fire point passes with B still
+	// running; B still fires nothing. A fresh manager on session SA resumes.
+	mA.Stop()
+	clockB.Add(6 * time.Minute)
+	deadline = time.Now().Add(2500 * time.Millisecond) // REAL-TIME: ≥2 B ticks
+	for time.Now().Before(deadline) {                  // REAL-TIME poll loop
+		if mpB.callCount() != 0 {
+			t.Fatalf("B fired after A stopped: %d calls", mpB.callCount())
+		}
+		time.Sleep(50 * time.Millisecond) // REAL-TIME
+	}
+
+	if err := mC.Start(); err != nil {
+		t.Fatalf("C Start: %v", err)
+	}
+	clockC.Set(clockB.Now())
+	deadline = time.Now().Add(5 * time.Second) // REAL-TIME: 1s ticker
+	for time.Now().Before(deadline) {          // REAL-TIME poll loop
+		if mpC.callCount() >= 1 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond) // REAL-TIME
+	}
+	waitIdle(t, engC)
+	if got := mpC.callCount(); got != 1 {
+		t.Fatalf("C provider calls = %d, want exactly 1 (SA resumed)", got)
+	}
+	if got := mpB.callCount(); got != 0 {
+		t.Fatalf("B provider calls at the end = %d, want 0", got)
+	}
+	if !messageHasText(engC, utils.BuildCronReminderEnvelope("daily report")) {
+		t.Fatal("C history lacks the cron fire envelope")
+	}
+}
+
+// messageHasText reports whether any message row's first text block equals
+// text.
+func messageHasText(eng *Engine, text string) bool {
+	for _, msg := range eng.Messages() {
+		if msg.Role != types.RoleUser || msg.Attachment != nil {
+			continue
+		}
+		if utils.FirstTextBlockContent(msg) == text {
+			return true
+		}
+	}
+	return false
 }
 
 // TestCronWireEngineSinksMainEngine pins WireEngine's SetSink for a MAIN
@@ -870,4 +1007,66 @@ func TestCronWireEngineSinksMainEngine(t *testing.T) {
 		t.Fatal("WireEngine did not sink the main engine into the cron manager — the fire never landed")
 	}
 	waitIdle(t, eng)
+}
+
+// TestCronRegistration_SessionExistsWiring pins the CreateTools wiring of the
+// orphan-sweep oracle: with a real projectspace ShortStore injected, a task
+// whose owner session row is gone is swept on the owner-online transition,
+// while a task owned by a live session row survives.
+func TestCronRegistration_SessionExistsWiring(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	wd := t.TempDir()
+
+	store, err := short.NewStore(filepath.Join(t.TempDir(), "sessions.db"))
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	live, err := store.CreateSessionWithEngine(project.Dir(wd), "test-model", "main")
+	if err != nil {
+		t.Fatalf("CreateSessionWithEngine: %v", err)
+	}
+
+	tl := cronTestTaskList(t)
+	deps := SharedDeps{WorkingDir: wd, ShortStore: store}
+	refs := CreateTools(deps, tl)
+	t.Cleanup(refs.Cron.Stop)
+
+	// Recurring shapes: the sweep (not missed catch-up, not a fire) is the
+	// only force that can remove them from the file.
+	if err := cronpkg.StoreFor(refs.Cron.Dir()).Write([]cronpkg.Task{
+		{ID: "swir0001", Cron: "0 9 * * *", Prompt: "live owner", CreatedAt: time.Now().UnixMilli(), Recurring: true, OwnerSessionID: live.SessionID}, // REAL-TIME: reload anchor
+		{ID: "swir0002", Cron: "0 9 * * *", Prompt: "deleted owner", CreatedAt: time.Now().UnixMilli(), Recurring: true, OwnerSessionID: "deleted-sess"},
+	}); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+
+	eng, engMgr, _, _ := newCronEngine(t, t.TempDir())
+	engMgr.Stop()
+	WireEngine(eng, refs, nil)
+	if !refs.Cron.Running() {
+		t.Fatal("WireEngine did not auto-start the scheduler despite durable tasks")
+	}
+	eng.SetSessionID(live.SessionID)
+
+	// The sweep runs on the owner-online transition: the first tick that sees
+	// the non-empty session.
+	deadline := time.Now().Add(5 * time.Second) // REAL-TIME: 1s ticker
+	for time.Now().Before(deadline) {
+		tasks := cronpkg.StoreFor(refs.Cron.Dir()).Read()
+		if len(tasks) == 1 && tasks[0].ID == "swir0001" {
+			break
+		}
+		time.Sleep(10 * time.Millisecond) // REAL-TIME
+	}
+	tasks := cronpkg.StoreFor(refs.Cron.Dir()).Read()
+	if len(tasks) != 1 || tasks[0].ID != "swir0001" || tasks[0].Prompt != "live owner" {
+		t.Fatalf("after owner-online sweep file = %+v, want only swir0001 (live session row)", tasks)
+	}
+	eng.SetToolRefs(ToolRefs{Cron: refs.Cron})
+	eng.Close()
+	if refs.Cron.Running() {
+		t.Error("engine Close left the scheduler running")
+	}
 }

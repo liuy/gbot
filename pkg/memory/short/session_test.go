@@ -1,6 +1,7 @@
 package short
 
 import (
+	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -1175,3 +1176,65 @@ func TestListSessionsByEngine_FiltersByEngineID(t *testing.T) {
 // Ensure time import is used (referenced indirectly above for tests using timestamps).
 var _ = time.Now
 var _ = filepath.Join
+
+// TestSessionExists covers the orphan-sweep oracle contract: (true, nil) for a
+// present row, (false, nil) for absence (including degenerate input), and
+// (false, err) — never (true, err) or not-found-shaped errors — when the query
+// itself fails, so callers can distinguish "gone" from "uncertain".
+func TestSessionExists(t *testing.T) {
+	store, cleanup := testStore(t)
+	defer cleanup()
+
+	sess, err := store.CreateSessionWithEngine("/proj", "test-model", "main")
+	if err != nil {
+		t.Fatalf("CreateSessionWithEngine: %v", err)
+	}
+
+	exists, err := store.SessionExists(sess.SessionID)
+	if err != nil {
+		t.Fatalf("SessionExists(existing): %v", err)
+	}
+	if !exists {
+		t.Fatalf("SessionExists(existing) = false, want true")
+	}
+
+	exists, err = store.SessionExists("no-such-session")
+	if err != nil {
+		t.Fatalf("SessionExists(missing): %v", err)
+	}
+	if exists {
+		t.Fatalf("SessionExists(missing) = true, want false")
+	}
+
+	exists, err = store.SessionExists("")
+	if err != nil {
+		t.Fatalf("SessionExists(empty id): %v", err)
+	}
+	if exists {
+		t.Fatalf("SessionExists(empty id) = true, want false")
+	}
+
+	// Query failure on a closed store: must surface as an error, not as a
+	// silent "no row" — a false negative here would delete live tasks.
+	if err := store.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	exists, err = store.SessionExists(sess.SessionID)
+	if err == nil {
+		t.Fatalf("SessionExists(closed store) err = nil, want query error")
+	}
+	if exists {
+		t.Fatalf("SessionExists(closed store) = true, want false")
+	}
+	if strings.Contains(err.Error(), "not found") {
+		t.Fatalf("SessionExists(closed store) err = not-found shape %q, want query failure", err)
+	}
+	// The wrap keeps the driver error reachable (errors.Is chains) and the
+	// oracle context in the message.
+	if !strings.Contains(err.Error(), "query session exists") {
+		t.Errorf("SessionExists(closed store) err = %q, want the oracle context prefix", err)
+	}
+	if errors.Unwrap(err) == nil {
+		t.Errorf("SessionExists error must wrap the driver error, got %v (unwrappable)", err)
+	}
+}

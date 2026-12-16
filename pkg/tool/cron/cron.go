@@ -5,6 +5,7 @@ package cron
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -87,7 +88,7 @@ var cronToolSchema = json.RawMessage(`{
     "durable": {
       "type": "boolean",
       "default": false,
-      "description": "true = persist to this project's gbot projectspace and survive restarts. false (default) = in-memory only, dies when this gbot session ends. Use true only when the user asks the task to survive across sessions."
+      "description": "true = persist to this project's gbot projectspace, survive restarts, and fire only in the session that created it. false (default) = in-memory only, dies when this gbot session ends. Use true only when the user asks the task to survive across sessions."
     },
     "id": {
       "type": "string",
@@ -161,8 +162,9 @@ func New(m *Manager) tool.Tool {
 }
 
 // executeCronCall dispatches on the action enum. Create validation order
-// mirrors CC's validateInput: parse → no-match → MAX_JOBS → durable-reject
-// (the reject surfaces verbatim from Manager.Create).
+// mirrors CC's validateInput: parse → no-match → MAX_JOBS (file-level count,
+// unfiltered) → durable-reject (the reject surfaces verbatim from
+// Manager.Create).
 func executeCronCall(m *Manager, input json.RawMessage) (*tool.ToolResult, error) {
 	var in Input
 	if err := json.Unmarshal(input, &in); err != nil {
@@ -185,7 +187,7 @@ func executeCronCall(m *Manager, input json.RawMessage) (*tool.ToolResult, error
 		if _, ok := NextCronRunMs(in.Cron, m.now().UnixMilli()); !ok {
 			return nil, fmt.Errorf("Cron expression '%s' does not match any calendar date in the next year.", in.Cron)
 		}
-		if len(m.List()) >= MaxJobs {
+		if m.CountAll() >= MaxJobs {
 			return nil, fmt.Errorf("Too many scheduled jobs (max %d). Cancel one first.", MaxJobs)
 		}
 		recurring := in.Recurring == nil || *in.Recurring
@@ -220,17 +222,13 @@ func executeCronCall(m *Manager, input json.RawMessage) (*tool.ToolResult, error
 		if in.ID == "" {
 			return nil, fmt.Errorf(`action "delete" requires id`)
 		}
-		found := false
-		for _, t := range m.List() {
-			if t.ID == in.ID {
-				found = true
-				break
-			}
-		}
-		if !found {
-			return nil, fmt.Errorf("No scheduled job with id '%s'", in.ID)
-		}
 		if err := m.Delete(in.ID); err != nil {
+			switch {
+			case errors.Is(err, ErrTaskNotOwner):
+				return nil, fmt.Errorf("Cannot delete cron job '%s': owned by another session", in.ID)
+			case errors.Is(err, ErrTaskUnknown):
+				return nil, fmt.Errorf("No scheduled job with id '%s'", in.ID)
+			}
 			return nil, err
 		}
 		return &tool.ToolResult{Data: &CronOutput{Delete: &DeleteResult{ID: in.ID}}}, nil

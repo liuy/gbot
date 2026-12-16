@@ -16,6 +16,7 @@ func newTestTool(t *testing.T) (tool.Tool, *Manager) {
 	t.Helper()
 	pinLocalCST(t)
 	m := NewManager(t.TempDir())
+	m.SetSink(&fakeSink{session: "tool-sess"})
 	// Tool-level creates start the scheduler; stop it or the leaked ticker
 	// races the time.Local restore under -race.
 	t.Cleanup(m.Stop)
@@ -117,11 +118,13 @@ func TestCronCreateValidation(t *testing.T) {
 		t.Errorf("no-match error = %v", err)
 	}
 
-	// MAX_JOBS: 50 existing (49 file + 1 session) blocks create.
+	// MAX_JOBS: 50 existing (49 file + 1 session) blocks create. The file
+	// seeds are foreign on purpose: the cap counts the whole file, not the
+	// visible set.
 	tl2, m := newTestTool(t)
 	base := time.Date(2026, 11, 11, 9, 0, 0, 0, time.Local).UnixMilli()
 	for i := range 49 {
-		if err := m.store.Add(Task{ID: fmt.Sprintf("seed%04d", i), Cron: "0 9 * * *", Prompt: "p", CreatedAt: base, Recurring: true}); err != nil {
+		if err := m.store.Add(Task{ID: fmt.Sprintf("seed%04d", i), Cron: "0 9 * * *", Prompt: "p", CreatedAt: base, Recurring: true, OwnerSessionID: "owner-b"}); err != nil {
 			t.Fatalf("seed: %v", err)
 		}
 	}
@@ -136,7 +139,7 @@ func TestCronCreateValidation(t *testing.T) {
 	// 49 total (48 file + 1 session) still succeeds.
 	tl3, m3 := newTestTool(t)
 	for i := range 48 {
-		if err := m3.store.Add(Task{ID: fmt.Sprintf("fit%04d", i), Cron: "0 9 * * *", Prompt: "p", CreatedAt: base, Recurring: true}); err != nil {
+		if err := m3.store.Add(Task{ID: fmt.Sprintf("fit%04d", i), Cron: "0 9 * * *", Prompt: "p", CreatedAt: base, Recurring: true, OwnerSessionID: "owner-b"}); err != nil {
 			t.Fatalf("seed: %v", err)
 		}
 	}
@@ -216,7 +219,7 @@ func TestCronList(t *testing.T) {
 		t.Errorf("empty list wire = %q", got)
 	}
 	// Seeded: 1 durable recurring + 1 session one-shot.
-	if err := m.store.Add(Task{ID: "dura0001", Cron: "0 9 * * 1-5", Prompt: "standup", CreatedAt: 1000, Recurring: true}); err != nil {
+	if err := m.store.Add(Task{ID: "dura0001", Cron: "0 9 * * 1-5", Prompt: "standup", CreatedAt: 1000, Recurring: true, OwnerSessionID: "tool-sess"}); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
 	if _, err := m.Create("30 14 * * *", "lunch walk", false, false); err != nil {
@@ -328,6 +331,73 @@ func TestCronDelete(t *testing.T) {
 	_, err = tl.Call(context.Background(), json.RawMessage(`{"action":"delete","id":"nosuch00"}`), nil)
 	if err == nil || err.Error() != "No scheduled job with id 'nosuch00'" {
 		t.Errorf("unknown id error = %v", err)
+	}
+}
+
+// TestCronDeleteNotOwnerMessage pins the tool-layer mapping of the delete
+// sentinel: a foreign-owned task reads as an ownership rejection, not as
+// "unknown" (CC CronDeleteTool two-stage reject).
+func TestCronDeleteNotOwnerMessage(t *testing.T) {
+	tl, m := newTestTool(t)
+	if err := m.store.Add(Task{ID: "frgn0001", Cron: "0 9 * * *", Prompt: "p", CreatedAt: 1000, Recurring: true, OwnerSessionID: "other"}); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	_, err := tl.Call(context.Background(), json.RawMessage(`{"action":"delete","id":"frgn0001"}`), nil)
+	if err == nil || err.Error() != "Cannot delete cron job 'frgn0001': owned by another session" {
+		t.Fatalf("foreign delete error = %v, want the ownership message", err)
+	}
+	if !m.store.HasTasks() {
+		t.Fatal("foreign delete removed the task from the file")
+	}
+}
+
+// TestCronCreateMaxJobsCountsWholeFile pins the divergence between the
+// MAX_JOBS gate (file-level, unfiltered — CC listAllCronTasks semantics) and
+// List (owner-filtered): 50 invisible foreign tasks still block a create.
+func TestCronCreateMaxJobsCountsWholeFile(t *testing.T) {
+	tl, m := newTestTool(t) // non-main manager, sink session "tool-sess"
+	base := time.Date(2026, 11, 11, 9, 0, 0, 0, time.Local).UnixMilli()
+	for i := range 50 {
+		if err := m.store.Add(Task{ID: fmt.Sprintf("frgn%04d", i), Cron: "0 9 * * *", Prompt: "foreign", CreatedAt: base, Recurring: true, OwnerSessionID: "owner-b"}); err != nil {
+			t.Fatalf("seed: %v", err)
+		}
+	}
+	_, err := tl.Call(context.Background(), json.RawMessage(`{"action":"create","cron":"0 9 * * *","prompt":"one too many"}`), nil)
+	if err == nil || err.Error() != "Too many scheduled jobs (max 50). Cancel one first." {
+		t.Fatalf("max jobs error = %v, want the file-level cap", err)
+	}
+	if visible := len(m.List()); visible != 0 {
+		t.Fatalf("List = %d tasks, want 0 visible (50 foreign + non-main)", visible)
+	}
+
+	// Boundary control: 49 foreign tasks leave room for one more.
+	tl2, m2 := newTestTool(t)
+	for i := range 49 {
+		if err := m2.store.Add(Task{ID: fmt.Sprintf("frgn%04d", i), Cron: "0 9 * * *", Prompt: "foreign", CreatedAt: base, Recurring: true, OwnerSessionID: "owner-b"}); err != nil {
+			t.Fatalf("seed: %v", err)
+		}
+	}
+	if _, err := tl2.Call(context.Background(), json.RawMessage(`{"action":"create","cron":"0 9 * * *","prompt":"fits"}`), nil); err != nil {
+		t.Fatalf("create at 49 foreign jobs failed: %v", err)
+	}
+	if got := len(m2.List()); got != 1 {
+		t.Fatalf("List after create = %d, want 1 (the created session task)", got)
+	}
+}
+
+// TestCronCreateDurableNoSinkError surfaces the wiring-bug error through the
+// tool layer: a durable create before the sink's session exists fails loudly.
+func TestCronCreateDurableNoSinkError(t *testing.T) {
+	pinLocalCST(t)
+	m := NewManager(t.TempDir())
+	t.Cleanup(m.Stop)
+	tl := New(m)
+	_, err := tl.Call(context.Background(), json.RawMessage(`{"action":"create","cron":"0 9 * * *","prompt":"p","durable":true}`), nil)
+	if err == nil || !strings.Contains(err.Error(), "needs an owner session") {
+		t.Fatalf("sinkless durable create = %v, want the owner-session error", err)
+	}
+	if m.store.HasTasks() {
+		t.Fatal("file residue after the failed durable create")
 	}
 }
 
