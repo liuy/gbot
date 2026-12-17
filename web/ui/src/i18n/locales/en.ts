@@ -164,6 +164,7 @@ export const dict = {
   sidebarGameChess: 'Chinese Chess',
   sidebarClearArtifacts: 'Clear all artifacts',
   sidebarRefreshArtifacts: 'Refresh artifacts',
+  sidebarArtifactActions: 'More actions',
   sidebarSettings: 'Settings',
   sidebarNoArtifacts: 'No artifacts yet',
   histSearch: 'Search...',

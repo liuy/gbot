@@ -132,6 +132,83 @@ describe('createSidebar', () => {
     btn.dispatchEvent(new MouseEvent('click', { bubbles: true }))
     expect(handler).not.toHaveBeenCalled()
   })
+  function pinFinePointer(): () => void {
+    // jsdom's matchMedia never matches — pin pointer:fine for the desktop
+    // (kebab menu) form factor and restore after.
+    const orig = window.matchMedia
+    window.matchMedia = ((q: string) => ({
+      matches: q === '(pointer: fine)',
+      media: q,
+      onchange: null,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      addListener: () => {},
+      dispatchEvent: () => false,
+    })) as unknown as typeof matchMedia
+    return () => { window.matchMedia = orig }
+  }
+  it('artifact actions collapse into a kebab menu: closed by default, opens on click, outside click closes', () => {
+    const restore = pinFinePointer()
+    try { return kebabTestBody() } finally { restore() }
+  })
+  function kebabTestBody(): void {
+    const { sidebar } = setup()
+    const more = sidebar.root.querySelector('[data-artifacts-menu]') as HTMLElement
+    expect(more).not.toBeNull()
+    const menu = sidebar.root.querySelector('[data-artifacts-actions-menu]') as HTMLElement
+    expect(menu).not.toBeNull()
+    // Refresh and clear live inside the menu now — the header row keeps one
+    // quiet kebab instead of two pinned buttons (danger action demoted).
+    expect(menu.querySelector('[data-refresh-artifacts]')).not.toBeNull()
+    expect(menu.querySelector('[data-clear-artifacts]')).not.toBeNull()
+    // Surface class and hit-box class are literal pins: losing either breaks
+    // the popover look (CSS hook) or the 38px touch floor without going red.
+    expect(menu.classList.contains('artifacts-menu')).toBe(true)
+    expect(more.className).toContain('p-3 -m-3')
+    expect(menu.classList.contains('open')).toBe(false)
+    more.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    expect(menu.classList.contains('open')).toBe(true)
+    document.body.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    expect(menu.classList.contains('open')).toBe(false)
+  }
+  it('desktop: picking refresh from the kebab closes the menu', () => {
+    const restore = pinFinePointer()
+    try {
+      const { sidebar } = setup()
+      const more = sidebar.root.querySelector('[data-artifacts-menu]') as HTMLElement
+      const menu = sidebar.root.querySelector('[data-artifacts-actions-menu]') as HTMLElement
+      more.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+      expect(menu.classList.contains('open')).toBe(true)
+      const refresh = menu.querySelector('[data-refresh-artifacts]') as HTMLElement
+      refresh.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+      expect(menu.classList.contains('open')).toBe(false)
+    } finally {
+      restore()
+    }
+  })
+  it('stale artifacts-menu listener removes itself once the sidebar is replaced', () => {
+    const restore = pinFinePointer()
+    try {
+      const { sidebar } = setup()
+      const menu = sidebar.root.querySelector('[data-artifacts-actions-menu]') as HTMLElement
+      const rmSpy = vi.spyOn(document, 'removeEventListener')
+      menu.remove()
+      document.body.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+      expect(rmSpy).toHaveBeenCalledWith('click', expect.any(Function))
+      rmSpy.mockRestore()
+    } finally {
+      restore()
+    }
+  })
+  it('touch devices keep the two pinned artifact buttons (no kebab)', () => {
+    // jsdom matchMedia never matches pointer:fine — the default form factor
+    // here IS the phone. The kebab must not exist there.
+    const { sidebar } = setup()
+    expect(sidebar.root.querySelector('[data-artifacts-menu]')).toBeNull()
+    expect(sidebar.root.querySelector('[data-refresh-artifacts]')).not.toBeNull()
+    expect(sidebar.root.querySelector('[data-clear-artifacts]')).not.toBeNull()
+    expect(sidebar.root.querySelector('[data-artifacts-actions-menu]')).toBeNull()
+  })
   it('header-scale action icons all render at 14px (L5)', () => {
     const { sidebar } = setup()
     // One size for every action icon beside a section header: the ＋

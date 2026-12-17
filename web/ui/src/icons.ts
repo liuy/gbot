@@ -38,6 +38,7 @@ export type IconName =
   | 'door-exit'
   | 'download'
   | 'trash'
+  | 'more'
   | 'pencil'
   | 'rotate-cw'
   | 'mic'
@@ -264,6 +265,10 @@ const ICONS: Record<IconName, IconDef> = {
     path: '<path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><path d="M10 11v6"/><path d="M14 11v6"/>',
     variant: 'outline',
     defaultStrokeWidth: 2,
+  },
+  more: {
+    path: '<circle cx="12" cy="5" r="1.9"/><circle cx="12" cy="12" r="1.9"/><circle cx="12" cy="19" r="1.9"/>',
+    variant: 'solid',
   },
   pencil: {
     // lucide pencil — the engine picker footer's rename tool (prototype

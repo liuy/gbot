@@ -58,6 +58,20 @@ describe('sidebar i18n', () => {
     expect(sidebar.root.querySelector('[data-new-session]')?.getAttribute('aria-label')).toBe('新建会话')
     expect(sidebar.root.querySelector('[data-settings-btn]')?.getAttribute('aria-label')).toBe('设置')
     expect(sidebar.root.querySelector('[data-clear-artifacts]')?.getAttribute('aria-label')).toBe('清空全部 Artifacts')
+    // Desktop form factor adds the kebab with its own zh label.
+    const orig = window.matchMedia
+    window.matchMedia = ((q: string) => ({
+      matches: q === '(pointer: fine)',
+      media: q,
+      onchange: null,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      addListener: () => {},
+      dispatchEvent: () => false,
+    })) as unknown as typeof matchMedia
+    const desktop = mountSidebar()
+    window.matchMedia = orig
+    expect(desktop.root.querySelector('[data-artifacts-menu]')?.getAttribute('aria-label')).toBe('更多操作')
   })
 
   it('empty artifacts state renders in Chinese when pinned zh', () => {

@@ -139,6 +139,7 @@ export const dict: Dict = {
   sidebarGameChess: '中國象棋',
   sidebarClearArtifacts: '清除全部 Artifacts',
   sidebarRefreshArtifacts: '重新整理 Artifacts',
+  sidebarArtifactActions: '更多操作',
   sidebarSettings: '設定',
   sidebarNoArtifacts: '尚無 Artifacts',
   histSearch: '搜尋…',
