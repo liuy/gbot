@@ -100,6 +100,10 @@ func main() {
 
 	inst, err := app.Start(opts)
 	if err != nil {
+		// slog is file-directed by the time Start fails, so a plain stderr
+		// print is the only thing a TUI user sees — e.g. the pid guard's
+		// "another gbot instance is already running" on a held directory.
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		slog.Error("startup fatal", "error", err)
 		os.Exit(1)
 	}

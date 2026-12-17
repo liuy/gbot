@@ -60,7 +60,14 @@ func isProcessAlive(pid int) bool {
 // dead process — i.e. the lock is free. The error keeps the historical
 // "already running" wording for a holder that outlives the window (a real
 // second instance, as opposed to our own dying predecessor).
+//
+// The wait window is for the Android app's supervised respawn only: it stops
+// the old daemon and respawns immediately, so the new process must wait out
+// the dying predecessor (an instant failure once left the phone daemon-less
+// for minutes). Every other start — a manual ./gbot against a live daemon —
+// has no dying predecessor to wait for and fails fast instead.
 func waitForPIDRelease(pidPath string) error {
+	wait := supervisedMode()
 	deadline := time.Now().Add(pidWaitTotal)
 	for {
 		data, readErr := os.ReadFile(pidPath)
@@ -71,7 +78,7 @@ func waitForPIDRelease(pidPath string) error {
 		if parseErr != nil || !isProcessAlive(existing) {
 			return nil // stale or garbage: lock free
 		}
-		if !time.Now().Before(deadline) {
+		if !wait || !time.Now().Before(deadline) {
 			return fmt.Errorf("another gbot instance is already running (PID %d)", existing)
 		}
 		time.Sleep(pidWaitStep)

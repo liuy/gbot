@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/liuy/gbot/pkg/project"
@@ -63,6 +64,31 @@ func TestAcquirePID_StalePID(t *testing.T) {
 	}
 }
 
+func TestAcquirePID_ManualStartFailsFastOnLiveHolder(t *testing.T) {
+	// A manual ./gbot against a live daemon is not a respawn race: fail
+	// immediately instead of waiting out the supervised grace window.
+	synctest.Test(t, func(t *testing.T) {
+		projectDir := t.TempDir()
+		pidPath := project.PIDFile(projectDir)
+		oldTotal, oldStep := pidWaitTotal, pidWaitStep
+		pidWaitTotal, pidWaitStep = 5*time.Second, 100*time.Millisecond
+		defer func() { pidWaitTotal, pidWaitStep = oldTotal, oldStep }()
+		if err := os.WriteFile(pidPath, []byte(strconv.Itoa(os.Getpid())), 0644); err != nil {
+			t.Fatal(err)
+		}
+		before := time.Now()
+		_, err := acquirePID(projectDir, false)
+		elapsed := time.Since(before)
+		if err == nil || !strings.Contains(err.Error(), "already running") {
+			t.Fatalf("expected 'already running' error, got: %v", err)
+		}
+		// Fake clock: any sleep would advance elapsed (or deadlock the single
+		// bubble goroutine) — zero means we never waited.
+		if elapsed != 0 {
+			t.Errorf("manual start should fail fast without waiting, elapsed %v", elapsed)
+		}
+	})
+}
 func TestAcquirePID_LivePID(t *testing.T) {
 	projectDir := t.TempDir()
 	pidPath := project.PIDFile(projectDir)
@@ -91,6 +117,8 @@ func TestAcquirePID_LivePID(t *testing.T) {
 // moment) instead of failing — that race once left the phone daemon-less
 // for minutes. Simulate with a real short-lived child process.
 func TestAcquirePID_WaitsOutDyingPredecessor(t *testing.T) {
+	// The wait window exists for the Android app's supervised respawn.
+	t.Setenv("GBOT_SUPERVISED", "1")
 	projectDir := t.TempDir()
 
 	cmd := exec.Command("sleep", "0.4")
