@@ -33,15 +33,13 @@ func writeProtocolModule(t *testing.T, name, body string) plugins.ProtocolModule
 
 func TestWireTransportLoadsProtocolModules(t *testing.T) {
 	mod := writeProtocolModule(t, "browser", `var ch = host.channel('browser'); ch.onMessage(function(m){ ch.send(m) })`)
-	hub, runners := wireTransport(&plugins.LoadedPlugins{Protocols: []plugins.ProtocolModule{mod}})
+	hub, reg := wireTransport(&plugins.LoadedPlugins{Protocols: []plugins.ProtocolModule{mod}})
 	t.Cleanup(func() {
-		for _, r := range runners {
-			r.Close()
-		}
+		reg.ShutdownAll()
 		hub.Close()
 	})
-	if len(runners) != 1 {
-		t.Fatalf("runners = %d, want 1", len(runners))
+	if reg.Len() != 1 {
+		t.Fatalf("runners = %d, want 1", reg.Len())
 	}
 	if !hub.Connected("browser") {
 		t.Fatal("loaded module must register its provider")
@@ -53,15 +51,13 @@ func TestWireTransportBadModuleDegradesPerPlugin(t *testing.T) {
 	good := writeProtocolModule(t, "good", `host.log('up')`)
 	bad := writeProtocolModule(t, "bad", `throw new Error('boom')`)
 	missing := plugins.ProtocolModule{Plugin: "missing", RootPath: t.TempDir(), Path: filepath.Join(t.TempDir(), "nope.js")}
-	hub, runners := wireTransport(&plugins.LoadedPlugins{Protocols: []plugins.ProtocolModule{good, bad, missing}})
+	hub, reg := wireTransport(&plugins.LoadedPlugins{Protocols: []plugins.ProtocolModule{good, bad, missing}})
 	t.Cleanup(func() {
-		for _, r := range runners {
-			r.Close()
-		}
+		reg.ShutdownAll()
 		hub.Close()
 	})
-	if len(runners) != 1 {
-		t.Fatalf("runners = %d, want only the good module", len(runners))
+	if reg.Len() != 1 {
+		t.Fatalf("runners = %d, want only the good module", reg.Len())
 	}
 	if !hub.Connected("good") || hub.Connected("bad") || hub.Connected("missing") {
 		t.Fatal("only the good plugin may be wired")
@@ -83,10 +79,10 @@ func TestWireTransportBadModuleDegradesPerPlugin(t *testing.T) {
 }
 
 func TestWireTransportNilLoaded(t *testing.T) {
-	hub, runners := wireTransport(nil)
+	hub, reg := wireTransport(nil)
 	defer hub.Close()
-	if len(runners) != 0 {
-		t.Fatalf("runners = %d, want 0", len(runners))
+	if reg == nil || reg.Len() != 0 {
+		t.Fatalf("reg = %v with %d runners, want a live empty registry (Start notifies through it unconditionally)", reg, reg.Len())
 	}
 	if hub.Connected("anything") {
 		t.Fatal("empty hub must report nothing connected")
@@ -156,15 +152,13 @@ func (w *wiringSink) SendJSON([]byte) {}
 func TestWireTransportTwoModules(t *testing.T) {
 	m1 := writeProtocolModule(t, "one", `var ch = host.channel('one')`)
 	m2 := writeProtocolModule(t, "two", `var ch = host.channel('two')`)
-	hub, runners := wireTransport(&plugins.LoadedPlugins{Protocols: []plugins.ProtocolModule{m1, m2}})
+	hub, reg := wireTransport(&plugins.LoadedPlugins{Protocols: []plugins.ProtocolModule{m1, m2}})
 	defer func() {
-		for _, r := range runners {
-			r.Close()
-		}
+		reg.ShutdownAll()
 		hub.Close()
 	}()
-	if len(runners) != 2 {
-		t.Fatalf("runners = %d, want 2", len(runners))
+	if reg.Len() != 2 {
+		t.Fatalf("runners = %d, want 2", reg.Len())
 	}
 	if !hub.Connected("one") || !hub.Connected("two") {
 		t.Fatal("both modules must be wired")
@@ -176,15 +170,13 @@ func TestWireTransportBadModuleFirstStillWiresRest(t *testing.T) {
 	// must not truncate the remaining ones.
 	bad := writeProtocolModule(t, "bad", `throw new Error('boom')`)
 	good := writeProtocolModule(t, "good", `var ch = host.channel('good')`)
-	hub, runners := wireTransport(&plugins.LoadedPlugins{Protocols: []plugins.ProtocolModule{bad, good}})
+	hub, reg := wireTransport(&plugins.LoadedPlugins{Protocols: []plugins.ProtocolModule{bad, good}})
 	defer func() {
-		for _, r := range runners {
-			r.Close()
-		}
+		reg.ShutdownAll()
 		hub.Close()
 	}()
-	if len(runners) != 1 {
-		t.Fatalf("runners = %d, want 1 (bad skipped, good wired)", len(runners))
+	if reg.Len() != 1 {
+		t.Fatalf("runners = %d, want 1 (bad skipped, good wired)", reg.Len())
 	}
 	if !hub.Connected("good") {
 		t.Fatal("good module must stay wired after a bad one")

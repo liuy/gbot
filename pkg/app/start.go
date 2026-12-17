@@ -230,7 +230,7 @@ func Start(opts Options) (*Instance, error) {
 	// Transport wiring loads plugin protocol modules into the JS host and
 	// registers them with the hub. On per-module failure the daemon
 	// continues without that plugin's live channels.
-	transportHub, protocolRunners := wireTransport(loadedPlugins)
+	transportHub, protocolReg := wireTransport(loadedPlugins)
 	if loadedPlugins != nil && len(loadedPlugins.ReplScripts) > 0 {
 		scripts := make([]repl.ReplScript, 0, len(loadedPlugins.ReplScripts))
 		for _, ps := range loadedPlugins.ReplScripts {
@@ -671,7 +671,7 @@ func Start(opts Options) (*Instance, error) {
 	// Managed plugin services: wired here because it needs the holder (the
 	// late MCP registration swaps into it) and must precede the orchestrator,
 	// whose reload re-reconciles after every apply.
-	svcMgr := wireServices(serviceRunner(), holder, protocolRunners, workingDir, plugins.ManagerOpts{})
+	svcMgr := wireServices(serviceRunner(), holder, protocolReg, workingDir, plugins.ManagerOpts{})
 	// Same seam as mcpExitClose below: the signal path's os.Exit skips Cleanup.
 	servicesExitClose.Store(svcMgr.Close)
 
@@ -689,6 +689,7 @@ func Start(opts Options) (*Instance, error) {
 		SkillReg:   skillReg,
 		Env:        holder,
 		Services:   svcMgr,
+		Protocols:  protocolReg,
 		LSPReg:     lspReg,
 		ShortStore: store,
 		Sources:    srcTracker,
@@ -987,7 +988,7 @@ func Start(opts Options) (*Instance, error) {
 		Reloader:           orch,
 		EnvHolder:          holder,
 		TransportHub:       transportHub,
-		ProtocolRunners:    protocolRunners,
+		Protocols:          protocolReg,
 		Services:           svcMgr,
 		CuaShutdown:        cuaShutdown,
 	}, nil

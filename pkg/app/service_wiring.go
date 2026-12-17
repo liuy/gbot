@@ -55,8 +55,10 @@ type serviceFrame struct {
 // only new engines will see the tools. Nothing here blocks startup: the
 // startup reconcile is reconcileAllFromDisk, run on its own goroutine. opts
 // carries the Manager's data roots (tests pin theirs; production leaves them
-// empty for the constructor's one-time HOME lookup).
-func wireServices(runner plugins.CommandRunner, holder *reload.EnvHolder, runners []*plugins.ProtocolRunner, workingDir string, opts plugins.ManagerOpts) *plugins.Manager {
+// empty for the constructor's one-time HOME lookup). The registry carries the
+// state lookup too, so a runner the reload boots later answers
+// host.serviceState like the startup ones.
+func wireServices(runner plugins.CommandRunner, holder *reload.EnvHolder, reg *plugins.ProtocolRegistry, workingDir string, opts plugins.ManagerOpts) *plugins.Manager {
 	mgr := plugins.NewServiceManager(runner, opts)
 	mgr.OnState(func(plugin string, st plugins.ServiceState) {
 		var late bool
@@ -71,15 +73,9 @@ func wireServices(runner plugins.CommandRunner, holder *reload.EnvHolder, runner
 			slog.Warn("plugins: service frame encode", "plugin", plugin, "error", err)
 			return
 		}
-		for _, r := range runners {
-			if r.Plugin == plugin {
-				r.Notify(string(frame))
-			}
-		}
+		reg.Notify(plugin, string(frame))
 	})
-	for _, r := range runners {
-		r.SetServiceStateFn(mgr.State)
-	}
+	reg.SetServiceStateFn(mgr.State)
 	return mgr
 }
 

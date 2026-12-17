@@ -66,6 +66,7 @@ type servicesEnv struct {
 	root      string
 	wd        string
 	hub       *transport.Hub
+	reg       *plugins.ProtocolRegistry
 	runner    *plugins.ProtocolRunner
 	sink      *wiringSink
 	id        uint8
@@ -89,7 +90,8 @@ func newServicesEnv(t *testing.T, env *reload.Env, mode string) *servicesEnv {
 	root := filepath.Join(home, ".gbot", "plugins", "apps")
 	writeServicesFiles(t, root, map[string]string{"plugin.json": servicesManifest(mode), "protocol.js": servicesProtocolBody})
 	hub := transport.New()
-	runner, err := plugins.LoadProtocol(plugins.ProtocolModule{Plugin: "apps", RootPath: root, Path: filepath.Join(root, "protocol.js")}, hub)
+	reg := plugins.NewProtocolRegistry(hub)
+	runner, err := reg.Boot(plugins.ProtocolModule{Plugin: "apps", RootPath: root, Path: filepath.Join(root, "protocol.js")})
 	if err != nil {
 		hub.Close()
 		t.Fatal(err)
@@ -97,7 +99,7 @@ func newServicesEnv(t *testing.T, env *reload.Env, mode string) *servicesEnv {
 	sink := &wiringSink{}
 	id, err := hub.OpenChannel(sink, "apps")
 	if err != nil {
-		runner.Close()
+		reg.ShutdownAll()
 		hub.Close()
 		t.Fatal(err)
 	}
@@ -105,13 +107,13 @@ func newServicesEnv(t *testing.T, env *reload.Env, mode string) *servicesEnv {
 	installFakeBinary(t, binDir, "oc-fake")
 	// The fake writes its state beside its own binary.
 	statePath := filepath.Join(binDir, "state.json")
-	e := &servicesEnv{home: home, root: root, wd: t.TempDir(), hub: hub, runner: runner, sink: sink, id: id,
+	e := &servicesEnv{home: home, root: root, wd: t.TempDir(), hub: hub, reg: reg, runner: runner, sink: sink, id: id,
 		holder: reload.NewEnvHolder(env), statePath: statePath}
 	t.Cleanup(func() {
 		if e.mgr != nil {
 			e.mgr.Close()
 		}
-		runner.Close()
+		reg.ShutdownAll()
 		hub.Close()
 	})
 	// The roots pin the Manager's writes to this env's HOME: the drain
@@ -121,7 +123,7 @@ func newServicesEnv(t *testing.T, env *reload.Env, mode string) *servicesEnv {
 	opts := plugins.ManagerOpts{
 		DataDir: filepath.Join(home, ".gbot", "plugins", "data"),
 	}
-	e.mgr = wireServices(serviceRunner(), e.holder, []*plugins.ProtocolRunner{runner}, e.wd, opts)
+	e.mgr = wireServices(serviceRunner(), e.holder, reg, e.wd, opts)
 	return e
 }
 

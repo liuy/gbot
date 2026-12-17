@@ -113,17 +113,17 @@ func drainedClient(t *testing.T, reg *lsp.Registry, name, root string, spec lsp.
 
 func TestCleanup_ClosesProtocolRunners(t *testing.T) {
 	mod := writeProtocolModule(t, "cam", `var ch = host.channel('cam')`)
-	hub, runners := wireTransport(&plugins.LoadedPlugins{Protocols: []plugins.ProtocolModule{mod}})
+	hub, reg := wireTransport(&plugins.LoadedPlugins{Protocols: []plugins.ProtocolModule{mod}})
 	defer hub.Close()
-	if len(runners) != 1 || !hub.Connected("cam") {
+	if reg.Len() != 1 || !hub.Connected("cam") {
 		t.Fatal("setup: runner must be wired")
 	}
 	// Hub deliberately NOT in the Instance: the only path that can
-	// unregister "cam" is the runner's own Close.
-	inst := &Instance{ProtocolRunners: runners}
+	// unregister "cam" is the registry's own ShutdownAll.
+	inst := &Instance{Protocols: reg}
 	inst.Cleanup()
 	if hub.Connected("cam") {
-		t.Fatal("Cleanup must close protocol runners (unregister from the hub)")
+		t.Fatal("Cleanup must shut the registry down (unregister cam from the hub)")
 	}
 }
 

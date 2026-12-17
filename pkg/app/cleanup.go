@@ -47,10 +47,11 @@ func (inst *Instance) Cleanup() {
 		inst.Services.Close()
 	}
 	// Protocol modules next: they hold hub registrations and dialed
-	// connections whose teardown the hub then observes. Both are nil when
-	// no plugin declared a protocol.
-	for _, r := range inst.ProtocolRunners {
-		r.Close()
+	// connections whose teardown the hub then observes. The registry is never
+	// nil after Start (wireTransport returns it unconditionally), so an
+	// install without protocol plugins just shuts down an empty map here.
+	if inst.Protocols != nil {
+		inst.Protocols.ShutdownAll()
 	}
 	if inst.TransportHub != nil {
 		inst.TransportHub.Close()

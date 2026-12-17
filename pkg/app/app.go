@@ -60,12 +60,12 @@ type Instance struct {
 	// swap seam the engine factory and refresh closures read at call time.
 	Reloader  *reload.Orchestrator
 	EnvHolder *reload.EnvHolder
-	// TransportHub is the plugin stream transport; ProtocolRuners are the
-	// plugin protocol modules loaded into the daemon's JS host on top of
-	// it. Both nil when nothing declared a protocol (plugins then run
-	// without live channels).
-	TransportHub    *transport.Hub
-	ProtocolRunners []*plugins.ProtocolRunner
+	// TransportHub is the plugin stream transport; Protocols owns the plugin
+	// protocol runners loaded into the daemon's JS host on top of it — the
+	// reload reconciles them (disabled plugins close, re-enabled ones boot)
+	// and Cleanup shuts them all down.
+	TransportHub *transport.Hub
+	Protocols    *plugins.ProtocolRegistry
 	// Services manages the plugins' declared processes; nil never
 	// happens in production, tests build Instances without it. Cleanup closes
 	// it: the processes are stopped and the listeners and drain released.

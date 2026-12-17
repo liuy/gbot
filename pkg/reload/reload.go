@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -106,6 +107,11 @@ type Deps struct {
 	// Services reconciles the plugins' declared processes after every apply
 	// (disabled/removed plugins are stopped there); nil skips it.
 	Services *plugins.Manager
+	// Protocols reconciles the plugin protocol runners with the applied plugin
+	// set: a plugin absent from pieces (disabled or deleted) closes its runner,
+	// a newly present one boots a fresh VM. nil skips it (tests, protocol-less
+	// installs).
+	Protocols *plugins.ProtocolRegistry
 	// LSPReg/ShortStore are the process-lifetime singletons Start built.
 	// The reload needs them only for the ToolPrompts harvest below: the
 	// tool set a fresh engine would get (recall iff ShortStore != nil, LSP
@@ -403,6 +409,14 @@ func (o *Orchestrator) Reload(ctx context.Context) *Report {
 			break
 		}
 	}
+	// The protocol runners must exist before the service drain starts: a
+	// starting/ready frame the drain emits has to find a live runner (and a
+	// booted runner picks the Manager's State lookup up from the registry).
+	// ReconcileAllAsync only enqueues and spawns the drain goroutine, so this
+	// synchronous call is done before any service work begins.
+	if d.Protocols != nil {
+		d.Protocols.Reconcile(protocolModules(pieces))
+	}
 	if d.Services != nil {
 		d.Services.ReconcileAllAsync(pieces)
 	}
@@ -506,6 +520,21 @@ func (o *Orchestrator) Reload(ctx context.Context) *Report {
 		d.Sources.Install(scanned)
 	}
 	return rep
+}
+
+// protocolModules collects the enabled plugins' protocol declarations from
+// the post-reload pieces; pieces carry a nil Protocol when the plugin
+// declares none (and a piece may have no manifest at all on the tolerant
+// path). Sorted by plugin name for deterministic boot order.
+func protocolModules(pieces []*plugins.PluginPieces) []plugins.ProtocolModule {
+	var mods []plugins.ProtocolModule
+	for _, p := range pieces {
+		if p.Protocol != nil {
+			mods = append(mods, *p.Protocol)
+		}
+	}
+	sort.Slice(mods, func(i, j int) bool { return mods[i].Plugin < mods[j].Plugin })
+	return mods
 }
 
 // abort fills the failure envelope and counts the rows it is given.
