@@ -7643,6 +7643,29 @@ describe('chat mutation kills: dictation and hold-to-talk', () => {
     // Zero-animation send: the stage leaves in one frame at done.
     expect(document.querySelector('.vh-root')).toBeNull()
   })
+  it('dictating over a draft joins into the composer — the draft is never silently sent or dropped', async () => {
+    vi.useFakeTimers()
+    mountWithRoot()
+    dispatch({ type: 'connect_status', connected: true })
+    dispatch({ type: 'config', models: [], current: { provider: 'p', model: 'm' }, stt: true })
+    const ta = document.querySelector('textarea') as HTMLTextAreaElement
+    ta.value = '草稿文字'
+    await holdTalkStart()
+    const sock = sttSocks()[sttSocks().length - 1]
+    sock.dispatch('{"type":"delta","text":"口述"}')
+    document.dispatchEvent(new MouseEvent('pointerup', { bubbles: true, cancelable: true, clientX: 10, clientY: 10 }))
+    await flushMicrotasks()
+    sock.dispatch('{"type":"done","text":"口述补充"}')
+    await flushMicrotasks()
+    await vi.advanceTimersByTimeAsync(32)
+    // Join-into-bar: draft FIRST, dictation appended after it, nothing sent.
+    expect(ta.value.startsWith('草稿文字')).toBe(true)
+    expect(ta.value).toContain('口述补充')
+    expect(ta.value.indexOf('草稿文字')).toBeLessThan(ta.value.indexOf('口述补充'))
+    const timeline = (document.querySelector('.space-y-7') as HTMLElement).textContent ?? ''
+    expect(timeline).not.toContain('口述补充')
+    expect(document.querySelector('.vh-root')).toBeNull()
+  })
 
   it('a release during the start latency never mounts the overlay; the frame is still ptt', async () => {
     vi.useFakeTimers()

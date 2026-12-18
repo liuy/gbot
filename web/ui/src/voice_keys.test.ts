@@ -153,12 +153,20 @@ describe('voice keys', () => {
     expect(pointerEvents).toEqual([{ type: 'pointerup', x: ORIGIN.x, y: ORIGIN.y, id: 27492 }])
   })
 
-  it('a filled textarea or a disabled one means normal typing: no preventDefault, no requestHold', () => {
+  // A filled textarea no longer vetoes the hold: dictation with existing
+  // text degrades to join-into-bar on direct send (chat.ts sendText), so
+  // the key stays unconditional.
+  it('a filled textarea still arms; only a disabled one passes through', () => {
     attach()
     ta.value = 'words'
     const ev = pressKey('keydown', 'AltRight')
-    expect(ev.preventDefault).not.toHaveBeenCalled()
-    expect(requested).toHaveLength(0)
+    expect(ev.preventDefault).toHaveBeenCalled()
+    expect(requested).toHaveLength(1)
+    pressKey('keyup', 'AltRight')
+    ta.disabled = true
+    const disabled = pressKey('keydown', 'AltRight')
+    expect(disabled.preventDefault).not.toHaveBeenCalled()
+    expect(requested).toHaveLength(1)
   })
 
   // Right Alt is THE dictation key: unconditional while the chat textarea

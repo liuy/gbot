@@ -82,12 +82,12 @@ export function attachVoiceKeys(opts: VoiceKeysOpts): { detach(): void } {
   // isConnected: an unmounted composer (test teardown, page tear-down)
   // must not arm — DOM-bound listeners die with the DOM, and this check
   // gives the window-bound ones the same lifetime. Focus is deliberately
-  // NOT checked: right Alt is THE dictation key, unconditional while the
-  // composer is empty — a side-panel button holding focus after a click
-  // must not silently disable it.
+  // NOT checked, and neither is existing text: right Alt is THE dictation
+  // key, unconditional — dictating over a draft degrades to join-into-bar
+  // on direct send (sendText), never a silent draft loss, and the pointer
+  // long-press path never had these gates.
   const keyArms = (): boolean =>
     opts.textarea.isConnected &&
-    opts.textarea.value === '' &&
     !opts.textarea.disabled &&
     opts.canArm()
 

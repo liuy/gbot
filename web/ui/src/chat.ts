@@ -911,16 +911,20 @@ export function createChat(initial: { connected: boolean; nativeStt?: SttDeps })
   const hold = createVoiceHold({
     // Direct-send rides the onSend pipeline so pending attachments (and
     // pasted text) travel with the dictation — the old bare sendUserMessage
-    // silently dropped them. Upload-in-flight degrades to edit-into-bar.
+    // silently dropped them. Upload-in-flight OR an existing draft degrades
+    // to edit-into-bar: direct send carries only the dictation text, so both
+    // would silently lose what is already there — join instead, and the
+    // composer keeps everything for the user to send. Touch, APK and desktop
+    // share this one code path.
     sendText: (t) => {
-      if (inputBar.isUploading()) {
-        inputBar.setInputText(joinSttText(t, inputBar.textarea.value))
+      if (inputBar.isUploading() || inputBar.textarea.value !== '') {
+        inputBar.setInputText(joinSttText(inputBar.textarea.value, t))
         return
       }
       void onSend(t)
     },
     editIntoBar: (t) => {
-      inputBar.setInputText(joinSttText(t, inputBar.textarea.value))
+      inputBar.setInputText(joinSttText(inputBar.textarea.value, t))
       inputBar.textarea.focus() // edit lands for review — caret must be there
     },
     endUtterance: () => inputBar.endSttUtterance(),
