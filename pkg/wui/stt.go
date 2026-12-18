@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -120,6 +121,10 @@ type sttConn struct {
 	// there is no dial step that could leave it nil).
 	rb *sttRolling
 
+	// readLoop-only: how much PCM this connection pushed (close-out log).
+	binFrames int
+	binBytes  int
+
 	// upstream target resolved at start.
 	baseURL string
 	apiKey  string
@@ -137,8 +142,10 @@ func serveSttWS(ws *websocket.Conn) {
 	for {
 		mt, data, err := ws.ReadMessage()
 		if err != nil {
-			// Teardown: cancel aborts the live request; the writer exits via
-			// its ctx.Done branch (nobody closes pcmCh on this path).
+			// One line per utterance: the close reason plus how much audio the
+			// client actually pushed — the difference between "never sent" and
+			// "sent and lost" lives here.
+			slog.Info("stt: ws closed", "err", err.Error(), "frames", c.binFrames, "bytes", c.binBytes)
 			return
 		}
 		if mt == websocket.BinaryMessage {
@@ -415,6 +422,9 @@ func (c *sttConn) sseReader(resp *http.Response) {
 
 // handleBinary forwards one PCM frame. Runs on readLoop (naturally serial).
 func (c *sttConn) handleBinary(pcm []byte) {
+	// ReadLoop-only diagnostics for the close-out line.
+	c.binFrames++
+	c.binBytes += len(pcm)
 	if !c.active || c.finalizing {
 		// Race frames after the endpointer fired / after terminal — dropped.
 		return
@@ -512,6 +522,9 @@ func (c *sttConn) sendJSON(v any) {
 
 // failConn is the terminal error exit.
 func (c *sttConn) failConn(msg string) {
+	// The client sees the error frame; the daemon log gets the same line so
+	// a user report can be matched against the server side.
+	slog.Warn("stt: conn failed", "msg", msg)
 	c.terminalSend("error", msg, sttMustJSON(struct {
 		Type    string `json:"type"`
 		Message string `json:"message"`

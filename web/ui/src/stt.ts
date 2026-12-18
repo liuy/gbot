@@ -220,7 +220,10 @@ export interface SttSessionOpts {
 // the cap only bounds pathological backpressure (pending buffer before
 // ready and ws.bufferedAmount after).
 const MAX_QUEUED_BYTES = 4 << 20
-const STOP_TIMEOUT_MS = 5000
+// Slow upstreams: a 4.6s audio window decodes in ~3.8s, and a release that
+// aborts an in-flight round re-queues the final behind it — 5s reported a
+// healthy final as "transcription failed". 10s still bounds a dead daemon.
+const STOP_TIMEOUT_MS = 10000
 
 export class SttSession {
   private opts: SttSessionOpts
@@ -356,13 +359,22 @@ export class SttSession {
     const cap = this.nativeCapture
     this.nativeCapture = null
     await cap?.stop()
-    this.socket?.send('{"type":"stop"}')
+    const sock = this.socket
+    sock?.send('{"type":"stop"}')
     await new Promise<void>((resolve) => {
       // done/error tear down the session, which resolves this promise; the
       // timer is the fallback when the bridge never answers.
       this.stopResolve = resolve
       this.stopTimer = window.setTimeout(() => {
         if (this.torn) {
+          resolve()
+          return
+        }
+        // A newer round replaced this socket: this wait is a cancellation
+        // (the server abort was user-driven), not a failure — close only the
+        // abandoned socket; the new round must keep running untouched.
+        if (this.socket !== sock) {
+          sock?.close()
           resolve()
           return
         }

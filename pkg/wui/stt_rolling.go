@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"mime/multipart"
 	"net/http"
 	"net/textproto"
@@ -191,11 +192,13 @@ func (c *sttConn) rbRound() bool {
 			// Wrong model / malformed request / nothing listening: every retry
 			// fails the same way — fail fast rather than skip against a dead
 			// upstream until release.
+			slog.Warn("stt: upstream fail-fast", "status", status, "err", err.Error())
 			c.failConn("stt: transcription failed: " + err.Error())
 			return false
 		}
 		// 5xx / timeout / refused: skip the round, the next wake retries with
 		// a bigger window. Nothing rolled, so no audio is lost.
+		slog.Warn("stt: round skipped, will retry", "status", status, "err", err.Error(), "audioMs", len(seg)/32)
 		return true
 	}
 
@@ -289,6 +292,7 @@ func (c *sttConn) rbFinalBatch() {
 		final, _, err := c.rbPost(c.ctx, seg)
 		if err != nil {
 			if c.ctx.Err() == nil {
+				slog.Warn("stt: final failed", "err", err.Error(), "audioMs", len(seg)/32)
 				c.failConn("stt: transcription failed: " + err.Error())
 			}
 			return

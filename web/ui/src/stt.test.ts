@@ -726,17 +726,37 @@ describe('SttSession', () => {
     expect(s.active).toBe(false)
   })
 
-  it('manual stop without done times out after 5s and reports', async () => {
+  it('manual stop without done times out after 10s and reports', async () => {
     vi.useFakeTimers()
     const { s, opts } = await startedSession()
 
     const p = s.toggle()
     await vi.advanceTimersByTimeAsync(0) // drain microtask: the stop frame lands
-    vi.advanceTimersByTime(5000)
+    vi.advanceTimersByTime(10000)
     await p
     const msgs = (opts.onStatus as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0])
     expect(msgs.some((m: unknown) => typeof m === 'string' && m.length > 0)).toBe(true)
     expect(opts.onListening).toHaveBeenCalledWith(false)
+  })
+
+  // A stop wait that outlives its utterance (the user already began the next
+  // round, a new socket took over) is a cancellation, not a failure: the old
+  // timeout must close only the old socket and never surface "transcription
+  // failed" — the user is mid-sentence on the new round.
+  it('stop timeout after a new round took over: silent resolve, no failure status', async () => {
+    vi.useFakeTimers()
+    const { s, opts, ws } = await startedSession()
+    const p = s.toggle() // first stop: waiting for done on ws
+    await vi.advanceTimersByTimeAsync(0) // the stop frame lands
+    // The user starts the next round on the same session: a new socket.
+    await s.start()
+    vi.advanceTimersByTime(15000)
+    await p
+    const fails = (opts.onStatus as ReturnType<typeof vi.fn>).mock.calls
+      .map((c) => c[0])
+      .filter((m: unknown) => typeof m === 'string')
+    expect(fails.length).toBe(0)
+    expect(ws.closed).toBe(true) // the abandoned socket is closed, not leaked
   })
 
   // Double-tapping stop arms two timeouts but teardown clears the live one:
@@ -747,7 +767,7 @@ describe('SttSession', () => {
     const p1 = s.toggle()
     const p2 = s.toggle()
     await vi.advanceTimersByTimeAsync(0) // drain microtasks: both stop frames land
-    vi.advanceTimersByTime(5000)
+    vi.advanceTimersByTime(10000)
     await p1
     await p2
     const fails = (opts.onStatus as ReturnType<typeof vi.fn>).mock.calls
@@ -1077,7 +1097,7 @@ describe('SttSession', () => {
     await s.toggle()
     const ws2 = MockWebSocket.instances[1]
     expect(s.active).toBe(true)
-    vi.advanceTimersByTime(5000)
+    vi.advanceTimersByTime(10000)
     // The stale timer firing here would report failure and tear down the
     // live restart round.
     expect(opts.onStatus).not.toHaveBeenCalledWith(t('sttTranscribeFailed'))
@@ -1096,14 +1116,14 @@ describe('SttSession', () => {
     const s = new SttSession({ ...opts, deps })
     await s.toggle()
     const ws1 = MockWebSocket.instances[0]
-    const p1 = s.toggle() // arms t1 (fires at 5000)
+    const p1 = s.toggle() // arms t1 (fires at 10000)
     await vi.advanceTimersByTimeAsync(0) // drain microtask: the stop frame lands
     vi.advanceTimersByTime(1000)
-    const p2 = s.toggle() // arms t2 (fires at 6000); stopTimer handle now t2
+    const p2 = s.toggle() // arms t2 (fires at 11000); stopTimer handle now t2
     await vi.advanceTimersByTimeAsync(0) // p2's stop frame lands
     ws1.dispatch('{"type":"done","text":"ok"}') // fullTeardown clears t2 only
     await p2
-    vi.advanceTimersByTime(5000) // stale t1 fires at t=5000 with torn=true
+    vi.advanceTimersByTime(10000) // stale t1 fires with torn=true
     await p1
     expect(opts.onStatus).not.toHaveBeenCalledWith(t('sttTranscribeFailed'))
   }, 3000)
@@ -1409,7 +1429,7 @@ describe('SttSession native capture branch', () => {
     await s.toggle()
     const p = s.toggle() // stop direction
     await vi.advanceTimersByTimeAsync(0) // drain microtask: the stop frame lands
-    vi.advanceTimersByTime(5000)
+    vi.advanceTimersByTime(10000)
     await p
     expect(calls.stop).toBe(1)
     expect(opts.onListening).toHaveBeenCalledWith(false)
