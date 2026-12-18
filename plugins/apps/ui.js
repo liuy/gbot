@@ -177,7 +177,7 @@ function hintRow(text, cls) {
 function serviceHint(msg) {
   const state = msg && msg.service ? msg.service.state : ''
   if (msg && msg.error === 'service_missing') {
-    return { cls: 'text-amber', text: 'Connector binary missing — reinstall gbot (Windows) or run make install' }
+    return { cls: 'text-amber', text: 'Connector binary missing — install it from Settings → Plugins' }
   }
   if (msg && msg.error === 'service_pending') {
     return { cls: 'text-amber', text: state === 'pulling' ? 'Pulling connector image…' : 'Starting connector service…' }

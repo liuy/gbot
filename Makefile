@@ -296,10 +296,9 @@ plugins-deps:
 # the installed copy (plugin data lives under plugins/data, never here).
 #
 # The pinned connector binary is fetched here — by this shell, never by the
-# daemon (the runtime only resolves <binDir>/<name>). Idempotent: a sidecar
-# records the installed version, so re-runs skip the ~250 MB download unless
-# plugins/apps/plugin.json pinned a different one; the download lands via
-# temp+rename so a partial fetch never clobbers a working binary.
+# daemon (the runtime only resolves <binDir>/<name>). Idempotent: presence
+# alone means installed, so re-runs skip the ~250 MB download; the download
+# lands via temp+rename so a partial fetch never clobbers a working binary.
 install-plugin: plugins-deps
 	@mkdir -p $(GBOT_HOME)/plugins
 	@rm -rf $(GBOT_HOME)/plugins/browser
@@ -315,9 +314,9 @@ install-plugin: plugins-deps
 	  mkdir -p $(GBOT_HOME)/bin; \
 	  oc_version=$$(python3 -c "import json;print(json.load(open('plugins/apps/plugin.json'))['services']['oc']['binary']['version'])"); \
 	  oc_name=$$(python3 -c "import json;print(json.load(open('plugins/apps/plugin.json'))['services']['oc']['binary']['name'])"); \
-	  bin="$(GBOT_HOME)/bin/$$oc_name"; sidecar="$(GBOT_HOME)/bin/$$oc_name.version"; \
-	  if [ "$$(cat $$sidecar 2>/dev/null)" = "$$oc_version" ] && [ -e "$$bin" ]; then \
-	    echo "Connector $$oc_version already installed at $$bin"; \
+	  bin="$(GBOT_HOME)/bin/$$oc_name"; \
+	  if [ -e "$$bin" ]; then \
+	    echo "Connector already installed at $$bin"; \
 	  else \
 	    goarch=$$(go env GOARCH); \
 	    case $$goarch in amd64) asset_arch=x64;; 386) asset_arch=x86;; *) asset_arch=$$goarch;; esac; \
@@ -331,7 +330,6 @@ install-plugin: plugins-deps
 	    curl -fL --retry 3 -o "$$tmp/SHA256SUMS" "$$sums" || { rm -rf "$$tmp"; exit 1; }; \
 	    awk -v n="$$(basename "$$url")" -v f="$$tmp/asset" '{sub(/^\*/,"",$$2)} $$2==n{print $$1"  "f}' "$$tmp/SHA256SUMS" | sha256sum -c --quiet - || { echo "connector checksum mismatch" >&2; rm -rf "$$tmp"; exit 1; }; \
 	    cp "$$tmp/asset" "$$bin.tmp" && chmod 0755 "$$bin.tmp" && mv "$$bin.tmp" "$$bin"; \
-	    echo "$$oc_version" > "$$sidecar.tmp" && mv "$$sidecar.tmp" "$$sidecar"; \
 	    rm -rf "$$tmp"; \
 	    echo "Installed connector $$oc_version to $$bin"; \
 	  fi; \

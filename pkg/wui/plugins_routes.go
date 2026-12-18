@@ -41,6 +41,8 @@ var discoverPluginsFn = plugins.DiscoverPlugins
 //	GET /plugins/{name}/ui                 → the plugin's declared UI entry module (same-origin)
 //	GET /plugins/{name}/assets/{path...}   → files under the plugin's assets/ dir (vendored deps, same-origin)
 //	GET /plugins/icon?src=…                → an http(s) icon mirrored same-origin through the disk cache
+//	GET  /api/plugins/apps/runtimes        → the apps connector's install state (see plugins_runtime.go)
+//	POST /api/plugins/apps/runtimes/install → start the on-demand connector install
 //
 // Both re-scan the plugin dir per request so a manual plugin reload needs no
 // daemon restart. Only plugins declaring service processes are listed; the
@@ -50,6 +52,8 @@ func RegisterPluginRoutes(mux *http.ServeMux, hub *transport.Hub) {
 	mux.HandleFunc("GET /plugins/{name}/ui", servePluginUI)
 	mux.HandleFunc("GET /plugins/{name}/assets/{path...}", servePluginAsset)
 	mux.HandleFunc("GET /plugins/icon", serveIcon)
+	mux.HandleFunc("GET /api/plugins/apps/runtimes", serveAppsRuntime)
+	mux.HandleFunc("POST /api/plugins/apps/runtimes/install", serveAppsRuntimeInstall)
 }
 
 func servePluginList(hub *transport.Hub) http.HandlerFunc {

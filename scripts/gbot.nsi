@@ -2,9 +2,11 @@
 !define APPVERSION "0.0.0"
 !define COMPANY "GBot"
 
-; The connector the installer ships is read from the apps manifest by
-; scripts/package-wails.sh so the two cannot drift: OC_VERSION is the release
-; the bundle check names, OC_NAME is the file the uninstall removes.
+; The connector's name/version are read from the apps manifest by
+; scripts/package-wails.sh so the two cannot drift: OC_NAME is the file the
+; uninstaller removes. The binary itself installs on demand from the settings
+; page — pre-on-demand installs put the same file in the same place, so the
+; delete line covers both.
 !ifndef OC_VERSION
     !error "DOC_VERSION=<tag> is required (scripts/package-wails.sh passes it)"
 !endif
@@ -12,8 +14,8 @@
     !error "DOC_NAME=<binary name> is required (scripts/package-wails.sh passes it)"
 !endif
 
-; Solid LZMA: the bundle's Node and connector binaries barely compress under
-; zlib; the compile takes minutes instead.
+; Solid LZMA: the bundle's Node tree barely compresses under zlib; the
+; compile takes minutes instead.
 SetCompressor /SOLID lzma
 
 Name "GBot"

@@ -450,7 +450,7 @@ describe('apps card ui', () => {
     // the daemon is doing; unavailable ones are red and say what is wrong
     // or what to do instead. One row, no list, in every case.
     it.each([
-      [mng({ id: 'oc', state: 'missing' }, { error: 'service_missing' }), 'Connector binary missing — reinstall gbot (Windows) or run make install', 'text-amber'],
+      [mng({ id: 'oc', state: 'missing' }, { error: 'service_missing' }), 'Connector binary missing — install it from Settings → Plugins', 'text-amber'],
       [mng({ id: 'oc', state: 'pulling' }, { error: 'service_pending' }), 'Pulling connector image…', 'text-amber'],
       [mng({ id: 'oc', state: 'starting' }, { error: 'service_pending' }), 'Starting connector service…', 'text-amber'],
       [mng({ id: 'oc', state: 'stopped' }, { error: 'service_pending' }), 'Starting connector service…', 'text-amber'],
@@ -864,7 +864,7 @@ describe('apps card ui', () => {
       expect(m.iframe.getAttribute('src')).toBe(null)
       expect(m.frameWrap.children).toHaveLength(2)
       expect(m.frameWrap.children[1]).toBe(m.ph)
-      expect(m.phText.textContent).toBe('Connector binary missing — reinstall gbot (Windows) or run make install')
+      expect(m.phText.textContent).toBe('Connector binary missing — install it from Settings → Plugins')
       // Missing is not progress: no spinner, the same as unavailable.
       expect(m.phSpin.classList.contains('hidden')).toBe(true)
       await feed(m, PULLING)

@@ -268,6 +268,35 @@ export async function fetchPlugins(): Promise<SettingsPlugins> {
   if (!Array.isArray(body.plugins)) throw new Error('malformed plugin list')
   return body
 }
+
+// The apps connector's on-demand install state, fetched alongside the plugin
+// list; the apps card derives its install/progress/retry states from it.
+export interface RuntimeItem { installed: boolean; version: string }
+export interface RuntimeInstallState { running: boolean; phase: '' | 'connector' | 'configure'; progress: number; error: string }
+export interface RuntimeSnapshot { connector: RuntimeItem; install: RuntimeInstallState }
+export async function fetchAppsRuntime(): Promise<RuntimeSnapshot> {
+  const res = await fetch('/api/plugins/apps/runtimes')
+  if (!res.ok) throw new Error(`runtime status failed: ${res.status}`)
+  const body = (await res.json()) as RuntimeSnapshot
+  // Boundary check: a non-snapshot envelope (older daemons, lenient mocks)
+  // must keep the previous state — never flip the card into the install flow.
+  if (typeof body?.connector?.installed !== 'boolean' || typeof body?.install?.running !== 'boolean') {
+    throw new Error('malformed runtime snapshot')
+  }
+  return body
+}
+// Starts the connector install. 'started' covers the 202 and the
+// singleflight 409 — both mean a flow is (or becomes) runnable and the page
+// should poll; 'installed' is the stale-page 409: the connector already
+// exists, so the caller refetches and renders the toggle.
+export async function postAppsRuntimeInstall(): Promise<'started' | 'installed'> {
+  const res = await fetch('/api/plugins/apps/runtimes/install', { method: 'POST', headers: jsonHeaders })
+  if (res.status === 202) return 'started'
+  const body = (await res.json().catch(() => ({}))) as { error?: string }
+  if (res.status === 409 && body.error === 'install already running') return 'started'
+  if (res.status === 409 && body.error === 'connector already installed') return 'installed'
+  throw new Error(body.error ?? `HTTP ${res.status}`)
+}
 // Flips the plugin's .disabled marker (the daemon's single representation of
 // "disabled"); the engine only picks the flip up through a config reload.
 export async function setPluginEnabled(name: string, enabled: boolean): Promise<void> {
@@ -2665,6 +2694,19 @@ export function createSettingsPage(
   const ITEM_NAME = 'font-mono text-[12px] font-semibold text-t1 opacity-80 break-all'
   const ITEM_DESC = 'text-t3 text-[11px] leading-[1.55]'
   let pluginsSeq = 0
+  // The apps connector's runtime snapshot. The default is the legacy shape —
+  // an older daemon (or a status GET that failed on first load) ships the
+  // connector inside the package, so the card renders the plain toggle until
+  // a real snapshot says otherwise.
+  let appsRuntime: RuntimeSnapshot = {
+    connector: { installed: true, version: '' },
+    install: { running: false, phase: '', progress: 0, error: '' },
+  }
+  // Poller identity by seq, not a boolean: a seq bump while a poll await is
+  // in flight (a toggle's list refetch mid-install) must start a fresh
+  // poller, and the stale poller's exit must not clear the fresh one — brief
+  // overlap is harmless (every apply is seq-guarded), a poller gap is not.
+  let installPollSeq = -1
   // The lazy update check's result: stale plugins as name → disk hash,
   // recomputed on every fresh plugin list (the check runs only when Settings
   // opens or a flip/manual reload refetches the list — never on a timer).
@@ -2736,7 +2778,17 @@ export function createSettingsPage(
       const chev = createNode('span', { className: 'text-t3 text-[15px] leading-none transition-transform', text: '›' })
       const row = createElement('div', 'grid grid-cols-[1fr_auto_auto] items-center gap-3 py-[11px] cursor-pointer select-none')
       row.setAttribute('data-plugin-row', '')
-      row.append(titles, sw, chev)
+      // The apps card swaps its switch for the install states until the
+      // connector exists on the daemon host; every other plugin keeps the
+      // switch row verbatim.
+      let control: HTMLElement = sw
+      if (p.name === 'apps' && !appsRuntime.connector.installed) {
+        const inst = appsRuntime.install
+        if (inst.running) control = installProgressEl(inst)
+        else if (inst.error) control = installFailedEl()
+        else control = installButtonEl()
+      }
+      row.append(titles, control, chev)
       const panel = createElement('div', 'hidden pb-2.5')
       panel.setAttribute('data-plugin-panel', '')
       for (const sec of PLUGIN_SEC) {
@@ -2810,8 +2862,167 @@ export function createSettingsPage(
     }
     renderMenuValues()
   }
+  // ------------------------------------------------ apps connector install
+  // The card's install→progress→toggle flow around the daemon-owned
+  // installer: POST starts it, a 1s GET poll drives the bar (progress is
+  // daemon state, so a page reload mid-install re-attaches), and success
+  // runs the exact enable chain the switch uses. GET failures never fail the
+  // card — only a POST failure or a daemon-reported error reaches retry.
+  const INSTALL_POLL_MS = 1000
+  const INSTALL_POLL_BACKOFF_MS = 5000
+  const INSTALL_POLL_TOLERANCE = 3 // consecutive poll failures kept invisible
+  // Per-phase bar mapping: the download phase ends at 80, the brief local
+  // install rides 80→95; success flips the card to the toggle.
+  const installPct = (phase: string, p: number) =>
+    Math.round((phase === 'configure' ? 80 + p * 15 : 5 + p * 75) * 10) / 10
+
+  const installButtonEl = () => {
+    const btn = createNode('button', {
+      className: 'flex items-center gap-1.5 border border-hairline rounded-lg px-3 py-1.5 text-[12px] text-t2 cursor-pointer select-none bg-transparent',
+      attrs: { type: 'button', 'data-plugin-install': '', 'aria-label': t('pluginInstallBtn') },
+    }) as HTMLButtonElement
+    btn.append(renderIcon('download', { size: 14 }), createNode('span', { ...L('pluginInstallBtn') }))
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation() // the install button must never toggle the row expansion
+      startConnectorInstall(btn)
+    })
+    return btn
+  }
+
+  const installProgressEl = (inst: RuntimeInstallState) => {
+    const wrap = createElement('div', 'w-[120px]')
+    wrap.setAttribute('data-plugin-progress', '')
+    const bar = createElement('div', 'h-1 rounded overflow-hidden bg-ink2')
+    const fill = createElement('div', 'h-full bg-blue rounded transition-[width] duration-200')
+    fill.style.width = installPct(inst.phase, inst.progress) + '%'
+    const label = createNode('div', {
+      className: 'text-[11px] text-blue text-center mt-1',
+      attrs: { 'data-plugin-label': '' },
+      text: t(inst.phase === 'configure' ? 'pluginPhaseConfigure' : 'pluginPhaseConnector'),
+    })
+    bar.append(fill)
+    wrap.append(bar, label)
+    return wrap
+  }
+
+  const installFailedEl = () => {
+    const wrap = createElement('div', 'flex items-center gap-2')
+    wrap.append(createNode('span', { className: 'text-[11px] text-red', attrs: { 'data-plugin-label': '' }, text: t('pluginInstallFailed') }))
+    const btn = createNode('button', {
+      className: 'border border-hairline rounded-lg px-2.5 py-1 text-[12px] text-t2 cursor-pointer select-none bg-transparent',
+      attrs: { type: 'button', 'data-plugin-retry': '', 'aria-label': t('pluginInstallRetry') },
+    }) as HTMLButtonElement
+    btn.append(createNode('span', { ...L('pluginInstallRetry') }))
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation()
+      startConnectorInstall(btn)
+    })
+    wrap.append(btn)
+    return wrap
+  }
+
+  const startConnectorInstall = (btn: HTMLButtonElement) => {
+    if (btn.disabled) return
+    btn.disabled = true
+    const seq = pluginsSeq
+    postAppsRuntimeInstall()
+      .then((outcome) => {
+        if (seq !== pluginsSeq) return
+        if (outcome === 'installed') {
+          void loadPlugins() // stale page: the connector exists, refetch renders the toggle
+          return
+        }
+        appsRuntime = { connector: appsRuntime.connector, install: { running: true, phase: 'connector', progress: 0, error: '' } }
+        renderPlugins()
+        startInstallPoller(seq)
+      })
+      .catch(() => {
+        if (seq !== pluginsSeq) return
+        appsRuntime = { ...appsRuntime, install: { running: false, phase: '', progress: 0, error: 'install failed' } }
+        renderPlugins()
+      })
+  }
+
+  const startInstallPoller = (seq: number) => {
+    if (installPollSeq === seq) return
+    installPollSeq = seq
+    void (async () => {
+      let delay = INSTALL_POLL_MS
+      let failures = 0
+      try {
+        while (seq === pluginsSeq) {
+          await new Promise((r) => setTimeout(r, delay))
+          if (seq !== pluginsSeq) return
+          let snap: RuntimeSnapshot
+          try {
+            snap = await fetchAppsRuntime()
+          } catch {
+            // Transient GET failures stay invisible: remain on the bar and
+            // back off once the tolerance is spent.
+            failures++
+            if (failures >= INSTALL_POLL_TOLERANCE) delay = INSTALL_POLL_BACKOFF_MS
+            continue
+          }
+          failures = 0
+          delay = INSTALL_POLL_MS
+          if (seq !== pluginsSeq) return
+          appsRuntime = snap
+          renderPlugins()
+          if (snap.install.running) continue
+          if (snap.install.error) return // the retry button owns the next step
+          if (snap.connector.installed) {
+            await runInstallSuccessChain(seq)
+            return
+          }
+          return // the daemon lost the flow (restart): back to the install button
+        }
+      } finally {
+        if (installPollSeq === seq) installPollSeq = -1
+      }
+    })()
+  }
+
+  // The switch-success chain, verbatim shape: enable → reload → optimistic
+  // flip → re-render → status refetch → list refetch. This intentionally
+  // force-enables a hand-disabled apps plugin — an install the user started
+  // should end with the feature usable.
+  const runInstallSuccessChain = async (seq: number) => {
+    let saved = false
+    try {
+      await setPluginEnabled('apps', true)
+      saved = true
+      const report = await postReloadConfig()
+      if (seq !== pluginsSeq) return
+      if (!report.applied) revealReloadOutcome(report)
+      pluginsState = pluginsState.map((q) => (q.name === 'apps' ? { ...q, enabled: true } : q))
+      renderPlugins()
+      void refreshReloadStatus()
+      if (report.applied) opts.onPluginsChanged?.()
+      void loadPlugins()
+    } catch (err: unknown) {
+      if (seq !== pluginsSeq) return
+      const msg = err instanceof Error ? err.message : String(err)
+      toast(t(saved ? 'pluginReloadFailed' : 'saveFailed')(msg))
+      void refreshReloadStatus()
+    }
+  }
+
+  const applyRuntimeSnapshot = (snap: RuntimeSnapshot, seq: number) => {
+    if (seq !== pluginsSeq) return
+    appsRuntime = snap
+    renderPlugins()
+    // A daemon that was already installing when the list loaded (page reload
+    // mid-install) resumes the bar.
+    if (snap.install.running && !snap.connector.installed) startInstallPoller(seq)
+  }
   const loadPlugins = () => {
     const seq = ++pluginsSeq
+    // The runtime snapshot rides along, non-fatal and under the same seq
+    // guard: a failure keeps the current snapshot (the legacy default on
+    // first load), success re-renders the apps card.
+    void fetchAppsRuntime()
+      .then((snap) => applyRuntimeSnapshot(snap, seq))
+      .catch(() => { /* keep the previous snapshot */ })
     return fetchPlugins()
       .then((body) => {
         if (seq !== pluginsSeq) return

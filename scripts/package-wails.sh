@@ -2,7 +2,8 @@
 # Build gbot's Windows NSIS installer:
 #   dist/gbot.exe  (NSIS installer, not the raw binary)
 # Bundle layout, staged the way it installs under ~/.gbot: homebin/ (gbot.exe,
-# node + npm + rg + the Open Connector) -> ~/.gbot/bin, the one directory
+# node + npm + rg; the Open Connector installs on demand from the settings
+# page) -> ~/.gbot/bin, the one directory
 # joined to PATH; git/ (PortableGit) -> ~/.gbot/git; the three plugins under
 # plugins/ (the browser one with its vendored playwright-mcp tree). The tools
 # stay out of git\ on purpose: that tree is the MSYS root, MSYS mounts its
@@ -37,22 +38,18 @@ require makensis "Install NSIS (Debian: sudo apt install nsis)"
 require python3  "Install python3"
 require sha256sum "Install coreutils"
 
-# The connector binary is read from the apps manifest so the installer and
-# the manifest cannot drift; the asset tokens are expanded for this one
-# fixed target (windows/x64).
-read -r OC_NAME OC_VERSION OC_URL OC_SUMS < <(python3 - "${ROOT}/plugins/apps/plugin.json" <<'PY'
+# The connector's name/version are read from the apps manifest so the
+# installer's NSIS defines and the manifest cannot drift. The binary itself
+# no longer ships: the daemon downloads it on demand (Settings → Plugins).
+read -r OC_NAME OC_VERSION < <(python3 - "${ROOT}/plugins/apps/plugin.json" <<'PY'
 import json, sys
 b = json.load(open(sys.argv[1]))["services"]["oc"]["binary"]
-def expand(u):
-    return u.replace("${OS}", "windows").replace("${ARCH}", "x64").replace("${EXE}", ".exe")
-print(b["name"], b["version"], expand(b["url"]), expand(b["sha256sums"]))
+print(b["name"], b["version"])
 PY
 )
-OC_CACHE="${CACHE}/${OC_NAME}-windows-x64.exe"
-OC_SUMS_CACHE="${CACHE}/${OC_NAME}-SHA256SUMS"
 
 # verify_sum fails the build unless file's sha256 matches the line naming it
-# in a sha256sum-style sums file — the installer is the only OC fetcher.
+# in a sha256sum-style sums file.
 verify_sum() {
     local want
     want="$(awk -v n="$(basename "$1")" '{sub(/^\*/, "", $2)} $2 == n {print $1}' "$2")"
@@ -142,18 +139,6 @@ trap 'rm -rf "${RG_TMP}" "${NODE_TMP}"' EXIT
 unzip -o -q "${NODE_CACHE}" -d "${NODE_TMP}"
 cp -r "${NODE_TMP}/node-${NODE_VERSION}-win-x64"/{node.exe,npm,npm.cmd,npx,npx.cmd,LICENSE,node_modules} "${STAGING}/homebin/"
 
-# 4c. Download the Open Connector binary (~250 MB).
-if [ ! -f "${OC_CACHE}" ]; then
-    echo "Downloading ${OC_NAME} ${OC_VERSION} (${OC_URL})..."
-    curl -fL --retry 3 -o "${OC_CACHE}" "${OC_URL}"
-fi
-if [ ! -f "${OC_SUMS_CACHE}" ]; then
-    curl -fL --retry 3 -o "${OC_SUMS_CACHE}" "${OC_SUMS}"
-fi
-verify_sum "${OC_CACHE}" "${OC_SUMS_CACHE}"
-# Ships as ~/.gbot/bin/<name>.exe — the path ServiceBinary.Path resolves.
-cp "${OC_CACHE}" "${STAGING}/homebin/${OC_NAME}.exe"
-
 # 5. Stage plugins — per-directory copy only: plugins/data holds user
 # data (the OC data dir and secrets) and must never enter the bundle. The
 # browser plugin's MCP server is vendored from its lockfile first; the tree
@@ -170,7 +155,6 @@ rm -rf "${STAGING}/plugins/browser/node_modules/.bin"
 echo "Verifying bundle contents..."
 for f in homebin/gbot.exe git/bin/bash.exe git/bin/git.exe git/usr/bin/ls.exe git/mingw64/bin/git.exe \
     homebin/node.exe homebin/npm homebin/npm.cmd homebin/npx homebin/npx.cmd homebin/LICENSE homebin/rg.exe \
-    "homebin/${OC_NAME}.exe" \
     plugins/apps/plugin.json plugins/terminal/plugin.json plugins/browser/plugin.json \
     plugins/browser/node_modules/@playwright/mcp/cli.js; do
     [ -f "${STAGING}/${f}" ] || { echo "ERROR: missing ${f}" >&2; exit 1; }
@@ -184,8 +168,8 @@ for f in gbot.exe node.exe rg.exe npm.cmd "${OC_NAME}.exe"; do
     [ ! -e "${STAGING}/git/bin/${f}" ] || { echo "ERROR: ${f} staged under git/bin/ — tools belong in homebin/" >&2; exit 1; }
 done
 
-# 7. Build NSIS installer (solid LZMA: Node and the connector barely
-# compress under zlib; makensis takes minutes).
+# 7. Build NSIS installer (solid LZMA: the Node tree barely compresses under
+# zlib; makensis takes minutes).
 echo "Building NSIS installer..."
 makensis -V2 -DOC_VERSION="${OC_VERSION}" -DOC_NAME="${OC_NAME}" "${ROOT}/scripts/gbot.nsi"
 

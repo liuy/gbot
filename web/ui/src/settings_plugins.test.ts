@@ -6,6 +6,7 @@ import { refreshPluginCard, recordedUiHash } from './plugin_host'
 import {
   createSettingsPage, fetchPlugins, setPluginEnabled,
   type SettingsPlugin, type ReloadStatus, type ReloadReport,
+  type RuntimeSnapshot, type RuntimeInstallState,
 } from './settings'
 
 vi.mock('./upgrade_mode', () => ({ refuseUpgrade: vi.fn() }))
@@ -74,6 +75,19 @@ interface PluginsMockOptions {
   reloadReport?: ReloadReport // the POST's answer; OK_REPORT when omitted
   reloadError?: boolean // POST answers 500, so postReloadConfig rejects
   reloadStatus?: ReloadStatus
+  // The apps runtime snapshot: the default is connector-installed (the
+  // packaged legacy shape), so only install-flow tests opt out.
+  runtimes?: RuntimeSnapshot
+  runtimesGetError?: boolean // GET answers 404 — the older-daemon fallback
+  // Scripted GET answers, consumed one per call (the first feeds the initial
+  // loadPlugins fetch); 'reject' simulates a network failure. Past the end,
+  // the default (installed) answers.
+  runtimesGetScript?: Array<RuntimeSnapshot | 'reject'>
+  installPostGate?: Promise<void> // resolves POST install when the test says so
+  installPostReject?: boolean // POST install rejects (network failure)
+  installPostStatus?: number // POST install answers this status with installPostError
+  installPostError?: string
+  onInstallPost?: () => void
 }
 
 const PAYLOAD = { providers: [], default: { provider: '', model: '' } }
@@ -99,6 +113,7 @@ const ABORTED_REPORT: ReloadReport = {
 
 function makeFetchHandler(opts: PluginsMockOptions = {}) {
   let current: SettingsPlugin[] = structuredClone(opts.plugins ?? PLUGINS)
+  const runtimeDefault = (): RuntimeSnapshot => opts.runtimes ?? runtime({ installed: true })
   return vi.fn(async (url: string, init?: RequestInit) => {
     const method = init?.method ?? 'GET'
     if (url === '/api/settings/providers') return { ok: true, status: 200, json: async () => structuredClone(PAYLOAD) }
@@ -110,6 +125,22 @@ function makeFetchHandler(opts: PluginsMockOptions = {}) {
       if (opts.reloadGate) await opts.reloadGate
       if (opts.reloadError) return { ok: false, status: 500, json: async () => ({}) }
       return { ok: true, status: 200, json: async () => structuredClone(opts.reloadReport ?? OK_REPORT) }
+    }
+    if (url === '/api/plugins/apps/runtimes' && method === 'GET') {
+      if (opts.runtimesGetScript) {
+        const step = opts.runtimesGetScript.shift()
+        if (step === 'reject') throw new Error('runtimes fetch failed: network down')
+        if (step) return { ok: true, status: 200, json: async () => structuredClone(step) }
+      }
+      if (opts.runtimesGetError) return { ok: false, status: 404, json: async () => ({}) }
+      return { ok: true, status: 200, json: async () => runtimeDefault() }
+    }
+    if (url === '/api/plugins/apps/runtimes/install' && method === 'POST') {
+      if (opts.installPostReject) throw new Error('install failed: network down')
+      if (opts.installPostStatus) return { ok: false, status: opts.installPostStatus, json: async () => ({ error: opts.installPostError }) }
+      if (opts.installPostGate) await opts.installPostGate
+      opts.onInstallPost?.()
+      return { ok: true, status: 202, json: async () => ({ ok: true }) }
     }
     if (url === '/api/settings/plugins') {
       if (opts.pluginsGetError) return { ok: false, status: 500, json: async () => ({}) }
@@ -133,6 +164,14 @@ type FetchMock = ReturnType<typeof makeFetchHandler>
 type Page = ReturnType<typeof createSettingsPage>
 
 const callsTo = (mock: FetchMock, url: string) => mock.mock.calls.filter((c) => c[0] === url)
+const runtimeCalls = (mock: FetchMock) => callsTo(mock, '/api/plugins/apps/runtimes')
+
+// runtime builds a daemon runtime snapshot: the connector version rides only
+// when installed; install state fields default to idle.
+const runtime = (installed: boolean, install: Partial<RuntimeInstallState> = {}): RuntimeSnapshot => ({
+  connector: { installed, version: installed ? OC_VERSION : '' },
+  install: { running: false, phase: '', progress: 0, error: '', ...install },
+})
 
 function q<T extends HTMLElement = HTMLElement>(root: ParentNode, sel: string): T {
   const el = root.querySelector(sel)
@@ -658,6 +697,373 @@ describe('plugins section', () => {
     vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ plugins: 'x' }) })))
     await expect(fetchPlugins()).rejects.toThrow('malformed plugin list')
   })
+})
+
+// The apps connector install card. The poller's 1s cadence only moves when
+// the test advances the fake clock, so these tests open the page with
+// flushMicrotasks (no real timers) and drive each poll tick explicitly.
+describe('apps connector install card', () => {
+  // openPage under fake timers: no vi.waitFor (it advances the fake clock,
+  // which could eat a poll tick) — the opener drains microtasks instead and
+  // asserts all three rows rendered.
+  async function openPluginsPage(mock: FetchMock): Promise<Page> {
+    vi.stubGlobal('fetch', mock)
+    const page = createSettingsPage()
+    document.body.appendChild(page.root)
+    page.open()
+    await flushMicrotasks()
+    expect(page.root.querySelectorAll('[data-plugin]').length).toBe(3)
+    return page
+  }
+
+  const barFill = (page: Page): HTMLElement => q(prow(page, 'apps'), '[data-plugin-progress] > div > div') as HTMLElement
+
+  function fakeTimersTest(fn: () => Promise<void>): () => Promise<void> {
+    return async () => {
+      vi.useFakeTimers()
+      try {
+        await fn()
+      } finally {
+        vi.useRealTimers()
+      }
+    }
+  }
+
+  it('connector not installed renders the install button, not the switch; other rows keep theirs', async () => {
+    const plugins = structuredClone(PLUGINS).map((p) =>
+      p.name === 'apps' ? { ...p, services: [{ id: 'oc', binary: OC_BINARY, version: OC_VERSION, state: 'missing' }] } : p,
+    )
+    const page = await openPage(makeFetchHandler({ plugins, runtimes: runtime(false) }))
+    const apps = prow(page, 'apps')
+    const btn = q<HTMLButtonElement>(apps, '[data-plugin-install]')
+    expect(btn.textContent).toBe('Install')
+    expect(btn.getAttribute('aria-label')).toBe('Install')
+    expect(apps.querySelector('[data-plugin-switch]')).toBeNull()
+    expect(apps.querySelector('[data-plugin-progress]')).toBeNull()
+    expect(apps.querySelector('[data-plugin-retry]')).toBeNull()
+    expect(switchOf(page, 'browser')).not.toBeNull()
+    expect(switchOf(page, 'terminal')).not.toBeNull()
+  })
+
+  it('install click posts, polls through phase labels and transient rejects, and lands on the toggle (en)', fakeTimersTest(async () => {
+    await runInstallFlow('en')
+  }))
+
+  it('the same flow in zh renders the 正在下载/正在安装配置 labels', fakeTimersTest(async () => {
+    await runInstallFlow('zh')
+  }))
+
+  async function runInstallFlow(locale: 'en' | 'zh'): Promise<void> {
+    setLocale(locale)
+    const downloading = locale === 'en' ? 'Downloading Open Connector…' : '正在下载 Open Connector…'
+    const configuring = locale === 'en' ? 'Installing and configuring…' : '正在安装配置…'
+    const mock = makeFetchHandler({
+      runtimesGetScript: [
+        runtime(false),
+        runtime(false, { running: true, phase: 'connector', progress: 0.5 }),
+        'reject',
+        'reject',
+        runtime(false, { running: true, phase: 'configure', progress: 0.9 }),
+        runtime(true),
+      ],
+    })
+    const page = await openPluginsPage(mock)
+    const label = () => q(prow(page, 'apps'), '[data-plugin-label]').textContent
+    const assertDownloading = () => {
+      expect(label()).toBe(downloading)
+      expect(prow(page, 'apps').querySelector('[data-plugin-retry]')).toBeNull()
+      expect(prow(page, 'apps').querySelector('[data-plugin-progress]')).not.toBeNull()
+    }
+
+    q(prow(page, 'apps'), '[data-plugin-install]').click()
+    await flushMicrotasks()
+    expect(callsTo(mock, '/api/plugins/apps/runtimes/install')).toHaveLength(1)
+    assertDownloading()
+
+    await vi.advanceTimersByTimeAsync(1000) // poll: running, downloading, 0.5
+    await flushMicrotasks()
+    assertDownloading()
+    expect(label()).toBe(downloading)
+    expect(barFill(page).style.width).toBe('42.5%')
+
+    await vi.advanceTimersByTimeAsync(1000) // poll: rejected (tolerated)
+    await flushMicrotasks()
+    assertDownloading()
+
+    await vi.advanceTimersByTimeAsync(1000) // poll: rejected (tolerated)
+    await flushMicrotasks()
+    assertDownloading()
+
+    await vi.advanceTimersByTimeAsync(1000) // poll: running, configuring, 0.9
+    await flushMicrotasks()
+    expect(label()).toBe(configuring)
+    expect(barFill(page).style.width).toBe('93.5%')
+    expect(prow(page, 'apps').querySelector('[data-plugin-retry]')).toBeNull()
+
+    await vi.advanceTimersByTimeAsync(1000) // poll: installed → enable chain
+    await flushMicrotasks()
+    expect(prow(page, 'apps').querySelector('[data-plugin-retry]')).toBeNull()
+    expect(prow(page, 'apps').querySelector('[data-plugin-progress]')).toBeNull()
+    const sw = switchOf(page, 'apps')
+    expect(sw.className).toBe('plugin-switch on')
+    expect(sw.getAttribute('aria-checked')).toBe('true')
+
+    const put = callsTo(mock, '/api/settings/plugins/apps')
+    expect(put).toHaveLength(1)
+    expect(put[0][1]?.method).toBe('PUT')
+    expect(put[0][1]?.body).toBe('{"enabled":true}')
+    expect(callsTo(mock, '/api/settings/reload')).toHaveLength(1)
+    // the enable chain's list refetch: open + one refetch
+    expect(callsTo(mock, '/api/settings/plugins')).toHaveLength(2)
+  }
+
+  it('a daemon-reported error shows 下载失败 + 重试, and the retry restarts to the toggle', fakeTimersTest(async () => {
+    const mock = makeFetchHandler({
+      runtimesGetScript: [
+        runtime(false),
+        runtime(false, { running: true, phase: 'connector', progress: 0.5 }),
+        runtime(false, { error: 'checksum mismatch' }),
+        runtime(true),
+      ],
+    })
+    const page = await openPluginsPage(mock)
+
+    q(prow(page, 'apps'), '[data-plugin-install]').click()
+    await flushMicrotasks()
+    await vi.advanceTimersByTimeAsync(1000) // running
+    await flushMicrotasks()
+    await vi.advanceTimersByTimeAsync(1000) // daemon-reported error
+    await flushMicrotasks()
+
+    const apps = prow(page, 'apps')
+    expect(q(apps, '[data-plugin-retry]').textContent).toBe('Retry')
+    expect(q(apps, '[data-plugin-label]').textContent).toBe('Download failed')
+    expect(apps.querySelector('[data-plugin-progress]')).toBeNull()
+    expect(callsTo(mock, '/api/plugins/apps/runtimes/install')).toHaveLength(1)
+
+    q(apps, '[data-plugin-retry]').click()
+    await flushMicrotasks()
+    expect(callsTo(mock, '/api/plugins/apps/runtimes/install')).toHaveLength(2)
+    // renderPlugins replaced the row: re-derive it before asserting.
+    const restarted = prow(page, 'apps')
+    expect(restarted.querySelector('[data-plugin-retry]')).toBeNull()
+    expect(restarted.querySelector('[data-plugin-progress]')).not.toBeNull()
+
+    await vi.advanceTimersByTimeAsync(1000) // the retried flow installs
+    await flushMicrotasks()
+    expect(switchOf(page, 'apps').className).toBe('plugin-switch on')
+    expect(callsTo(mock, '/api/settings/plugins/apps')).toHaveLength(1)
+    expect((callsTo(mock, '/api/settings/plugins/apps')[0][1]?.body)).toBe('{"enabled":true}')
+  }))
+
+  it('a failed POST shows the retry state immediately, without any poll loop', fakeTimersTest(async () => {
+    const mock = makeFetchHandler({ runtimes: runtime(false), installPostReject: true })
+    const page = await openPluginsPage(mock)
+
+    q(prow(page, 'apps'), '[data-plugin-install]').click()
+    await flushMicrotasks()
+
+    expect(q(prow(page, 'apps'), '[data-plugin-retry]').textContent).toBe('Retry')
+    expect(q(prow(page, 'apps'), '[data-plugin-label]').textContent).toBe('Download failed')
+    expect(callsTo(mock, '/api/plugins/apps/runtimes/install')).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(5000)
+    await flushMicrotasks()
+    // No poller was started: the only runtimes GET is the page-open one.
+    expect(runtimeCalls(mock)).toHaveLength(1)
+    expect(prow(page, 'apps').querySelector('[data-plugin-progress]')).toBeNull()
+  }))
+
+  it('a page opened mid-install resumes the bar, tolerates three rejected polls with backoff, and never fires a POST', fakeTimersTest(async () => {
+    const mock = makeFetchHandler({
+      runtimesGetScript: [
+        runtime(false, { running: true, phase: 'connector', progress: 0.25 }),
+        'reject',
+        'reject',
+        'reject',
+        runtime(false, { running: true, phase: 'configure', progress: 0.9 }),
+        runtime(true),
+      ],
+    })
+    const page = await openPluginsPage(mock)
+    const label = () => q(prow(page, 'apps'), '[data-plugin-label]').textContent
+
+    expect(prow(page, 'apps').querySelector('[data-plugin-progress]')).not.toBeNull()
+    expect(prow(page, 'apps').querySelector('[data-plugin-install]')).toBeNull()
+    expect(callsTo(mock, '/api/plugins/apps/runtimes/install')).toHaveLength(0)
+    expect(label()).toBe('Downloading Open Connector…')
+
+    await vi.advanceTimersByTimeAsync(1000)
+    await flushMicrotasks()
+    await vi.advanceTimersByTimeAsync(1000)
+    await flushMicrotasks()
+    await vi.advanceTimersByTimeAsync(1000)
+    await flushMicrotasks()
+    // Three rejected polls tolerated: still on the bar, no retry, no POST.
+    expect(label()).toBe('Downloading Open Connector…')
+    expect(prow(page, 'apps').querySelector('[data-plugin-retry]')).toBeNull()
+    expect(prow(page, 'apps').querySelector('[data-plugin-progress]')).not.toBeNull()
+    expect(callsTo(mock, '/api/plugins/apps/runtimes/install')).toHaveLength(0)
+    expect(runtimeCalls(mock)).toHaveLength(4) // open + 3 polls
+
+    await vi.advanceTimersByTimeAsync(1000) // t=4s: the 5s backoff holds the poller
+    await flushMicrotasks()
+    expect(runtimeCalls(mock)).toHaveLength(4)
+    expect(label()).toBe('Downloading Open Connector…')
+
+    await vi.advanceTimersByTimeAsync(4000) // t=8s: the backed-off poll lands
+    await flushMicrotasks()
+    expect(runtimeCalls(mock)).toHaveLength(5)
+    expect(label()).toBe('Installing and configuring…')
+
+    await vi.advanceTimersByTimeAsync(1000) // installed → enable chain
+    await flushMicrotasks()
+    expect(switchOf(page, 'apps').className).toBe('plugin-switch on')
+    expect(callsTo(mock, '/api/plugins/apps/runtimes/install')).toHaveLength(0)
+    expect(callsTo(mock, '/api/settings/plugins/apps')).toHaveLength(1)
+  }))
+
+  it('double-click fires one install flow and a single poll cadence', fakeTimersTest(async () => {
+    let release!: () => void
+    const gate = new Promise<void>((r) => { release = r })
+    const onInstallPost = vi.fn()
+    const mock = makeFetchHandler({
+      installPostGate: gate,
+      onInstallPost,
+      runtimesGetScript: [
+        runtime(false),
+        runtime(false, { running: true, phase: 'connector', progress: 0.5 }),
+        runtime(true),
+      ],
+    })
+    const page = await openPluginsPage(mock)
+    const btn = q<HTMLButtonElement>(prow(page, 'apps'), '[data-plugin-install]')
+
+    btn.click()
+    await flushMicrotasks()
+    expect(btn.disabled).toBe(true)
+    // The fetch was called once even though the gate holds its answer (the
+    // mock's onInstallPost hook fires only after the gate releases).
+    expect(callsTo(mock, '/api/plugins/apps/runtimes/install')).toHaveLength(1)
+
+    btn.click() // the disabled button swallows the second click
+    await flushMicrotasks()
+    expect(callsTo(mock, '/api/plugins/apps/runtimes/install')).toHaveLength(1)
+
+    release()
+    await flushMicrotasks()
+    expect(onInstallPost).toHaveBeenCalledTimes(1)
+    expect(prow(page, 'apps').querySelector('[data-plugin-progress]')).not.toBeNull()
+
+    const before = runtimeCalls(mock).length
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(runtimeCalls(mock).length).toBe(before + 1)
+    await vi.advanceTimersByTimeAsync(1000)
+    await flushMicrotasks()
+    // tick 2 installs → the enable chain's list refetch rides on top (+2 total)
+    expect(runtimeCalls(mock).length).toBe(before + 3)
+    expect(switchOf(page, 'apps').className).toBe('plugin-switch on')
+    expect(onInstallPost).toHaveBeenCalledTimes(1)
+  }))
+
+  it('a toggle mid-poll bumps the seq and the install poll GETs keep flowing', fakeTimersTest(async () => {
+    const mock = makeFetchHandler({
+      runtimesGetScript: [
+        runtime(false), // open
+        runtime(false, { running: true, phase: 'connector', progress: 0.25 }), // poll (gen 1)
+        runtime(false, { running: true, phase: 'connector', progress: 0.5 }), // the toggle's runtime refetch
+        runtime(false, { running: true, phase: 'connector', progress: 0.75 }), // poll (gen 2): the handoff
+        runtime(false, { running: true, phase: 'connector', progress: 0.9 }), // poll (gen 2): cadence continues
+      ],
+    })
+    const page = await openPluginsPage(mock)
+    q(prow(page, 'apps'), '[data-plugin-install]').click()
+    await flushMicrotasks()
+    expect(callsTo(mock, '/api/plugins/apps/runtimes/install')).toHaveLength(1)
+    expect(prow(page, 'apps').querySelector('[data-plugin-progress]')).not.toBeNull()
+
+    await vi.advanceTimersByTimeAsync(1000) // gen-1 poll lands: running at 0.25
+    await flushMicrotasks()
+    expect(barFill(page).style.width).toBe('23.8%')
+
+    // The user toggles a plugin while the gen-1 poller's await is in flight:
+    // PUT → reload → the list refetch bumps pluginsSeq, and the refetched
+    // runtime snapshot (still running) must re-arm a poller for the new seq.
+    switchOf(page, 'terminal').click()
+    await flushMicrotasks()
+    expect(callsTo(mock, '/api/settings/plugins')).toHaveLength(2) // open + the toggle's refetch
+    const afterToggle = runtimeCalls(mock).length // open + poll + the toggle's runtime refetch
+    expect(afterToggle).toBe(3)
+
+    // The gen-1 poller wakes on a stale seq and exits; the GETs must continue.
+    await vi.advanceTimersByTimeAsync(1000)
+    await flushMicrotasks()
+    expect(runtimeCalls(mock).length).toBe(afterToggle + 1)
+    expect(barFill(page).style.width).toBe('61.3%')
+    await vi.advanceTimersByTimeAsync(1000)
+    await flushMicrotasks()
+    expect(runtimeCalls(mock).length).toBe(afterToggle + 2)
+    expect(barFill(page).style.width).toBe('72.5%')
+  }))
+
+  it('a 409 running answer joins the flow (S2 + poller); a 409 installed answer refetches to the toggle', fakeTimersTest(async () => {
+    // 409 running: the UI joins the daemon's flow and polls.
+    const running = makeFetchHandler({
+      installPostStatus: 409,
+      installPostError: 'install already running',
+      runtimesGetScript: [runtime(false), runtime(false, { running: true, phase: 'connector', progress: 0.5 })],
+    })
+    const page = await openPluginsPage(running)
+    q(prow(page, 'apps'), '[data-plugin-install]').click()
+    await flushMicrotasks()
+    expect(callsTo(running, '/api/plugins/apps/runtimes/install')).toHaveLength(1)
+    expect(prow(page, 'apps').querySelector('[data-plugin-progress]')).not.toBeNull()
+    expect(prow(page, 'apps').querySelector('[data-plugin-retry]')).toBeNull()
+    await vi.advanceTimersByTimeAsync(1000)
+    await flushMicrotasks()
+    expect(barFill(page).style.width).toBe('42.5%')
+
+    // 409 installed (stale page): refetch and render the plain toggle. The
+    // script feeds open (not installed) then the refetch after the 409.
+    const installed = makeFetchHandler({
+      installPostStatus: 409,
+      installPostError: 'connector already installed',
+      runtimesGetScript: [runtime(false), runtime(true)],
+    })
+    const page2 = await openPluginsPage(installed)
+    q(prow(page2, 'apps'), '[data-plugin-install]').click()
+    await flushMicrotasks()
+    expect(callsTo(installed, '/api/plugins/apps/runtimes/install')).toHaveLength(1)
+    expect(prow(page2, 'apps').querySelector('[data-plugin-progress]')).toBeNull()
+    expect(prow(page2, 'apps').querySelector('[data-plugin-retry]')).toBeNull()
+    expect(switchOf(page2, 'apps').className).toBe('plugin-switch on')
+  }))
+
+  it('an older daemon (runtimes GET 404) falls back to the toggle', async () => {
+    const page = await openPage(makeFetchHandler({ runtimesGetError: true }))
+    expect(switchOf(page, 'apps')).not.toBeNull()
+    expect(prow(page, 'apps').querySelector('[data-plugin-install]')).toBeNull()
+  })
+
+  it('the bar maps connector p to 5+p·75 and configure p to 80+p·15', fakeTimersTest(async () => {
+    // One flow, both phases: two polls with p=.5 pin each phase's mapping
+    // (a second page would share the stubbed fetch and its pending poller).
+    const mock = makeFetchHandler({
+      runtimesGetScript: [
+        runtime(false),
+        runtime(false, { running: true, phase: 'connector', progress: 0.5 }),
+        runtime(false, { running: true, phase: 'configure', progress: 0.5 }),
+      ],
+    })
+    const page = await openPluginsPage(mock)
+    q(prow(page, 'apps'), '[data-plugin-install]').click()
+    await flushMicrotasks()
+    await vi.advanceTimersByTimeAsync(1000)
+    await flushMicrotasks()
+    expect(barFill(page).style.width).toBe('42.5%')
+    await vi.advanceTimersByTimeAsync(1000)
+    await flushMicrotasks()
+    expect(barFill(page).style.width).toBe('87.5%')
+  }))
 })
 
 // The lazy update check: on every Settings open the status payload's uiHash
