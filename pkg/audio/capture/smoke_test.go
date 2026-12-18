@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"os"
 	"regexp"
 	"slices"
 	"strconv"
@@ -117,6 +118,10 @@ func runCaptureSmoke(t *testing.T, backend string) {
 	t.Cleanup(c.Close)
 
 	cold, parked, cycles := 0, 0, 10
+	// SMOKE_REOPEN destroys the parked device after every Stop, so each cycle
+	// pays a full open: measures the no-pool cost and whether a fresh stream
+	// sidesteps the stale-backlog / half-dead behaviors of Stop→Start reuse.
+	reopen := os.Getenv("SMOKE_REOPEN") != ""
 	var totalFrames, totalSilent uint64
 	var maxPeak float64
 	deviceLine := ""
@@ -125,7 +130,9 @@ func runCaptureSmoke(t *testing.T, backend string) {
 		t.Fatalf(format, args...)
 	}
 	for cycle := 1; cycle <= cycles; cycle++ {
+		t0 := time.Now() // REAL-TIME: real-device open cost is the measurement
 		s, err := c.OpenSession()
+		openMs := time.Since(t0)
 		if errors.Is(err, ErrNoDevice) || errors.Is(err, ErrAccessDenied) {
 			t.Skipf("no capture device in this environment: %v", err)
 		}
@@ -135,10 +142,10 @@ func runCaptureSmoke(t *testing.T, backend string) {
 		open := rec.drain(t)
 		parkedLine := fmt.Sprintf("capture: open parked (%s device reused)", backend)
 		coldPrefix := "capture: open cold " + backend + " "
-		if cycle == 1 {
+		if cycle == 1 || reopen {
 			matches := countMatching(open, smokeColdRe, coldPrefix)
 			if matches != 1 {
-				fail("cycle 1: want exactly one cold open line for %s, got %q", backend, open)
+				fail("cycle %d: want exactly one cold open line for %s, got %q", cycle, backend, open)
 			}
 			for _, l := range open {
 				if strings.HasPrefix(l, coldPrefix) {
@@ -147,7 +154,7 @@ func runCaptureSmoke(t *testing.T, backend string) {
 			}
 			cold++
 			if slices.Contains(open, parkedLine) {
-				fail("cycle 1: a parked reuse was reported on the first hold: %q", open)
+				fail("cycle %d: a parked reuse was reported where a cold open was due: %q", cycle, open)
 			}
 		} else {
 			if !slices.Contains(open, parkedLine) {
@@ -160,8 +167,35 @@ func runCaptureSmoke(t *testing.T, backend string) {
 				}
 			}
 		}
-		frames := collectFrames(s, 5, 2*time.Second)
+		// The cold cycle gets a 5s window: a Bluetooth HFP link can come up
+		// well after the device open returns (APK awaits the SCO link for the
+		// same reason). Parked cycles keep the 2s budget — that is the
+		// starvation signature we are hunting.
+		window := 2 * time.Second
+		if cycle == 1 || reopen {
+			window = 5 * time.Second
+		}
+		// SMOKE_GAP inserts an idle gap between Stop and the next Start — the
+		// win11 Bluetooth half-dead hold reproduces only around a ~1s gap
+		// (HFP idle suspend timer), never on the 0-gap restart.
+		if gap := os.Getenv("SMOKE_GAP"); gap != "" && cycle > 1 {
+			d, err := time.ParseDuration(gap)
+			if err != nil {
+				t.Fatalf("SMOKE_GAP: %v", err)
+			}
+			time.Sleep(d) // REAL-TIME: the gap is the real idle window being measured
+		}
+		t1 := time.Now() // REAL-TIME: frame pacing on the real device
+		frames := collectFrames(s, 5, window)
+		fiveFramesMs := time.Since(t1)
+		t2 := time.Now() // REAL-TIME: real-device stop cost
 		s.Stop()
+		stopMs := time.Since(t2)
+		if reopen {
+			c.Close() // Uninit the parked device: the next cycle opens cold
+		}
+		t.Logf("%s smoke: cycle %d open=%dms fiveFrames=%dms stop=%dms frames=%d",
+			backend, cycle, openMs.Milliseconds(), fiveFramesMs.Milliseconds(), stopMs.Milliseconds(), frames)
 		stop := rec.drain(t)
 		var stopLines []string
 		for _, l := range stop {
@@ -182,10 +216,15 @@ func runCaptureSmoke(t *testing.T, backend string) {
 		totalFrames += f
 		totalSilent += sil
 		maxPeak = math.Max(maxPeak, peak)
-		if frames == 0 {
-			fail("cycle %d: no frames within 2s", cycle)
+		if frames != 5 {
+			// Five frames = 100ms of audio inside the budget: anything less is
+			// a stream that stopped delivering packets (the win11 Bluetooth
+			// half-dead hold: Start succeeds, GetNextPacketSize yields ~20ms
+			// then nothing). Reported per cycle so one starve cannot hide the
+			// other nine.
+			t.Errorf("%s smoke: cycle %d: got %d of 5 frames in %s (stream starved)", backend, cycle, frames, window)
 		}
 	}
-	t.Logf("%s smoke: PASS cold=%d parked=%d cycles=%d frames=%d silent=%d peak=%.3f device=%s",
-		backend, cold, parked, cycles, totalFrames, totalSilent, maxPeak, deviceLine)
+	t.Logf("%s smoke: PASS cold=%d parked=%d cycles=%d frames=%d silent=%d peak=%.3f reopen=%v device=%s",
+		backend, cold, parked, cycles, totalFrames, totalSilent, maxPeak, reopen, deviceLine)
 }
