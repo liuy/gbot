@@ -78,11 +78,11 @@ debug: build-debug
 
 test:
 ifeq ($(shell go env GOARCH),arm64)
-	go test $(PKG) ./cmd/... -count=1 -timeout 180s -coverprofile=coverage.out
+	nice -n 10 go test $(PKG) ./cmd/... -count=1 -timeout 180s -coverprofile=coverage.out
 else
-	go test $(PKG) ./cmd/... -race -count=1 -timeout 180s -coverprofile=coverage.out
+	nice -n 10 go test $(PKG) ./cmd/... -race -count=1 -timeout 180s -coverprofile=coverage.out
 endif
-	go test ./test/ -count=1 -timeout 180s
+	nice -n 10 go test ./test/ -count=1 -timeout 180s
 	@echo ""
 	@echo "Coverage:"
 	@go tool cover -func=coverage.out
@@ -403,7 +403,7 @@ web-build: web-deps web-mv-gen
 	gzip -kf pkg/wui/assets/index.html
 
 web-test: web-deps
-	cd web/ui && npm test
+	cd web/ui && nice -n 10 npm test
 
 web-check: web-build web-test web-lint web-weak web-novnc web-xterm web-mv
 
