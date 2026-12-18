@@ -183,8 +183,7 @@ func (c *sttConn) rbRound() bool {
 	if err != nil {
 		if cancelled {
 			// Cancelled: the release path took over (its wake token runs the
-			// final batch next) or the conn is tearing down — stay silent,
-			// mirroring the SSE reader's teardown discipline.
+			// final batch next) or the conn is tearing down — stay silent.
 			return c.ctx.Err() == nil
 		}
 		if status == http.StatusNotFound || status == http.StatusBadRequest ||

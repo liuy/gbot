@@ -409,8 +409,7 @@ func handleFetchModels(w http.ResponseWriter, r *http.Request) {
 	p := config.Provider{URL: req.URL, Type: req.Type}
 	if p.ProviderType() == config.ProviderTypeAnthropic {
 		// Anthropic has no /models route. Audio.cpp serves the standard
-		// OpenAI list (with a mode field — probeLiveMode reads the same
-		// endpoint), so audio fetches like any OpenAI provider.
+		// OpenAI list, so audio fetches like any OpenAI provider.
 		writeJSON(w, http.StatusOK, map[string]any{"mode": "manual"})
 		return
 	}

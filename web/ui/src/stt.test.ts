@@ -570,7 +570,7 @@ describe('SttSession', () => {
     // Going live clears whatever status line the failed attempts left.
     expect(opts.onStatus).toHaveBeenCalledWith(null)
 
-    ws.dispatch('{"type":"ready","mode":"live"}')
+    ws.dispatch('{"type":"ready","mode":"batch"}')
     ws.dispatch('{"type":"delta","text":"你好"}')
     expect(opts.onText).toHaveBeenCalledWith('你好') // raw passthrough, no join
     ws.dispatch('{"type":"partial","text":"你好世"}')
@@ -586,8 +586,8 @@ describe('SttSession', () => {
   it('ready breadcrumb names the mode, and ? when the server omits it', async () => {
     const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {})
     const { ws } = await startedSession()
-    ws.dispatch('{"type":"ready","mode":"live"}')
-    expect(logSpy).toHaveBeenCalledWith('[stt] 7 ready (live) — speak')
+    ws.dispatch('{"type":"ready","mode":"batch"}')
+    expect(logSpy).toHaveBeenCalledWith('[stt] 7 ready (batch) — speak')
     ws.dispatch('{"type":"ready"}')
     expect(logSpy).toHaveBeenCalledWith('[stt] 7 ready (?) — speak')
     logSpy.mockRestore()
@@ -668,7 +668,7 @@ describe('SttSession', () => {
     const s = new SttSession({ ...opts, deps })
     await s.toggle()
     const ws = MockWebSocket.instances[0]
-    ws.dispatch('{"type":"ready","mode":"live"}')
+    ws.dispatch('{"type":"ready","mode":"batch"}')
     cap.onFrame!(new Float32Array([0.25]))
     cap.onFrame!(new Float32Array([-0.25, 0.75]))
     const want = [floatTo16Le(new Float32Array([0.25])), floatTo16Le(new Float32Array([-0.25, 0.75]))]
@@ -689,7 +689,7 @@ describe('SttSession', () => {
     cap.onFrame!(new Float32Array([0.1]))
     cap.onFrame!(new Float32Array([0.2]))
     expect(ws.sentBinary.length).toBe(0) // nothing before ready
-    ws.dispatch('{"type":"ready","mode":"live"}')
+    ws.dispatch('{"type":"ready","mode":"batch"}')
     expect(ws.sentBinary.length).toBe(2) // flushed in order
 
   })
@@ -707,7 +707,7 @@ describe('SttSession', () => {
     cap.onFrame!(big)
     cap.onFrame!(big)
     expect(ws.sentBinary.length).toBe(0)
-    ws.dispatch('{"type":"ready","mode":"live"}')
+    ws.dispatch('{"type":"ready","mode":"batch"}')
     expect(ws.sentBinary.length).toBe(1)
     expect(ws.sentBinary[0].byteLength).toBe(3 << 20)
 
@@ -806,7 +806,7 @@ describe('SttSession', () => {
     const s = new SttSession({ ...opts, deps })
     await s.toggle()
     const ws = MockWebSocket.instances[0]
-    ws.dispatch('{"type":"ready","mode":"live"}')
+    ws.dispatch('{"type":"ready","mode":"batch"}')
     ws.bufferedAmount = (4 << 20) + 1
     cap.onFrame!(new Float32Array([0.5]))
     expect(ws.sentBinary.length).toBe(0)
@@ -823,7 +823,7 @@ describe('SttSession', () => {
     const s = new SttSession({ ...opts, deps })
     await s.toggle()
     const ws = MockWebSocket.instances[0]
-    ws.dispatch('{"type":"ready","mode":"live"}')
+    ws.dispatch('{"type":"ready","mode":"batch"}')
     ws.bufferedAmount = 4 << 20
     cap.onFrame!(new Float32Array([0.5]))
     expect(ws.sentBinary.length).toBe(1)
@@ -841,7 +841,7 @@ describe('SttSession', () => {
     cap.onFrame!(half)
     cap.onFrame!(half)
     expect(ws.sentBinary.length).toBe(0)
-    ws.dispatch('{"type":"ready","mode":"live"}')
+    ws.dispatch('{"type":"ready","mode":"batch"}')
     expect(ws.sentBinary.length).toBe(2)
     expect(ws.sentBinary[0].byteLength).toBe(2 << 20)
     expect(ws.sentBinary[1].byteLength).toBe(2 << 20)
@@ -854,7 +854,7 @@ describe('SttSession', () => {
     const s = new SttSession({ ...opts, deps })
     await s.toggle()
     const ws = MockWebSocket.instances[0]
-    ws.dispatch('{"type":"ready","mode":"live"}')
+    ws.dispatch('{"type":"ready","mode":"batch"}')
     cap.onFrame!(new Float32Array(0))
     expect(ws.sentBinary.length).toBe(0)
   })
@@ -874,7 +874,7 @@ describe('SttSession', () => {
     cap.onFrame!(new Float32Array([0.5]))
     sock.onopen!()
     await pending
-    sock.onmessage!({ data: '{"type":"ready","mode":"live"}' })
+    sock.onmessage!({ data: '{"type":"ready","mode":"batch"}' })
     expect(sentBinary.length).toBe(0)
     expect(s.active).toBe(true)
   })
@@ -1072,14 +1072,14 @@ describe('SttSession', () => {
     const s = new SttSession({ ...opts, deps })
     await s.toggle()
     const ws1 = MockWebSocket.instances[0]
-    ws1.dispatch('{"type":"ready","mode":"live"}')
+    ws1.dispatch('{"type":"ready","mode":"batch"}')
     ws1.dispatch('{"type":"done","text":""}')
     expect(s.active).toBe(false)
     await s.toggle()
     const ws2 = MockWebSocket.instances[1]
     cap.onFrame!(new Float32Array([0.5]))
     expect(ws2.sentBinary.length).toBe(0)
-    ws2.dispatch('{"type":"ready","mode":"live"}')
+    ws2.dispatch('{"type":"ready","mode":"batch"}')
     expect(ws2.sentBinary.length).toBe(1)
   })
 
@@ -1322,7 +1322,7 @@ describe('SttSession native capture branch', () => {
     const s = new SttSession({ ...opts, deps })
     await s.toggle()
     const ws = MockWebSocket.instances[0]
-    ws.dispatch('{"type":"ready","mode":"live"}')
+    ws.dispatch('{"type":"ready","mode":"batch"}')
     frame()(new Float32Array(512).fill(0.5))
     expect(ws.sentBinary.length).toBe(1)
     expect(ws.sentBinary[0].byteLength).toBe(1024)

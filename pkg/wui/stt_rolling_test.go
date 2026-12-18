@@ -166,6 +166,9 @@ func (f *rbFakeUpstream) body(t *testing.T, i int) []byte {
 // --- bridge-side helpers ---------------------------------------------------
 
 func rbSettings(upstreamURL string) string {
+	// The leftover "engine":"speechcpp" key is deliberate: real settings
+	// files written before the field was retired still carry it, and this
+	// fixture pins end-to-end that config.Load ignores it.
 	return `{"providers":[{"name":"speechcpp","url":` + quoteGo(upstreamURL) + `,"type":"audio","keys":["sk-rt"],"engine":"speechcpp","models":{"Qwen3-ASR-0.6B":{}}}],"stt":{"default":"speechcpp/Qwen3-ASR-0.6B"}}`
 }
 
@@ -533,6 +536,27 @@ func TestSttRolling404Terminal(t *testing.T) {
 	}
 	if log.closeErr == nil {
 		t.Error("socket not closed after the 404 terminal")
+	}
+	time.Sleep(300 * time.Millisecond) // REAL-TIME: a post-terminal round would have landed
+	if n := f.postCount(t); n != 1 {
+		t.Errorf("POSTs after the terminal = %d, want 1 (the loop must stop)", n)
+	}
+}
+
+// TestSttRolling400Terminal: a malformed request is permanent — the exact
+// error terminal closes the socket and no further rounds fire.
+func TestSttRolling400Terminal(t *testing.T) {
+	f := newRbFakeUpstream(t, []string{"never"})
+	f.setStatus(http.StatusBadRequest)
+	ws := rbSession(t, f, rbStartMsg{Type: "start"})
+	sttSendBinaries(t, ws, [][]byte{rbTone(1)})
+	log := sttReadUntilClose(t, ws)
+	want := "stt: transcription failed: upstream HTTP 400"
+	if len(log.errs) != 1 || log.errs[0] != want {
+		t.Fatalf("errors = %v, want exactly [%s]", log.errs, want)
+	}
+	if log.closeErr == nil {
+		t.Error("socket not closed after the 400 terminal")
 	}
 	time.Sleep(300 * time.Millisecond) // REAL-TIME: a post-terminal round would have landed
 	if n := f.postCount(t); n != 1 {

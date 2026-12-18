@@ -132,7 +132,7 @@ func runCaptureSmoke(t *testing.T, backend string) {
 	for cycle := 1; cycle <= cycles; cycle++ {
 		t0 := time.Now() // REAL-TIME: real-device open cost is the measurement
 		s, err := c.OpenSession()
-		openMs := time.Since(t0)
+		openCost := time.Since(t0)
 		if errors.Is(err, ErrNoDevice) || errors.Is(err, ErrAccessDenied) {
 			t.Skipf("no capture device in this environment: %v", err)
 		}
@@ -187,15 +187,15 @@ func runCaptureSmoke(t *testing.T, backend string) {
 		}
 		t1 := time.Now() // REAL-TIME: frame pacing on the real device
 		frames := collectFrames(s, 5, window)
-		fiveFramesMs := time.Since(t1)
+		fiveFramesCost := time.Since(t1)
 		t2 := time.Now() // REAL-TIME: real-device stop cost
 		s.Stop()
-		stopMs := time.Since(t2)
+		stopCost := time.Since(t2)
 		if reopen {
 			c.Close() // Uninit the parked device: the next cycle opens cold
 		}
 		t.Logf("%s smoke: cycle %d open=%dms fiveFrames=%dms stop=%dms frames=%d",
-			backend, cycle, openMs.Milliseconds(), fiveFramesMs.Milliseconds(), stopMs.Milliseconds(), frames)
+			backend, cycle, openCost.Milliseconds(), fiveFramesCost.Milliseconds(), stopCost.Milliseconds(), frames)
 		stop := rec.drain(t)
 		var stopLines []string
 		for _, l := range stop {

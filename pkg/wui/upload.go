@@ -18,9 +18,8 @@ import (
 
 // Package-level vars, not consts: the cap-boundary tests inject small values
 // so they do not stream hundreds of MiB per case (500 MiB × several cases
-// would dominate the suite). Production code never writes these. Same seam
-// idiom as sttLiveClient (stt.go). Tests mutate them via withUploadCaps and
-// those tests must NOT call t.Parallel().
+// would dominate the suite). Production code never writes these. Tests
+// mutate them via withUploadCaps and those tests must NOT call t.Parallel().
 var (
 	maxUploadImageSize = int64(500) << 20 // Anthropic Files API parity (500 MB/file)
 	maxUploadDocSize   = int64(50) << 20  // parse-path protection, see handleUpload
