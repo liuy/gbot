@@ -11,7 +11,7 @@ import type { ServerMessage, QueryEvent } from './types'
 import { createTTSQueue, type TTSQueue, type TTSQueueOpts } from './voice_tts'
 import { createPlayback, type Playback } from './voice_playback'
 import { renderForSpeech } from './speech_renderer'
-import { SttSession } from './stt'
+import { SttSession, type SttDeps } from './stt'
 import { nativeSttDeps } from './stt_native'
 import type { EventBlockStore } from './components/event_blocks'
 import type { VoiceState } from './voice_page'
@@ -88,6 +88,10 @@ export interface VoiceControllerDeps {
   createTTSQueue?: (opts: TTSQueueOpts) => TTSQueue
   createMic?: (opts: VoiceMicOpts) => VoiceMicLike
   createPlayback?: () => Playback
+  // Desktop dictation bridge deps (chat.ts's one boot-time probe): the
+  // voice face's mic leg rides the same native capture instead of
+  // getUserMedia. Absent → the APK/browser paths are untouched.
+  sttDeps?: SttDeps
   getPromptTexts?: () => string[]
   // Shared event→Block truth: the controller reduces the think/tool events it
   // consumes into this store; the voice page renders from it through the
@@ -290,9 +294,10 @@ export function createVoiceController(deps: VoiceControllerDeps): VoiceControlle
       })
     }
     return new SttSession({
-      // APK native capture when the GBotVoice bridges exist (undefined on
-      // desktop/jsdom → the browser path is untouched).
-      deps: nativeSttDeps(),
+      // Desktop bridge capture when the caller injected sttDeps; else the
+      // APK bridges when they exist (undefined on desktop/jsdom → the
+      // browser path is untouched).
+      deps: deps.sttDeps ?? nativeSttDeps(),
       ptt: true,
       onText: () => {}, // voice displays partial frames only (v1 parity)
       onPartial: (text: string) => deps.onPartial?.(text),

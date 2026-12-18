@@ -284,6 +284,7 @@ export const dict: Dict = {
   sttHoldCancel: '取消',
   sttHoldEdit: '编辑',
   sttHoldHint: '按住说话',
+  sttHoldHintKeyboard: '按住右 Alt 说话',
   sttHoldVoice: '语音对话',
   copy: '复制',
   retryUpload: '重试上传',

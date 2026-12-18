@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import { createInputBar } from './input_bar'
-import { setLocale } from './i18n'
+import { setLocale, retranslate } from './i18n'
 
 afterEach(() => {
   document.body.innerHTML = ''
@@ -93,6 +93,28 @@ function cancelableKeydown(el: HTMLElement, key: string, init: KeyboardEventInit
 describe('createInputBar', () => {
   it('textarea ships the hold-to-talk hint wired for locale switching', () => {
     const ib = mount()
+    expect(ib.textarea.placeholder).toBe('Hold to talk')
+    expect(ib.textarea.getAttribute('data-i18n-placeholder')).toBe('sttHoldHint')
+  })
+
+  it('setHoldHintKeyboard swaps the hint and its i18n key; retranslate follows the new key', () => {
+    const ib = mount()
+    ib.setHoldHintKeyboard(true)
+    expect(ib.textarea.placeholder).toBe('Hold right Alt to talk')
+    expect(ib.textarea.getAttribute('data-i18n-placeholder')).toBe('sttHoldHintKeyboard')
+    // A mid-session language switch retranslates through the swapped key —
+    // not the original hold hint (settings' language switch drives this
+    // same pass over the document).
+    setLocale('zh')
+    try {
+      retranslate(document)
+      expect(ib.textarea.placeholder).toBe('按住右 Alt 说话')
+      retranslate(document)
+    } finally {
+      setLocale('en')
+    }
+    // Switching back off restores the pointer wording and key.
+    ib.setHoldHintKeyboard(false)
     expect(ib.textarea.placeholder).toBe('Hold to talk')
     expect(ib.textarea.getAttribute('data-i18n-placeholder')).toBe('sttHoldHint')
   })

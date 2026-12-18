@@ -438,6 +438,7 @@ afterEach(() => {
   logMock.buffer.length = 0
   delete window.GBotNative
   delete (window as unknown as Record<string, unknown>).GBotAppLogs
+  delete (window as unknown as Record<string, unknown>).__appLogs
   document.body.innerHTML = ''
 })
 
@@ -1575,6 +1576,114 @@ describe('app log card', () => {
       const body = page.root.querySelector('[data-applog-lines]') as HTMLElement
       expect(body.textContent).toContain('daemon desktop line')
     })
+  })
+
+  // The desktop shell (Wails WebView2, no GBotVoice) exposes the Go host's
+  // app-log ring through the postMessage pull channel (desktop_applog.ts):
+  // the app tab is back, its content arrives asynchronously through
+  // window.__appLogs, and a stale answer never overwrites a tab switch.
+  async function openDesktopLog() {
+    const posted: string[] = []
+    vi.stubGlobal('chrome', {
+      webview: {
+        postMessage: (msg: string) => {
+          posted.push(msg)
+        },
+      },
+    })
+    const page = await openPage(makeFetchHandler({ payload: PAYLOAD }))
+    ;(page.root.querySelector('[data-applog-row]') as HTMLElement).click()
+    return { page, posted }
+  }
+  const appLogsFn = (): ((id: number, text: string) => void) => {
+    const fn = (window as unknown as { __appLogs?: (id: number, text: string) => void }).__appLogs
+    if (!fn) throw new Error('window.__appLogs not installed on the desktop shell')
+    return fn
+  }
+  const bodyRows = (page: { root: HTMLElement }): (string | null)[] =>
+    [...body0(page).children].map((c) => (c as HTMLElement).textContent)
+
+  it('desktop shell: three tabs with app active, one pull posted, rows land when __appLogs answers', async () => {
+    const { page, posted } = await openDesktopLog()
+    expect(page.root.querySelector('[data-applog-tab="app"]')?.classList.contains('text-t1')).toBe(true)
+    expect(page.root.querySelector('[data-applog-tab="wui"]')).not.toBeNull()
+    expect(page.root.querySelector('[data-applog-tab="gbot"]')).not.toBeNull()
+    expect(posted).toEqual(['{"type":"app-logs-tail","id":1,"n":500}'])
+    // Async like the daemon log: empty until the host answers.
+    expect(bodyRows(page)).toEqual([])
+    const lines = ['[10:00:00] voice: voice-start host=h:1', '[10:00:00] capture: stop frames=1 silent=0 peak=0.100 dropped=0']
+    appLogsFn()(1, lines.join('\n'))
+    await vi.waitFor(() => {
+      expect(bodyRows(page)).toEqual(lines)
+    })
+  })
+
+  it('desktop shell: reopening the panel pulls again, and the previous pull late answer never fills the new body', async () => {
+    const { page, posted } = await openDesktopLog()
+    // Collapse and reopen BEFORE the first pull is answered: the rebuilt panel
+    // is on the app tab again, so only the pull token can tell the two apart.
+    ;(page.root.querySelector('[data-applog-row]') as HTMLElement).click()
+    ;(page.root.querySelector('[data-applog-row]') as HTMLElement).click()
+    expect(posted).toEqual(['{"type":"app-logs-tail","id":1,"n":500}', '{"type":"app-logs-tail","id":2,"n":500}'])
+    expect(bodyRows(page)).toEqual([])
+    appLogsFn()(1, 'STALE')
+    await flushMicrotasks()
+    expect(bodyRows(page)).toEqual([])
+    appLogsFn()(2, '[10:00:00] second')
+    await vi.waitFor(() => {
+      expect(bodyRows(page)).toEqual(['[10:00:00] second'])
+    })
+  })
+
+  it('desktop shell: stale pull — switching to wui before the answer keeps the wui marker, not STALE', async () => {
+    pushDebugLog('WUI MARKER')
+    const { page, posted } = await openDesktopLog()
+    expect(posted).toEqual(['{"type":"app-logs-tail","id":1,"n":500}'])
+    ;(page.root.querySelector('[data-applog-tab="wui"]') as HTMLElement).click()
+    // The log mock stamps each line with the wall clock; the marker is the
+    // line's exact suffix.
+    const wuiMarkers = (): (string | null)[] =>
+      bodyRows(page).filter((l) => typeof l === 'string' && l.endsWith(' WUI MARKER'))
+    expect(wuiMarkers()).toHaveLength(1)
+    appLogsFn()(1, 'STALE')
+    await flushMicrotasks()
+    expect(wuiMarkers()).toHaveLength(1)
+    expect(bodyRows(page)).not.toContain('STALE')
+    // Back on the app tab the pull runs again (id 2), and THAT answer lands.
+    ;(page.root.querySelector('[data-applog-tab="app"]') as HTMLElement).click()
+    expect(posted).toEqual(['{"type":"app-logs-tail","id":1,"n":500}', '{"type":"app-logs-tail","id":2,"n":500}'])
+    appLogsFn()(2, 'FRESH')
+    await vi.waitFor(() => {
+      expect(bodyRows(page)).toEqual(['FRESH'])
+    })
+  })
+
+  it('desktop shell: an unknown id answering the pull leaves the body empty (no stale resolver)', async () => {
+    const { page } = await openDesktopLog()
+    appLogsFn()(99, 'nobody asked')
+    await flushMicrotasks()
+    expect(bodyRows(page)).toEqual([])
+  })
+
+  it('APK shape (chrome.webview + GBotVoice + GBotAppLogs) → Android tail(500) used, no pull posted', async () => {
+    const posted: string[] = []
+    const tail = vi.fn(() => LINES)
+    vi.stubGlobal('chrome', {
+      webview: {
+        postMessage: (msg: string) => {
+          posted.push(msg)
+        },
+      },
+    })
+    vi.stubGlobal('GBotVoice', {})
+    vi.stubGlobal('GBotAppLogs', { tail, clear: vi.fn() })
+    const page = await openPage(makeFetchHandler({ payload: PAYLOAD }))
+    ;(page.root.querySelector('[data-applog-row]') as HTMLElement).click()
+    expect(tail).toHaveBeenCalledTimes(1)
+    expect(tail).toHaveBeenCalledWith(500)
+    expect(bodyRows(page)).toEqual(LINES.split('\n'))
+    expect(posted).toEqual([])
+    expect((window as unknown as { __appLogs?: unknown }).__appLogs).toBeUndefined()
   })
 
   it('copy writes the fetched tail via the clipboard API and toasts success', async () => {

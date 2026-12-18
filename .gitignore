@@ -8,6 +8,8 @@
 *.prof
 *.test
 coverage.out
+# codec goldens are named .in/.out pairs (pkg/audio/capture/codec_test.go)
+!pkg/audio/capture/testdata/golden/*.out
 
 # GoReleaser output
 /dist/
@@ -79,3 +81,5 @@ pkg/plugins/bin/
 
 # mutate run debris (regenerated per run)
 /go-mutesting-agentic.json
+# Windows audio probe harness (local device bring-up only, never a fixture)
+tools/audiotest/

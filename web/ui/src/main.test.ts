@@ -5,6 +5,10 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 // real boot once, on import.
 vi.mock('./chat', () => ({ createChat: vi.fn(() => ({ root: document.createElement('div') })) }))
 vi.mock('./ws', () => ({ getConnection: () => ({ connected: Promise.resolve(true) }) }))
+// The desktop probe is a synchronous undefined (jsdom has no WebView2
+// bridge): the mount happens synchronously at import, before any assertion.
+// (Stubbing WebSocket to reject would NOT work: onerror is a macrotask.)
+vi.mock('./desktop_stt', () => ({ probeDesktopBridge: () => undefined }))
 
 describe('main boot', () => {
   beforeEach(() => {

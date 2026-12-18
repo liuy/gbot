@@ -65,8 +65,9 @@ import { createVNCSheet } from './vnc_console'
 import { createSettingsPage } from './settings'
 import { createDesktopShell, type DesktopShellHandles } from './desktop_shell'
 import { t } from './i18n'
-import { SttSession, joinSttText } from './stt'
+import { SttSession, joinSttText, type SttDeps } from './stt'
 import { createVoiceHold } from './voice_hold'
+import { attachVoiceKeys } from './voice_keys'
 import { nativeSttDeps } from './stt_native'
 import { createVoiceController } from './voice_controller'
 import { createVoicePage, type VoiceState } from './voice_page'
@@ -537,7 +538,7 @@ const PAGE0_CACHE_MAX = 8
 // dropped whole.
 const nextHistoryNonce = () => Math.floor(Math.random() * Number.MAX_SAFE_INTEGER) + 1
 
-export function createChat(initial: { connected: boolean }): ChatHandles {
+export function createChat(initial: { connected: boolean; nativeStt?: SttDeps }): ChatHandles {
   // ── Module-level state (persists across createChat calls in the same
   // session, mirroring persistedMessages in ChatInterface.tsx).
   const messages: MessageState[] = []
@@ -859,6 +860,8 @@ export function createChat(initial: { connected: boolean }): ChatHandles {
   })
 
   const inputBar = createInputBar({ connected: initial.connected })
+  // The desktop bridge is live: the hold hint teaches the right Alt key.
+  if (initial.nativeStt) inputBar.setHoldHintKeyboard(true)
   // composer-col is the stable hook the desktop shell CSS lifts the cap
   // from (index.css); mx-auto centers under a cap and is inert without one.
   inputBar.root.className = 'composer-col mx-auto px-5 pb-3 pt-1'
@@ -869,9 +872,10 @@ export function createChat(initial: { connected: boolean }): ChatHandles {
   // passes raw deltas through. ptt=true — the finger is the endpointer
   // (hold-to-talk); only the manual stop and the 60s cap can close a round.
   const sttSession = new SttSession({
-    // APK native capture when the GBotVoice bridges exist (undefined on
-    // desktop/jsdom → the browser path is untouched).
-    deps: nativeSttDeps(),
+    // Desktop bridge capture when main.ts probed one; else the APK bridges
+    // when they exist (undefined on desktop/jsdom → the browser path is
+    // untouched).
+    deps: initial.nativeStt ?? nativeSttDeps(),
     ptt: true,
     // hold.active splits the routing: while the overlay owns the utterance,
     // deltas/partial/done go to the hold controller (streaming bar → direct
@@ -925,18 +929,47 @@ export function createChat(initial: { connected: boolean }): ChatHandles {
     teardown: () => sttSession.teardown(),
     status: (m) => inputBar.setSttStatus(m),
     level: () => sttSession.micRMS(),
+    // The hold overlay's chips/smoke/bar confine to the chat column: the
+    // desktop shell folds side panels at will, so the rect is measured per
+    // mount, never cached. The SCROLL container, not the content wrapper —
+    // the wrapper's rect is the whole conversation (top goes negative once
+    // scrolled), the scroll box is the visible column.
+    overlayBounds: () => scroll.getBoundingClientRect(),
   })
+  // Shared hold-start race gate for the pointer and keyboard paths: begin is
+  // gated on sttSession.active (a mic rejection only fires onStatus — without
+  // the gate a dead overlay would pop up with no capture behind it), and the
+  // overlay mounts only for the id/press that is still held after the async
+  // start latency — a lifted finger or a different contact must not mount a
+  // stranded overlay. A rejected start must not surface as an unhandled
+  // rejection — log it; the visible failure surface is a follow-up.
+  const startHoldSession = (
+    origin: { x: number; y: number; pointerId: number },
+    stillHeld: () => boolean,
+  ): void => {
+    if (sttSession.active) return
+    void sttSession.start()
+      .then(() => {
+        if (sttSession.active && stillHeld()) hold.begin(origin)
+      })
+      .catch((e) => inputBar.setSttStatus(String(e)))
+  }
   inputBar.onHoldTalk((origin) => {
-    if (!sttSession.active) {
-      void sttSession.start().then(() => {
-        // The finger may have lifted during the start latency, or a different
-        // finger may be down now (fresh ids per contact): only the SAME id
-        // may mount the overlay, else it strands (no live pointer can settle
-        // it). A rejected start must not surface as an unhandled rejection —
-        // log it; the visible failure surface is a follow-up.
-        if (sttSession.active && inputBar.holdPointerDownId() === origin.pointerId) hold.begin(origin)
-      }).catch((e) => inputBar.setSttStatus(String(e)))
-    }
+    startHoldSession(origin, () => inputBar.holdPointerDownId() === origin.pointerId)
+  })
+  // Keyboard hold-to-talk: same hold state machine, synthesized pointer
+  // events. canArm carries the overlay rules — only the voice face vetoes
+  // (a live conversation and dictation would fight over the mic); the
+  // settings page deliberately does NOT: speaking does not require closing
+  // it. The closures read those late-declared consts lazily, same shape as
+  // onEscLayered below; keydown fires long after createChat returned.
+  // The keyboard listeners live on window (survive DOM teardown), so the
+  // instance's cleanup must detach them or a remount stacks handlers.
+  const voiceKeys = attachVoiceKeys({
+    textarea: inputBar.textarea,
+    canArm: () => !voiceFace,
+    requestHold: (origin, stillHeld) => startHoldSession(origin, stillHeld),
+    isHoldGesturing: () => hold.active,
   })
 
   // ── Voice face (second interaction surface, voice-ui plan) ─────────────
@@ -951,6 +984,9 @@ export function createChat(initial: { connected: boolean }): ChatHandles {
   // rendering code).
   const voiceBlockStore = createEventBlockStore()
   const voiceController = createVoiceController({
+    // Desktop bridge capture for the voice face's mic leg too (same
+    // start-time probe decision as the dictation session above).
+    sttDeps: initial.nativeStt,
     // The closure body runs on a mic final, long after sendUserMessage's const
     // initializes below (same TDZ shape as taskPanel's onStopJob).
     sendUtterance: (text: string) => sendUserMessage(text, [], { voice: true }),
@@ -3390,6 +3426,7 @@ export function createChat(initial: { connected: boolean }): ChatHandles {
     stopStatusSweep()
     if (refreshInterval !== null) clearInterval(refreshInterval)
     document.removeEventListener('keydown', onEscLayered)
+    voiceKeys.detach()
   }
 
   const lastMessageUsage = () => {

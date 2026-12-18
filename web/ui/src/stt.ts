@@ -138,6 +138,22 @@ export function sttWsUrl(): string {
   return `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws/stt`
 }
 
+// isDesktopShell reports the Wails WebView2 shell: window.chrome.webview is
+// the Chromium messaging bridge browsers (and jsdom) never expose. The same
+// probe gates desktop_stt.ts, whose frame/level/error hooks and host control
+// channel only make sense in that shell. GBotVoice (ChatFragment's
+// GBotVoiceBridge, the APK control face) must veto the shell: the APK's
+// WebMessageListener injects window.chrome.webview as a side effect, so the
+// WebView2 probe alone is true on the APK — and the APK's capture lives on
+// GBotVoice.
+export function isDesktopShell(): boolean {
+  const w = window as unknown as {
+    chrome?: { webview?: unknown }
+    GBotVoice?: unknown
+  }
+  return !!w.chrome?.webview && !w.GBotVoice
+}
+
 // Structural superset of the plan's {send, close}: the session must also
 // receive frames and observe unexpected closure. A real WebSocket satisfies
 // this shape; tests inject a MockWebSocket.
@@ -159,7 +175,11 @@ export interface SttWorkletHandle {
 // feeds micRMS when the APK bridge supplies levels (aura parity); browser
 // sessions never create this handle.
 export interface SttNativeCaptureHandle {
-  stop(): void
+  // A promise return means "capture fully stopped AND its in-flight frames
+  // delivered" (the desktop drain; the APK bridge stops synchronously and
+  // returns void — awaiting that is a no-op, Kotlin already ordered the
+  // frames ahead of anything the page does next).
+  stop(): void | Promise<void>
   micLevel?(): number
 }
 
@@ -327,6 +347,15 @@ export class SttSession {
       this.fullTeardown()
       return
     }
+    // Native captures release FIRST, and the desktop bridge's drain resolves
+    // only after Go's tail marker — the pump's last frames have crossed into
+    // the page and gone out on this socket. The ws stop frame must follow
+    // them, never race them: the daemon ends the utterance the moment it
+    // sees stop, and everything behind it is truncated (the APK never had
+    // this race — Kotlin joins its capture thread before the page can act).
+    const cap = this.nativeCapture
+    this.nativeCapture = null
+    await cap?.stop()
     this.socket?.send('{"type":"stop"}')
     await new Promise<void>((resolve) => {
       // done/error tear down the session, which resolves this promise; the
@@ -488,7 +517,10 @@ export class SttSession {
         return
       }
       const prompt = extractPromptTerms(this.opts.getPromptTexts())
-      const startFrame: { type: string; prompt: string; ptt?: boolean } = { type: 'start', prompt }
+      const startFrame: { type: string; prompt: string; ptt?: boolean } = {
+        type: 'start',
+        prompt,
+      }
       if (this.opts.ptt) startFrame.ptt = true
       sock.send(JSON.stringify(startFrame))
       this.activeUtterance = true

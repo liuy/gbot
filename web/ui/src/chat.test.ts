@@ -7630,6 +7630,8 @@ describe('chat mutation kills: dictation and hold-to-talk', () => {
     // Release: pointerup on the document settles the hold (jsdom events
     // carry no pointerId, matching the origin the trigger dispatched).
     document.dispatchEvent(new MouseEvent('pointerup', { bubbles: true, cancelable: true, clientX: 10, clientY: 10 }))
+    // The stop frame lands after the capture-drain microtask inside stop().
+    await flushMicrotasks()
     expect(sock.sentText).toContain('{"type":"stop"}')
     sock.dispatch('{"type":"done","text":"最终文本"}')
     await flushMicrotasks()
@@ -9907,5 +9909,255 @@ describe('Escape layered close — per-popover and flyout-order pins', () => {
     pressEscHere()
     expect(flyout.classList.contains('open')).toBe(false)
     expect(settingsRoot.style.display).toBe('')
+  })
+})
+
+// ── Desktop keyboard hold-to-talk: native capture deps ride the whole
+// pipeline (probe → SttSession → /ws/stt → voice_hold → send/edit), with the
+// overlay blind spots (settings page / voice face) pinned at the chat level.
+describe('desktop keyboard dictation', () => {
+  interface SttSockMock {
+    sentText: string[]
+    sentBinary: ArrayBuffer[]
+    dispatch: (d: unknown) => void
+    closed: boolean
+  }
+  const sttSocks = (): SttSockMock[] =>
+    (sttModule as unknown as { __sttSocks: SttSockMock[] }).__sttSocks
+  const lastStt = (): SttSockMock => sttSocks()[sttSocks().length - 1]
+  const flushMicrotasks = async (): Promise<void> => {
+    for (let i = 0; i < 12; i++) await Promise.resolve()
+  }
+
+  class FakeAudioContext {
+    readonly sampleRate = 16000
+    readonly destination = {}
+    readonly audioWorklet = { addModule: async () => {} }
+    resume() {
+      return Promise.resolve()
+    }
+    close() {
+      return Promise.resolve()
+    }
+    createAnalyser() {
+      return { connect() {}, disconnect() {}, getByteTimeDomainData() {} }
+    }
+    createMediaStreamSource(_s: unknown) {
+      return { connect() {}, disconnect() {} }
+    }
+  }
+  class FakeAudioWorkletNode {
+    readonly port = { onmessage: null as ((e: { data: unknown }) => void) | null }
+    constructor() {}
+    connect() {}
+    disconnect() {}
+  }
+  const realAudioContext = globalThis.AudioContext
+  const realAudioWorkletNode = globalThis.AudioWorkletNode
+  const realBlobUrl = URL.createObjectURL
+
+  let gumCalls = 0
+  const gum = async (): Promise<{ getTracks: () => [] }> => {
+    gumCalls++
+    return { getTracks: () => [] }
+  }
+
+  beforeEach(() => {
+    sttSocks().length = 0
+    gumCalls = 0
+    vi.stubGlobal('AudioContext', FakeAudioContext)
+    vi.stubGlobal('AudioWorkletNode', FakeAudioWorkletNode)
+    Object.defineProperty(navigator, 'mediaDevices', {
+      value: { getUserMedia: gum },
+      configurable: true,
+    })
+    URL.createObjectURL = () => 'blob:mock'
+  })
+  afterEach(() => {
+    vi.stubGlobal('AudioContext', realAudioContext)
+    vi.stubGlobal('AudioWorkletNode', realAudioWorkletNode)
+    URL.createObjectURL = realBlobUrl
+    Reflect.deleteProperty(navigator, 'mediaDevices')
+  })
+
+  function mountNative(nativeStt?: import('./stt').SttDeps) {
+    document.body.innerHTML = ''
+    document.body.removeAttribute('aria-hidden')
+    document.body.style.overflow = ''
+    const rootEl = document.createElement('div')
+    rootEl.id = 'root'
+    document.body.appendChild(rootEl)
+    const chat = createChat({ connected: true, nativeStt })
+    rootEl.appendChild(chat.root)
+    mountedChats.push(chat)
+    return chat
+  }
+
+  const keyHold = (type: 'keydown' | 'keyup'): KeyboardEvent => {
+    const ev = new KeyboardEvent(type, { code: 'AltRight', cancelable: true, bubbles: true })
+    vi.spyOn(ev, 'preventDefault')
+    window.dispatchEvent(ev)
+    return ev
+  }
+  const keyArrow = (code: string): void => {
+    window.dispatchEvent(new KeyboardEvent('keydown', { code, cancelable: true, bubbles: true }))
+  }
+  const enableStt = () =>
+    dispatch({ type: 'config', models: [], current: { provider: 'p', model: 'm' }, stt: true })
+
+  interface NativeFake {
+    deps: import('./stt').SttDeps
+    opened: () => number
+    stopped: () => number
+    sink: () => ((f: Float32Array) => void) | null
+  }
+  const makeNativeDeps = (): NativeFake => {
+    let opened = 0
+    let stopped = 0
+    let sink: ((f: Float32Array) => void) | null = null
+    return {
+      deps: {
+        openNativeCapture: async (onFrame: (f: Float32Array) => void) => {
+          opened++
+          sink = onFrame
+          return {
+            stop: () => {
+              stopped++
+              sink = null
+            },
+            micLevel: () => 0.6,
+          }
+        },
+      },
+      opened: () => opened,
+      stopped: () => stopped,
+      sink: () => sink,
+    }
+  }
+
+  it('right-Alt hold drives the native capture through the full dictation pipeline', async () => {
+    vi.useFakeTimers()
+    const native = makeNativeDeps()
+    mountNative(native.deps)
+    dispatch({ type: 'connect_status', connected: true })
+    enableStt()
+    keyHold('keydown')
+    await vi.advanceTimersByTimeAsync(300)
+    await flushMicrotasks()
+    // Native branch took the capture: the browser mic was never touched.
+    expect(native.opened()).toBe(1)
+    expect(gumCalls).toBe(0)
+    expect(document.querySelector('.vh-root')).toBeTruthy()
+    // The bridge is live: the hint teaches the right Alt key.
+    expect((document.querySelector('textarea') as HTMLTextAreaElement).placeholder).toBe('Hold right Alt to talk')
+    const sock = lastStt()
+    const startFrame = JSON.parse(sock.sentText[0]) as { type: string; ptt: boolean }
+    expect(startFrame).toEqual({ type: 'start', prompt: '', ptt: true })
+    // One 320-sample frame arrives as one 640-byte s16le block after ready.
+    native.sink()!(new Float32Array(320))
+    sock.dispatch('{"type":"ready","mode":"stream"}')
+    expect(sock.sentBinary).toHaveLength(1)
+    expect(sock.sentBinary[0].byteLength).toBe(640)
+    sock.dispatch('{"type":"delta","text":"键入中"}')
+    expect((document.querySelector('.vh-text') as HTMLElement).textContent).toBe('键入中')
+    // Release: the synthesized pointerup settles the hold → stop frame
+    // (after the capture-drain microtask inside stop()).
+    keyHold('keyup')
+    await flushMicrotasks()
+    expect(sock.sentText).toContain('{"type":"stop"}')
+    sock.dispatch('{"type":"done","text":"键盘最终"}')
+    await flushMicrotasks()
+    await vi.advanceTimersByTimeAsync(32)
+    // The done text rides the onSend pipeline as a direct user message.
+    expect(sent.filter((m) => (m as { type?: string }).type === 'message')).toEqual([
+      { type: 'message', text: '键盘最终' },
+    ])
+    expect(native.stopped()).toBe(1)
+    expect(document.querySelector('.vh-root')).toBeNull()
+  })
+
+  it('armed-edit: ArrowRight + hold-key release lands the final text in the textarea with focus', async () => {
+    vi.useFakeTimers()
+    const native = makeNativeDeps()
+    mountNative(native.deps)
+    dispatch({ type: 'connect_status', connected: true })
+    enableStt()
+    keyHold('keydown')
+    await vi.advanceTimersByTimeAsync(300)
+    await flushMicrotasks()
+    const sock = lastStt()
+    sock.dispatch('{"type":"delta","text":"半句"}')
+    keyArrow('ArrowRight')
+    keyHold('keyup')
+    await flushMicrotasks()
+    expect(sock.sentText).toContain('{"type":"stop"}')
+    sock.dispatch('{"type":"done","text":"编辑最终"}')
+    await flushMicrotasks()
+    const ta = document.querySelector('textarea') as HTMLTextAreaElement
+    expect(ta.value).toBe('编辑最终')
+    expect(document.activeElement).toBe(ta)
+    expect(native.stopped()).toBe(1)
+  })
+
+  it('settings page open: the hold key still arms — speaking must not require closing it', async () => {
+    vi.useFakeTimers()
+    const native = makeNativeDeps()
+    mountNative(native.deps)
+    dispatch({ type: 'connect_status', connected: true })
+    enableStt()
+    ;(document.querySelector('[data-settings-btn]') as HTMLElement).click()
+    keyHold('keydown')
+    await vi.advanceTimersByTimeAsync(300)
+    await flushMicrotasks()
+    expect(native.opened()).toBe(1)
+    expect(document.querySelector('.vh-root')).not.toBeNull()
+    keyHold('keyup')
+    await vi.advanceTimersByTimeAsync(50)
+    await flushMicrotasks()
+    // The voice face remains a veto: only one audio mode at a time.
+  })
+
+  it('voice face open: the hold key never arms; no second hold fights the face', async () => {
+    vi.useFakeTimers()
+    const native = makeNativeDeps()
+    mountNative(native.deps)
+    dispatch({ type: 'connect_status', connected: true })
+    enableStt()
+    keyHold('keydown')
+    await vi.advanceTimersByTimeAsync(300)
+    await flushMicrotasks()
+    expect(native.opened()).toBe(1)
+    const sock = lastStt()
+    sock.dispatch('{"type":"delta","text":"转语音"}')
+    keyArrow('ArrowLeft')
+    keyHold('keyup')
+    await flushMicrotasks()
+    expect(document.querySelector('.voice-page')).toBeTruthy()
+    expect(native.stopped()).toBe(1)
+    const openedBefore = native.opened()
+    // The textarea is still empty and focus is on body: only the voiceFace
+    // overlay rule can keep the space from starting a second hold here.
+    const ev = keyHold('keydown')
+    await vi.advanceTimersByTimeAsync(300)
+    await flushMicrotasks()
+    expect(ev.preventDefault).not.toHaveBeenCalled()
+    expect(native.opened()).toBe(openedBefore)
+    expect(gumCalls).toBe(0)
+    expect(document.querySelector('.vh-root')).toBeNull()
+  })
+
+  it('without nativeStt the keyboard hold falls back to getUserMedia', async () => {
+    vi.useFakeTimers()
+    mountNative(undefined)
+    dispatch({ type: 'connect_status', connected: true })
+    enableStt()
+    // No bridge: the pointer wording stays (web path unchanged).
+    expect((document.querySelector('textarea') as HTMLTextAreaElement).placeholder).toBe('Hold to talk')
+    keyHold('keydown')
+    await vi.advanceTimersByTimeAsync(300)
+    await flushMicrotasks()
+    expect(gumCalls).toBe(1)
+    expect(document.querySelector('.vh-root')).toBeTruthy()
+    keyHold('keyup')
   })
 })

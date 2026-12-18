@@ -1170,21 +1170,24 @@ model-viewer { --progress-bar-color: var(--color-blue); }
     box-shadow: 0 0 34px 6px color-mix(in srgb, var(--color-blue) 55%, transparent),
       0 0 80px 18px color-mix(in srgb, var(--color-blue) 25%, transparent);
   }
-  100% { box-shadow: 0 0 20px -6px color-mix(in srgb, var(--color-blue) 55%, transparent); }
+  100% { box-shadow: 0 0 18px -8px color-mix(in srgb, var(--color-blue) 50%, transparent); }
 }
-/* The bloom holds (forwards) and hands off to a low-amplitude breathe that
+/* The bloom holds (forwards) and hands off to a breathe that
    stays lit until done lands — the decode wait is never a dark gap. The
    final decode burst can outlast the choreography, so the light is the
    "still working" signal; extinguishGlow() swaps in .vh-card-glow-off the
-   same frame done arrives (light out = words home). */
-.vh-host-card.vh-card-breathe { animation: vh-glowbreathe 1.6s ease-in-out infinite alternate; }
+   same frame done arrives (light out = words home). Amplitude is deliberate:
+   the swell grows AND densifies (a bloom that grows while thinning reads as
+   no motion at all — device report), and the 1s leg keeps the wait feeling
+   worked-on, not idle. */
+.vh-host-card.vh-card-breathe { animation: vh-glowbreathe 1s ease-in-out infinite alternate; }
 @keyframes vh-glowbreathe {
-  from { box-shadow: 0 0 20px -6px color-mix(in srgb, var(--color-blue) 55%, transparent); }
-  to   { box-shadow: 0 0 26px 2px color-mix(in srgb, var(--color-blue) 40%, transparent); }
+  from { box-shadow: 0 0 18px -8px color-mix(in srgb, var(--color-blue) 50%, transparent); }
+  to   { box-shadow: 0 0 40px 8px color-mix(in srgb, var(--color-blue) 70%, transparent); }
 }
 .vh-host-card.vh-card-glow-off { animation: vh-glowfade 0.2s ease-out forwards; }
 @keyframes vh-glowfade {
-  from { box-shadow: 0 0 20px -6px color-mix(in srgb, var(--color-blue) 55%, transparent); }
+  from { box-shadow: 0 0 18px -8px color-mix(in srgb, var(--color-blue) 50%, transparent); }
   to   { box-shadow: 0 0 0 0 transparent; }
 }
 /* Scroll/selection takeover guard, scoped to the hold window: the touch

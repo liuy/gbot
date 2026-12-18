@@ -309,6 +309,7 @@ export const dict = {
   sttHoldCancel: 'Cancel',
   sttHoldEdit: 'Edit',
   sttHoldHint: 'Hold to talk',
+  sttHoldHintKeyboard: 'Hold right Alt to talk',
   sttHoldVoice: 'Voice chat',
   copy: 'Copy',
   retryUpload: 'Retry upload',

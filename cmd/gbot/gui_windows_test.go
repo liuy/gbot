@@ -38,4 +38,17 @@ func TestWindowOptionsStartMaximised(t *testing.T) {
 	if opts.Windows.NonClientRegionSupport {
 		t.Fatal("Windows.NonClientRegionSupport = true, want zero value (no frameless shell)")
 	}
+	// The desktop dictation control channel moved off the simple-emit event
+	// path onto RawMessageHandler: the page's bare voice-start/voice-stop
+	// postMessages reach the voice bridge only through it, so both halves are
+	// pinned. The old option must stay OFF — the wails:event:emit path would
+	// be an unguarded second entry — and the handler must be wired, or the
+	// page's messages vanish and dictation silently degrades to getUserMedia
+	// (a regression no compile error would catch).
+	if opts.AllowSimpleEventEmit {
+		t.Fatal("AllowSimpleEventEmit = true, want false (control moved to RawMessageHandler)")
+	}
+	if appOptions().RawMessageHandler == nil {
+		t.Fatal("RawMessageHandler = nil, want wired (bare postMessage voice control)")
+	}
 }

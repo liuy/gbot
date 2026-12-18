@@ -13,7 +13,9 @@ skip_with_build_tags: false
 # killGroup is the same post-Wait group kill). host_spawn_procfs.go is the
 # same class one level up: a sessionPgrp mutant that matches other sessions
 # would kill them. host_spawn_darwin.go is never compiled on this Linux host,
-# so each of its mutants would score ESCAPED without any test running it.
+# so each of its mutants would score ESCAPED without any test running it. The
+# capture package's syscall halves are the same class: wasapi_windows.go,
+# coreaudio_darwin.go and sys_darwin.go are never compiled here either.
 exclude_dirs:
   - pkg/mcp/process_unix.go
   - pkg/tool/bash/process_unix.go
@@ -23,6 +25,9 @@ exclude_dirs:
   - pkg/plugins/host_spawn_windows.go
   - pkg/plugins/service_proc_unix.go
   - pkg/plugins/service_proc_windows.go
+  - pkg/audio/capture/wasapi_windows.go
+  - pkg/audio/capture/coreaudio_darwin.go
+  - pkg/audio/capture/sys_darwin.go
 
 # The checksums in test/mutesting-blacklist.txt are survivors no test may
 # kill, in five classes (file:line of each entry is recorded in the run that

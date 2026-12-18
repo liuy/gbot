@@ -24,6 +24,12 @@ export interface VoiceHoldDeps {
   teardown(): void // sttSession.teardown: hard abort, no stop frame, no onDone
   status(msg: string | null): void // error bubble (setSttStatus)
   level(): number // micRMS injection point
+  // Measured fresh on every mount (the desktop side panels fold and dock at
+  // will, so the chat column's rect is never cached): chips, smoke and bar
+  // are confined to the column. Phone: the column spans the viewport, the
+  // confine step stands down, and the stylesheet's viewport-anchored
+  // positions rule untouched — byte-identical phone behavior.
+  overlayBounds?(): DOMRect | null
 }
 
 export interface VoiceHoldHandle {
@@ -439,6 +445,24 @@ export function createVoiceHold(deps: VoiceHoldDeps): VoiceHoldHandle {
       chipVoice.appendChild(renderIcon('phone'))
       rootEl.append(overlay, auraEl, barEl, chipCancel, chipVoice, chipEdit)
       document.body.appendChild(rootEl)
+      // Desktop multi-column confinement: the stylesheet anchors the chips,
+      // smoke and bar to the viewport (phone's whole UI IS the chat screen),
+      // but a desktop chat column sits between foldable side panels. Measure
+      // the column NOW — not cached, the panels move between holds — and pin
+      // inline positions inside it. The -1 tolerates a fractional-px scrollbar
+      // rounding; scrollbars are globally hidden, so phone measures exactly
+      // innerWidth. Stands down when the column spans the viewport (phone) or
+      // measures zero (jsdom rects): stylesheet rules.
+      const b = deps.overlayBounds?.() ?? null
+      if (b && b.width > 0 && b.width < window.innerWidth - 1) {
+        auraEl.style.left = `${b.left + b.width / 2}px`
+        auraEl.style.top = `${b.top + b.height / 2}px`
+        barEl.style.left = `${b.left + b.width / 2}px`
+        barEl.style.top = `${b.top + b.height / 2}px`
+        chipVoice.style.left = `${b.left + 46}px`
+        chipEdit.style.right = `${window.innerWidth - b.right + 46}px`
+        chipCancel.style.left = `${b.left + b.width / 2 - 29}px`
+      }
       // Magnet centers, measured once post-mount: the chips never move, and
       // a per-move getBoundingClientRect would force layout reads at
       // pointer rate (jsdom's zero rects measure far → dim, matching the

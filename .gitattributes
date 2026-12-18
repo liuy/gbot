@@ -1,0 +1,4 @@
+# The C-generated goldens are raw PCM: a CRLF translation under core.autocrlf
+# would change the bytes and TestCodecGolden's byte-exact comparison with them.
+pkg/audio/capture/testdata/golden/*.in binary
+pkg/audio/capture/testdata/golden/*.out binary

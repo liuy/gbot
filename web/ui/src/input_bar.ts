@@ -137,6 +137,11 @@ export interface InputBarHandles {
   // controller's slide-arm math base; move/up handling passes to it here —
   // the mic tap toggle this once shared dictation with is retired.
   onHoldTalk: (cb: (origin: { x: number; y: number; pointerId: number }) => void) => void
+  // setHoldHintKeyboard swaps the hold hint to the keyboard dictation
+  // wording (the desktop bridge exists): placeholder + the
+  // data-i18n-placeholder key both move so a language switch retranlates
+  // through the swapped key, not the original.
+  setHoldHintKeyboard: (on: boolean) => void
   // Pointer id of the press physically down on the wrap (null = none): the
   // async stt start (chat.ts) must not mount the hold overlay for a finger
   // that already lifted during the start latency, and must not mount it for
@@ -1371,6 +1376,11 @@ export function createInputBar(initial: {
     },
     onHoldTalk: (cb) => {
       holdTalkCb = cb
+    },
+    setHoldHintKeyboard: (on) => {
+      const key = on ? 'sttHoldHintKeyboard' : 'sttHoldHint'
+      textarea.placeholder = t(key)
+      textarea.setAttribute('data-i18n-placeholder', key)
     },
     holdPointerDownId: () => holdPointerDownId,
     setConnected: (c: boolean) => {

@@ -144,8 +144,15 @@ interface SttSocketShim {
   bufferedAmount: number
 }
 
-function makeOpts(overrides: Partial<SttSessionOpts> = {}): SttSessionOpts {
-  return {
+// The stop frame now lands one microtask after stop() is called (the
+// no-op capture drain await); tests asserting on the wire or dispatching
+// done must first let those microtasks run.
+const drainTicks = async (): Promise<void> => {
+  await Promise.resolve()
+  await Promise.resolve()
+}
+
+function makeOpts(overrides: Partial<SttSessionOpts> = {}): SttSessionOpts {  return {
     onText: vi.fn(),
     onPartial: vi.fn(),
     onDone: vi.fn(),
@@ -610,6 +617,8 @@ describe('SttSession', () => {
     const pttWs = MockWebSocket.instances.at(-1)!
     expect(JSON.parse(pttWs.sentText[0])).toEqual({ type: 'start', prompt: 'bias', ptt: true })
     const stop = pttSession.stop()
+    // The stop frame lands after the (no-op) capture drain microtask.
+    await drainTicks()
     pttWs.dispatch('{"type":"done","text":"ok"}')
     await stop
   })
@@ -707,6 +716,8 @@ describe('SttSession', () => {
   it('manual stop sends stop and tears down on done', async () => {
     const { s, opts, ws } = await startedSession()
     const p = s.toggle() // close direction
+    // The stop frame lands after the (no-op) capture drain microtask.
+    await drainTicks()
     expect(ws.sentText.some((m) => m.includes('"stop"'))).toBe(true)
     ws.dispatch('{"type":"done","text":"尾段"}')
     await p
@@ -720,6 +731,7 @@ describe('SttSession', () => {
     const { s, opts } = await startedSession()
 
     const p = s.toggle()
+    await vi.advanceTimersByTimeAsync(0) // drain microtask: the stop frame lands
     vi.advanceTimersByTime(5000)
     await p
     const msgs = (opts.onStatus as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0])
@@ -734,6 +746,7 @@ describe('SttSession', () => {
     const { s, opts } = await startedSession()
     const p1 = s.toggle()
     const p2 = s.toggle()
+    await vi.advanceTimersByTimeAsync(0) // drain microtasks: both stop frames land
     vi.advanceTimersByTime(5000)
     await p1
     await p2
@@ -1058,6 +1071,7 @@ describe('SttSession', () => {
     await s.toggle()
     const ws1 = MockWebSocket.instances[0]
     const p = s.toggle()
+    await vi.advanceTimersByTimeAsync(0) // drain microtask: the stop frame lands
     ws1.dispatch('{"type":"done","text":"x"}')
     await p
     await s.toggle()
@@ -1083,8 +1097,10 @@ describe('SttSession', () => {
     await s.toggle()
     const ws1 = MockWebSocket.instances[0]
     const p1 = s.toggle() // arms t1 (fires at 5000)
+    await vi.advanceTimersByTimeAsync(0) // drain microtask: the stop frame lands
     vi.advanceTimersByTime(1000)
     const p2 = s.toggle() // arms t2 (fires at 6000); stopTimer handle now t2
+    await vi.advanceTimersByTimeAsync(0) // p2's stop frame lands
     ws1.dispatch('{"type":"done","text":"ok"}') // fullTeardown clears t2 only
     await p2
     vi.advanceTimersByTime(5000) // stale t1 fires at t=5000 with torn=true
@@ -1163,6 +1179,99 @@ describe('SttSession native capture branch', () => {
     await s.toggle()
     const ws = MockWebSocket.instances[0]
     expect(JSON.parse(ws.sentText[0])).toEqual({ type: 'start', prompt: 'bias', ptt: true })
+  })
+  // The daemon has zero desktop special cases: the start frame is byte-
+  // identical in every shell (desktop frames ride the same socket after the
+  // start, pushed in by the page's __voiceFrame sink).
+  it('desktop shell: native branch keeps the plain start frame', async () => {
+    vi.stubGlobal('chrome', { webview: {} })
+    const opts = makeOpts({ ptt: true, getPromptTexts: () => ['bias'] })
+    const { deps } = nativeDeps()
+    const s = new SttSession({ ...opts, deps })
+    await s.toggle()
+    const ws = MockWebSocket.instances[0]
+    expect(JSON.parse(ws.sentText[0])).toEqual({ type: 'start', prompt: 'bias', ptt: true })
+    vi.unstubAllGlobals()
+  })
+  it('desktop shell: browser branch keeps the plain start frame too', async () => {
+    vi.stubGlobal('chrome', { webview: {} })
+    const opts = makeOpts()
+    const { deps } = makeDeps()
+    const s = new SttSession({ ...opts, deps })
+    await s.toggle()
+    const ws = MockWebSocket.instances[0]
+    expect(JSON.parse(ws.sentText[0])).toEqual({ type: 'start', prompt: '' })
+    vi.unstubAllGlobals()
+  })
+  it('APK start frame: GBotVoice vetoes the desktop shell even though chrome.webview exists', async () => {
+    // The APK's WebMessageListener injects window.chrome.webview as a side
+    // effect of GBotVoicePort — with only the WebView2 probe the APK would
+    // take the desktop branch (its capture lives on GBotVoice) and go mute.
+    // The APK start bytes must stay exactly as they are.
+    vi.stubGlobal('chrome', { webview: {} })
+    vi.stubGlobal('GBotVoice', {})
+    const opts = makeOpts({ ptt: true, getPromptTexts: () => ['bias'] })
+    const { deps } = nativeDeps()
+    const s = new SttSession({ ...opts, deps })
+    await s.toggle()
+    const ws = MockWebSocket.instances[0]
+    expect(JSON.parse(ws.sentText[0])).toEqual({ type: 'start', prompt: 'bias', ptt: true })
+    vi.unstubAllGlobals()
+  })
+  it('native stop: bridge voice-stop first, the ws stop frame only after the drain', async () => {
+    const opts = makeOpts()
+    let releaseDrain!: () => void
+    const drained = new Promise<void>((resolve) => {
+      releaseDrain = resolve
+    })
+    const calls = { stop: 0 }
+    let frameCb: ((f: Float32Array) => void) | null = null
+    const handle: SttNativeCaptureHandle = {
+      stop: () => {
+        calls.stop++
+        return drained
+      },
+    }
+    const deps: SttDeps = {
+      createAudioContext: () => {
+        throw new Error('browser path must not run')
+      },
+      getUserMedia: () => {
+        throw new Error('browser path must not run')
+      },
+      loadWorklet: () => {
+        throw new Error('browser path must not run')
+      },
+      connectSocket: () => new MockWebSocket() as unknown as SttSocketShim,
+      openNativeCapture: (f) => {
+        frameCb = f
+        return Promise.resolve(handle)
+      },
+    }
+    const s = new SttSession({ ...opts, deps })
+    await s.toggle()
+    const ws = MockWebSocket.instances[MockWebSocket.instances.length - 1]!
+    // Frames ride the socket only once the model is ready; before that they
+    // sit in the pending buffer.
+    ws.dispatch('{"type":"ready","mode":"batch"}')
+    frameCb!(floatTo16Le(Float32Array.from([0.5])))
+    const stopPromise = s.stop()
+    // Capture stops first; while the drain is pending the ws stop frame
+    // must not leave — the daemon would truncate everything behind it.
+    expect(calls.stop).toBe(1)
+    expect(ws.sentText.some((m) => m.includes('"stop"'))).toBe(false)
+    // In-flight frame released by the pump after voice-stop: it still lands
+    // on the socket, ahead of the stop frame.
+    frameCb!(floatTo16Le(Float32Array.from([0.6])))
+    releaseDrain()
+    // Let the drain microtask send the stop frame; only then does the
+    // daemon answer done.
+    await drainTicks()
+    ws.dispatch('{"type":"done","text":"ok"}')
+    await stopPromise
+    expect(ws.sentText.some((m) => m.includes('"stop"'))).toBe(true)
+    // Exactly two frames reached the socket before the stop frame.
+    expect(ws.sentBinary).toHaveLength(2)
   })
 
   // D1.5 round-trip proof, hand-written byte pairs (not re-encoded via
@@ -1299,6 +1408,7 @@ describe('SttSession native capture branch', () => {
     const s = new SttSession({ ...opts, deps })
     await s.toggle()
     const p = s.toggle() // stop direction
+    await vi.advanceTimersByTimeAsync(0) // drain microtask: the stop frame lands
     vi.advanceTimersByTime(5000)
     await p
     expect(calls.stop).toBe(1)

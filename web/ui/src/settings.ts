@@ -21,6 +21,7 @@ import { notifyCapsule } from './capsule'
 import { markUpgrading, failUpgrade } from './ws'
 import { createTargetStore, isLoopbackHost } from './target_store'
 import { pluginUiUpdates } from './plugin_host'
+import { desktopAppLogs, type DesktopAppLogs } from './desktop_applog'
 
 // Settings page — provider CRUD against /api/settings/*. The page is a
 // full-screen overlay (z above sidebar and artifact sheet) opened from the
@@ -2089,9 +2090,11 @@ export function createSettingsPage(
   })
 
   // --------------------------------------------------------------- app logs
-  // Read-only view into the Android host's app-side log buffer. The name
-  // mirrors AppLogsBridge.BRIDGE_NAME in the Android shell; on a desktop
-  // browser the whole card stays out of the page instead of degrading.
+  // Read-only view into the host shell's app-side log buffer. Two shells
+  // expose it: the Android APK through a synchronous JavascriptInterface
+  // (GBotAppLogs, AppLogsBridge.BRIDGE_NAME), the Windows desktop shell
+  // through the postMessage pull channel (desktop_applog.ts). In a plain
+  // browser neither exists and the card keeps its daemon-log tabs only.
   const APP_LOGS_BRIDGE = 'GBotAppLogs'
   interface AppLogsBridge {
     tail: (n: number) => string
@@ -2099,6 +2102,19 @@ export function createSettingsPage(
   }
   const appLogsBridge = (): AppLogsBridge | undefined =>
     (window as unknown as Record<string, AppLogsBridge | undefined>)[APP_LOGS_BRIDGE]
+  // The APK path wins when both shapes are present: its WebView2 injects
+  // window.chrome.webview as a side effect, and isDesktopShell() vetoes the
+  // APK through GBotVoice anyway.
+  type AppLogSource =
+    | { kind: 'android'; bridge: AppLogsBridge }
+    | { kind: 'desktop'; logs: DesktopAppLogs }
+  const appLogSource = (): AppLogSource | undefined => {
+    const bridge = appLogsBridge()
+    if (bridge) return { kind: 'android', bridge }
+    const logs = desktopAppLogs()
+    if (logs) return { kind: 'desktop', logs }
+    return undefined
+  }
 
   const appLogHead = createElement(
     'div',
@@ -2116,22 +2132,27 @@ export function createSettingsPage(
   const appLogPanel = createElement('div', 'hidden border-t border-hairline')
   appLogPanel.setAttribute('data-applog-panel', '')
   // Unified logs viewer, 3 tabs sharing one body + copy button:
-  //   app  — Android host log buffer via the GBotAppLogs bridge
+  //   app  — the host shell's app log: Android bridge (sync) or the desktop
+  //          pull channel (async, desktop_applog.ts)
   //   wui  — this WebView's console ring buffer (log.ts)
   //   gbot — daemon gbot.log tail via GET /api/logs (async)
-  // The card is Android-shell-only: absent bridge means no card at all.
+  // Without a host shell there is no app tab and the daemon log is default.
   type AppLogTab = 'app' | 'wui' | 'gbot'
   let activeLogTab: AppLogTab = 'app'
   let gbotFetchSeq = 0
+  // The app tab's own stale token: a desktop pull answered after the user
+  // switched tabs (or reopened the panel, which pulls afresh) must not
+  // overwrite what is on screen.
+  let appPullSeq = 0
   // Content of the ACTIVE tab — the copy button always ships this.
   let appLogText = ''
 
   const renderAppLogPanel = () => {
     appLogPanel.replaceChildren()
-    const bridge = appLogsBridge()
-    // Default tab follows the platform: the freshest Android host buffer
-    // when the shell is present, the daemon log otherwise (desktop).
-    activeLogTab = bridge ? 'app' : 'gbot'
+    const source = appLogSource()
+    // Default tab follows the host: the freshest shell buffer when there is
+    // one, the daemon log otherwise.
+    activeLogTab = source ? 'app' : 'gbot'
     appLogText = ''
 
     // Tab row (left) + copy icon (right) share one row; tabs are literal
@@ -2151,7 +2172,7 @@ export function createSettingsPage(
     )
     body.setAttribute('data-applog-lines', '')
 
-    const tabKeys: Array<readonly [AppLogTab, StaticKey]> = bridge
+    const tabKeys: Array<readonly [AppLogTab, StaticKey]> = source
       ? [
           ['app', 'appLogTabApp'],
           ['wui', 'appLogTabWui'],
@@ -2186,8 +2207,25 @@ export function createSettingsPage(
 
     const loadActiveTab = () => {
       if (activeLogTab === 'app') {
-        // The app tab only exists when the shell registered the bridge.
-        if (bridge) fillBody(bridge.tail(500))
+        // The app tab only exists when a host shell registered a source.
+        if (source?.kind === 'android') fillBody(source.bridge.tail(500))
+        else if (source?.kind === 'desktop') {
+          // The pull is async like the daemon log: empty until it answers,
+          // and the seq token drops an answer that outran a tab switch.
+          const seq = ++appPullSeq
+          fillBody('')
+          void source.logs
+            .pull(500)
+            .then((text) => {
+              if (seq !== appPullSeq) return
+              if (activeLogTab === 'app' && !appLogPanel.classList.contains('hidden')) {
+                fillBody(text)
+              }
+            })
+            .catch(() => {
+              // Host never answered — show nothing rather than an error row.
+            })
+        }
       } else if (activeLogTab === 'wui') {
         fillBody(getDebugLogs().join('\n'))
       } else {
@@ -2288,8 +2326,9 @@ export function createSettingsPage(
   defaultsPanel.append(llmDefaultRow.unit, sttDefaultRow.unit, ttsDefaultRow.unit)
   // GENERAL closes the home menu as the catch-all section (iOS Settings shape):
   // language/theme/hljs, then the log viewer, then version+restart as the
-  // very last row. The viewer mounts everywhere — desktop simply has no
-  // app tab (no Android shell bridge) and defaults to the daemon log.
+  // very last row. The viewer mounts everywhere: with a host shell (APK or
+  // desktop) the app tab leads; in a plain browser there is no app tab and
+  // the daemon log is the default.
   menuCard.append(divider(), systemRow)
   const logDivider = divider()
   menuCard.insertBefore(logDivider, systemRow)

@@ -57,6 +57,88 @@ function beginHold(deps: Deps) {
   return h
 }
 
+// Desktop multi-column confinement: chips/smoke/bar pin inside the measured
+// chat column. A narrow (non-fullscreen) rect activates the clamp; a
+// viewport-wide or zero rect (phone, jsdom) stands it down.
+describe('voice hold overlay confinement', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'requestAnimationFrame', 'cancelAnimationFrame', 'performance'],
+    })
+  })
+  afterEach(() => {
+    document.querySelectorAll('.vh-root').forEach((el) => el.remove())
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+    vi.useRealTimers()
+  })
+
+  it('narrow column: chips, smoke and bar pin inside the measured bounds (fresh each mount)', () => {
+    let bounds = { left: 300, top: 0, right: 900, bottom: 800, width: 600, height: 800 }
+    const deps = makeDeps()
+    const h = createVoiceHold({ ...deps, overlayBounds: () => bounds as DOMRect })
+    h.begin({ x: 600, y: 700, pointerId: 1 })
+    const root = rootEl()
+    const voice = root.querySelector('.vh-chip-voice') as HTMLElement
+    const edit = root.querySelector('.vh-chip-edit') as HTMLElement
+    const cancel = root.querySelector('.vh-chip-cancel') as HTMLElement
+    const aura = root.querySelector('.vh-aura') as HTMLElement
+    const bar = root.querySelector('.vh-bar') as HTMLElement
+    // Voice rides the column's left edge, edit its right (innerWidth 1024
+    // in jsdom), cancel its center.
+    expect(voice.style.left).toBe('346px')
+    expect(edit.style.right).toBe('170px')
+    expect(cancel.style.left).toBe('571px')
+    // Smoke and bar ride the column's center.
+    expect(aura.style.left).toBe('600px')
+    expect(aura.style.top).toBe('400px')
+    expect(bar.style.left).toBe('600px')
+    expect(bar.style.top).toBe('400px')
+    // The panels fold: the NEXT mount measures the new rect, not a cache.
+    h.fail('sttTranscribeFailed')
+    bounds = { left: 100, top: 0, right: 700, bottom: 800, width: 600, height: 800 }
+    const h2 = createVoiceHold({ ...deps, overlayBounds: () => bounds as DOMRect })
+    h2.begin({ x: 400, y: 700, pointerId: 2 })
+    expect((rootEl().querySelector('.vh-chip-voice') as HTMLElement).style.left).toBe('146px')
+    expect((rootEl().querySelector('.vh-chip-edit') as HTMLElement).style.right).toBe('370px')
+  })
+
+  it('scrolled conversation: the pinned center follows the measured box, so a content-shaped rect would be visibly wrong', () => {
+    // chat.ts must hand the VISIBLE column (the scroll container): a scroll
+    // CONTENT rect (negative top, whole-conversation height) would place the
+    // pinned center thousands of px off-screen. The formula pins center =
+    // top + height/2 — this case documents that a content rect lands at
+    // 2000px (off any viewport), the failure the chat.ts wiring prevents.
+    const bounds = { left: 300, top: -4000, right: 900, bottom: 8000, width: 600, height: 12000 }
+    const deps = makeDeps()
+    const h = createVoiceHold({ ...deps, overlayBounds: () => bounds as DOMRect })
+    h.begin({ x: 600, y: 700, pointerId: 1 })
+    const aura = rootEl().querySelector('.vh-aura') as HTMLElement
+    expect(aura.style.top).toBe('2000px')
+    expect(aura.style.left).toBe('600px')
+  })
+
+  it('viewport-wide column (phone) or zero rect (jsdom): stylesheet rules untouched', () => {
+    const deps = makeDeps()
+    const phone = createVoiceHold({
+      ...deps,
+      overlayBounds: () => ({ left: 0, top: 0, right: 400, bottom: 800, width: 400, height: 800 }) as DOMRect,
+    })
+    vi.spyOn(window, 'innerWidth', 'get').mockReturnValue(400)
+    phone.begin({ x: 200, y: 700, pointerId: 1 })
+    const voice = rootEl().querySelector('.vh-chip-voice') as HTMLElement
+    expect(voice.style.left).toBe('') // stylesheet's 46px rules, no inline pin
+    phone.fail('sttTranscribeFailed')
+    // jsdom zero rect: bounds provider returns it, the clamp stands down.
+    const jsdom = createVoiceHold({
+      ...deps,
+      overlayBounds: () => ({ left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 }) as DOMRect,
+    })
+    jsdom.begin({ x: 100, y: 100, pointerId: 2 })
+    expect((rootEl().querySelector('.vh-chip-voice') as HTMLElement).style.left).toBe('')
+  })
+})
+
 function rootEl(): HTMLElement {
   const el = document.querySelector('.vh-root')
   if (!el) throw new Error('hold overlay not mounted')
