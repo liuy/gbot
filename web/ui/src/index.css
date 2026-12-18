@@ -967,8 +967,11 @@ model-viewer { --progress-bar-color: var(--color-blue); }
 /* The artifacts refresh button targets the expanded desktop nav: phones and
    the collapsed rail pull fresh-on-open instead (drawer fetch / rail flyout
    pull). Default hidden, restored on the desktop shell. */
-[data-refresh-artifacts] { display: none; }
-.desktop-shell [data-refresh-artifacts] { display: flex; }
+/* Scoped to the BUTTON: the desktop title also carries
+   [data-refresh-artifacts] (title-as-refresh), and an unscoped hide rule
+   would blank the whole header on narrow fine-pointer windows. */
+button[data-refresh-artifacts] { display: none; }
+.desktop-shell button[data-refresh-artifacts] { display: flex; }
 /* The z-50 task button lives inside the main column while popups are
    body-level z-40, so the column must be a stacking context on every
    platform. On phones the sidebar-slide transform used to provide one only
@@ -1026,17 +1029,36 @@ model-viewer { --progress-bar-color: var(--color-blue); }
 /* Kebab menu for the sidebar Artifacts header (refresh + clear-all).
    Same opaque surface tokens as .rail-flyout, but absolutely anchored to
    the header row instead of fixed to the rail. */
-.artifacts-menu { position: absolute; right: -10px; top: calc(100% + 8px); min-width: 172px; padding: 4px; z-index: 44;
-  background: var(--color-flyout-solid); border: 1px solid var(--color-hairline); border-radius: var(--radius-popover);
-  box-shadow: var(--shadow-popover);
-  opacity: 0; visibility: hidden; transform: translateY(-4px) scale(.98); transform-origin: 100% 0;
-  transition: opacity var(--dur-normal) cubic-bezier(.2,.8,.2,1), transform var(--dur-normal) cubic-bezier(.2,.8,.2,1), visibility 0s var(--dur-normal); }
-.artifacts-menu.open { opacity: 1; visibility: visible; transform: translateY(0) scale(1);
-  transition: opacity var(--dur-normal) cubic-bezier(.2,.8,.2,1), transform var(--dur-normal) cubic-bezier(.2,.8,.2,1); }
-.artifacts-menu button { display: flex; align-items: center; gap: 8px; width: 100%; border: 0; background: transparent;
-  color: var(--color-t1); font-size: 12.5px; padding: 7px 10px; border-radius: 8px; cursor: pointer; text-align: left; }
-.artifacts-menu button:hover { background: rgba(255, 255, 255, 0.06); }
-.artifacts-menu button.artifacts-menu-danger { color: var(--color-danger); }
+/* The Artifacts title doubles as the desktop refresh control (click to
+   refresh, native title tooltip): hover feedback without stealing weight
+   from the trash beside it. */
+/* [data-tip] is the project-wide styled tooltip: CSS-only pseudo-element on
+   the flyout palette (v1 of the tooltip-demo pick), 400ms delay so casual
+   pointer passes don't flash it, fading in below the anchor — inside the
+   list container, so it cannot be clipped. */
+[data-tip] { position: relative; }
+[data-tip]::after {
+  content: attr(data-tip);
+  position: absolute; left: -2px; top: calc(100% + 7px);
+  padding: 5px 10px; font-size: 12px; line-height: 1.4; white-space: nowrap;
+  color: var(--color-t1); pointer-events: none; z-index: 60;
+  background: var(--color-flyout-solid); border: 1px solid var(--color-hairline);
+  border-radius: var(--radius-popover); box-shadow: var(--shadow-popover);
+  opacity: 0; transform: translateY(-3px);
+  transition: opacity .18s ease, transform .18s ease;
+}
+[data-tip]:hover::after {
+  opacity: 1; transform: translateY(0);
+  /* Enter delays 400ms (pointer passes must not flash it); leave is instant. */
+  transition-delay: .4s;
+}
+.sidebar-artifacts [data-refresh-artifacts][role='button'] { cursor: pointer; }
+/* Hover feedback via COLOR, never opacity: opacity is a whole-element
+   multiply, so it would dim the ::after tooltip to translucent while
+   hovered and flash it solid on the way out (device report). The glyph
+   strokes currentColor, so one color swap lights text and glyph together. */
+.sidebar-artifacts [data-refresh-artifacts][role='button']:hover { color: var(--color-t1); }
+.sidebar-artifacts [data-refresh-artifacts][role='button']:active { color: var(--color-t2); }
 .rail-flyout { position: fixed; width: 248px; padding: 6px; z-index: 44;
   background: var(--color-flyout-solid); border: 1px solid var(--color-hairline); border-radius: var(--radius-popover);
   box-shadow: var(--shadow-popover);

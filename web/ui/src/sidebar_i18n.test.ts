@@ -71,7 +71,10 @@ describe('sidebar i18n', () => {
     })) as unknown as typeof matchMedia
     const desktop = mountSidebar()
     window.matchMedia = orig
-    expect(desktop.root.querySelector('[data-artifacts-menu]')?.getAttribute('aria-label')).toBe('更多操作')
+    const title = desktop.root.querySelector('[data-refresh-artifacts][role="button"]')
+    expect(title?.getAttribute('aria-label')).toBe('刷新 Artifacts')
+    expect(title?.getAttribute('data-tip')).toBe('刷新')
+    expect(desktop.root.querySelector('[data-clear-artifacts]')?.getAttribute('aria-label')).toBe('清空全部 Artifacts')
   })
 
   it('empty artifacts state renders in Chinese when pinned zh', () => {

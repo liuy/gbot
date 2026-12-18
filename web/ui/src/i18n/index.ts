@@ -194,6 +194,11 @@ export function retranslate(root: ParentNode): void {
   for (const el of root.querySelectorAll('[data-i18n-title]')) {
     el.setAttribute('title', t(el.getAttribute('data-i18n-title') as StaticKey))
   }
+  // [data-tip] tooltips (styled, unlike the native title above) follow the
+  // same switch via data-i18n-tip.
+  for (const el of root.querySelectorAll('[data-i18n-tip]')) {
+    el.setAttribute('data-tip', t(el.getAttribute('data-i18n-tip') as StaticKey))
+  }
   // Aria-labels are attributes as well: icon-only buttons carry
   // data-i18n-aria so screen readers follow a mid-session language switch
   // instead of announcing the old locale until a page reload.

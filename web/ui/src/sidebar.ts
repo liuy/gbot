@@ -230,31 +230,33 @@ export function createSidebar(opts: { mainContent: HTMLElement }): SidebarHandle
   // rewrite it.
   const artifactsTitle = createElement('span', 'flex items-center gap-1.5 text-[11px] text-t3 font-medium')
   artifactsTitle.innerHTML = headerGlyph(ARTIFACTS_PATHS)
+  // The title row doubles as the desktop refresh control: clicking the
+  // glyph+name refreshes the listing (B-revised 2026-12-18, replacing the
+  // ⋯ menu — clear-all's two-tap arm carries the safety itself). The
+  // [data-refresh-artifacts] anchor rides the title so the existing tests
+  // keep their selector; on touch it stays the (CSS-hidden) phone button.
+  const finePointer = window.matchMedia('(pointer: fine)').matches
   const artifactsTitleText = createElement('span', '')
   artifactsTitleText.textContent = 'Artifacts'
   artifactsTitle.appendChild(artifactsTitleText)
-  // Desktop (fine pointer): the header row keeps one quiet ⋯ — clear-all is
-  // a danger action and must not sit at the same visual weight as refresh
-  // (demoted into the menu, B-方案 2026-12-17). Touch devices keep the phone
-  // status quo — one trash button: index.css hides [data-refresh-artifacts]
-  // outside .desktop-shell, so appending both still renders as one.
-  const finePointer = window.matchMedia('(pointer: fine)').matches
+  if (finePointer) {
+    artifactsTitle.dataset.refreshArtifacts = ''
+    artifactsTitle.setAttribute('role', 'button')
+    // i18n anchors, not raw attributes: retranslate() follows a mid-session
+    // language switch. aria spells it out for screen readers; the tooltip
+    // stays short.
+    artifactsTitle.setAttribute('aria-label', t('sidebarRefreshArtifactsAria'))
+    artifactsTitle.setAttribute('data-i18n-aria', 'sidebarRefreshArtifactsAria')
+    // Styled [data-tip] tooltip (see index.css), not the native title.
+    artifactsTitle.setAttribute('data-tip', t('sidebarRefreshArtifacts'))
+    artifactsTitle.setAttribute('data-i18n-tip', 'sidebarRefreshArtifacts')
+    artifactsTitle.classList.add('select-none')
+    artifactsTitle.addEventListener('click', () => handlers.refreshArtifacts())
+  }
   const artifactsActions = createNode('div', {
     className: 'flex items-center gap-0.5 relative',
   })
   artifactsActions.dataset.artifactsActions = ''
-  const artifactsMenu = createNode('div', { className: 'artifacts-menu' })
-  artifactsMenu.dataset.artifactsActionsMenu = ''
-  const moreArtifactsBtn = createIconButton({
-    icon: 'more',
-    label: t('sidebarArtifactActions'),
-    labelKey: 'sidebarArtifactActions',
-    variant: 'ghost',
-    size: 'auto',
-    iconSize: 14,
-    className: 'p-3 -m-3',
-  })
-  moreArtifactsBtn.setAttribute('data-artifacts-menu', '')
   const clearArtifactsBtn = createIconButton({
     icon: 'trash',
     label: t('sidebarClearArtifacts'),
@@ -264,7 +266,7 @@ export function createSidebar(opts: { mainContent: HTMLElement }): SidebarHandle
     // 14px = the one header-scale action icon size (L5). p-3 -m-3: 14+24=38px
     // hit box (audit M19 floor 36px), footprint stays the glyph.
     iconSize: 14,
-    className: 'p-3 -m-3 artifacts-menu-danger',
+    className: 'p-3 -m-3',
   })
   clearArtifactsBtn.setAttribute('data-clear-artifacts', '')
   const refreshArtifactsBtn = createIconButton({
@@ -277,10 +279,7 @@ export function createSidebar(opts: { mainContent: HTMLElement }): SidebarHandle
     className: 'p-3 -m-3',
   })
   refreshArtifactsBtn.setAttribute('data-refresh-artifacts', '')
-  refreshArtifactsBtn.addEventListener('click', () => {
-    if (finePointer) artifactsMenu.classList.remove('open')
-    handlers.refreshArtifacts()
-  })
+  refreshArtifactsBtn.addEventListener('click', () => handlers.refreshArtifacts())
   // Two-tap confirm, no dialog: first tap arms (red) and a 5s timer disarms;
   // a second tap inside the window executes the clear-all.
   let clearArmed = false
@@ -306,30 +305,13 @@ export function createSidebar(opts: { mainContent: HTMLElement }): SidebarHandle
     fetch('/api/artifacts', { method: 'DELETE' })
       .catch(() => {})
       .finally(() => handlers.clearArtifacts())
-    if (finePointer) artifactsMenu.classList.remove('open')
   })
-  if (finePointer) {
-    artifactsMenu.append(refreshArtifactsBtn, clearArtifactsBtn)
-    moreArtifactsBtn.addEventListener('click', (e) => {
-      e.stopPropagation()
-      artifactsMenu.classList.toggle('open')
-    })
-    // Outside click closes. Self-healing teardown: a replaced sidebar's menu
-    // leaves the document, so the stale listener removes itself instead of
-    // piling up across test/remote remounts. A detached root (unit tests) has
-    // no document liveness — root.contains is the only check that holds there.
-    const onDocClickCloseArtifacts = () => {
-      const live = root.isConnected ? artifactsMenu.isConnected : root.contains(artifactsMenu)
-      if (!live) {
-        document.removeEventListener('click', onDocClickCloseArtifacts)
-        return
-      }
-      artifactsMenu.classList.remove('open')
-    }
-    document.addEventListener('click', onDocClickCloseArtifacts)
-    artifactsActions.append(moreArtifactsBtn, artifactsMenu)
-  } else {
+  if (!finePointer) {
+    // Touch keeps the phone status quo: the refresh button is CSS-hidden
+    // outside .desktop-shell, so this renders as one trash button.
     artifactsActions.append(refreshArtifactsBtn, clearArtifactsBtn)
+  } else {
+    artifactsActions.append(clearArtifactsBtn)
   }
   artifactsHeader.append(artifactsTitle, artifactsActions)
   const artifactsList = createElement('div', '')
