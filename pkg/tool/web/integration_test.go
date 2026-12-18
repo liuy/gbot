@@ -419,7 +419,7 @@ func TestExecute_SearchContextCanceled(t *testing.T) {
 
 func TestExecute_Fetch_BotBlockNoChrome(t *testing.T) {
 	if runtime.GOOS == "android" {
-		t.Skip("chromedp unsupported on android (Chrome APK not a CLI binary)")
+		t.Skip("JS rendering unsupported on android (Chrome APK not a CLI binary)")
 	}
 	if _, ok := findChromeBin(); ok {
 		t.Skip("Chrome available — use TestExecute_FetchJSFallback_BotBlock instead")
@@ -532,7 +532,7 @@ func TestExecute_FetchUsesClient(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotUA = r.Header.Get("User-Agent")
 		w.Header().Set("Content-Type", "text/html")
-		_, _ = fmt.Fprint(w, "<html><body><h1>OK</h1><p>This is a page with enough content to exceed the SPA detection threshold. The content needs to be long enough so the fetch path does not trigger the chromedp JS fallback and instead uses the HTTP client we provide through Config.Client for the request.</p></body></html>")
+		_, _ = fmt.Fprint(w, "<html><body><h1>OK</h1><p>This is a page with enough content to exceed the SPA detection threshold. The content needs to be long enough so the fetch path does not trigger the CDP JS fallback and instead uses the HTTP client we provide through Config.Client for the request.</p></body></html>")
 	}))
 	defer server.Close()
 

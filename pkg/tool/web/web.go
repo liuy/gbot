@@ -283,7 +283,7 @@ func extractProxyURL(client *http.Client) string {
 }
 
 func executeFetch(ctx context.Context, url string, js bool, client *http.Client, reg *scrapers.Registry) (*tool.ToolResult, error) {
-	// Explicit JS mode: skip scrapers, go straight to chromedp.
+	// Explicit JS mode: skip scrapers, go straight to the mini CDP engine.
 	if js {
 		slog.Info("web:fetch JS mode", "url", url)
 		return fetchWithChrome(ctx, url, client)
@@ -291,7 +291,7 @@ func executeFetch(ctx context.Context, url string, js bool, client *http.Client,
 
 	// Try site-specific scrapers first.
 	jsFetcher := func(ctx context.Context, u string) (string, error) {
-		return chromedpFetch(u, 25*time.Second, extractProxyURL(client))
+		return cdpFetch(u, 25*time.Second, extractProxyURL(client))
 	}
 	if reg != nil {
 		parsed, err := neturl.Parse(url)
@@ -402,7 +402,7 @@ func executeFetch(ctx context.Context, url string, js bool, client *http.Client,
 }
 
 func fetchWithChrome(ctx context.Context, url string, client *http.Client) (*tool.ToolResult, error) {
-	html, err := chromedpFetch(url, 20*time.Second, extractProxyURL(client))
+	html, err := cdpFetch(url, 20*time.Second, extractProxyURL(client))
 	if err != nil {
 		return nil, fmt.Errorf("JS fetch failed: %w", err)
 	}
@@ -743,7 +743,7 @@ func searchChain(client *http.Client, keys map[string]string) *providers.SearchC
 		Client: client,
 		Browse: func(ctx context.Context, u string, timeout time.Duration) (string, error) {
 			slog.Info("web: ddg browser fallback", "url", u)
-			return chromedpFetch(u, timeout, extractProxyURL(client))
+			return cdpFetch(u, timeout, extractProxyURL(client))
 		},
 	})
 	return &providers.SearchChain{Providers: ps}

@@ -1157,7 +1157,7 @@ func TestSearchChain_DDGBrowseWired(t *testing.T) {
 	t.Fatal("chain lacks a duckduckgo registration")
 }
 
-// Full escalation seam: provider → chromedpFetch → real Chrome → parse.
+// Full escalation seam: provider → cdpFetch → real Chrome → parse.
 // Dual-role server: the plain UA gets 403, any other UA (the stealth-rendered
 // browser) gets results. Counters track only real search requests (q!=""),
 // because Chrome fires automatic favicon/subresource fetches that would
@@ -1203,7 +1203,7 @@ func TestDDGBrowserFallback_RealChrome(t *testing.T) {
 
 	d := &providers.DuckDuckGoProvider{
 		Browse: func(ctx context.Context, u string, timeout time.Duration) (string, error) {
-			return chromedpFetch(u, timeout, "")
+			return cdpFetch(u, timeout, "")
 		},
 	}
 	resp, err := d.Search(context.Background(), providers.SearchParams{Query: "go generics", Limit: 3})

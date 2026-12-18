@@ -203,3 +203,45 @@ exclude_dirs:
 #    - CountAll's inert return `len(m.session)` → 0 (453): create() errors
 #      for dir=="" (both durable and session shapes), so an inert manager
 #      can never hold session tasks — the expression is constant zero.
+# 12. pkg/tool/web minicdp run (2026-12-18, diff mode FORCE=1
+#    MUTATE_SCOPE=./pkg/tool/web/..., base HEAD; the kills of that run landed
+#    as census tests in minicdp_test.go / minicdp_kill_test.go — 158 escapes
+#    → 119 killed by test patches, 39 here):
+#    - equivalents: 35 (the X11 replace needle itself contains "Linux", so
+#      dropping the Contains(Linux) conjunct cannot change any output), 59
+#      and 492 (comment-only removals), 527 (isExecutableFile("") is always
+#      false, so dropping the p!="" guard is unobservable), 122/124 (the
+#      stranded-pending swap and its first-iteration break are shadowed by
+#      the done channel: every in-flight call gets the same connection-lost
+#      verdict either way), 132 (a malformed frame leaves resp zero, whose
+#      nil ID is skipped by the very next guard), 140/163/178 (pending-map
+#      deletes for ids that can never be reused — bookkeeping only), 485
+#      (the parse-error cleanup block is idempotent: falling through
+#      re-parses the same URL into the same wrapped error).
+#    - unreachable guards: 223/224/254/255 (http.NewRequestWithContext over a
+#      host taken from neturl.Parse cannot produce an invalid URL), 429/430/
+#      431 (StdoutPipe on a fresh, unstarted Cmd cannot fail).
+#    - production magnitudes inside pinned bands: 449 (chromedp's 10ms reaper
+#      pause — unexplained-but-proven, strace-level observable only), 630×3
+#      (render window 200ms/5s — the band tests pin 4.6s-8s and the poll
+#      cadence, so ±1 constants stay inside every asserted band).
+#    - unobservables by design: 341 (getWithProxy defer-unlock — the race is
+#      guarded by TestCDKPoolLockedDuringStartup, which needs -race; mutate
+#      runs without it), 425 (the forced about:blank first page — observable
+#      only via real Chrome's welcome-page behavior), 436 (comment-only
+#      removal misreported as a statement), 477 (<-reaped ordering on the
+#      failure path — the reaper completes the dir removal regardless), 535/
+#      537 (chromeFixedPaths loop and returns — nil on linux, so the loop
+#      never iterates on this host; darwin/windows lists are pinned by
+#      exact-list unit tests), 567 (the empty-content guard — a rendered
+#      document always carries the html wrapper; already noted untestable in
+#      the old chromedp suite), 231×2 (sub-200 statuses are 1xx-only and
+#      net/http cannot serve them as final responses, so the <200 half is
+#      unobservable on the wire).
+#    Run addendum (2026-12-18, after the kill tests): 366/164 kill only via
+#    scheduler luck without -race (same class as 341: mutex ordering guarded
+#    by TestCDKPoolLockedDuringStartup under -race), 586's client-side close
+#    is reclaimed by the netFD finalizer when the conn goes unreachable, so
+#    the only in-process observable (fd count) is GC-dependent, and 537's
+#    second return-value mutant belongs to the same linux-unreachable fixed-
+#    path class as its sibling.

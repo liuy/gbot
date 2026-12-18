@@ -15,7 +15,7 @@ import (
 )
 
 // JSFetcher renders a URL with JavaScript and returns the rendered HTML.
-// Used by scrapers that need chromedp (e.g. WeChat). May be nil.
+// Used by scrapers that need headless-browser rendering (e.g. WeChat). May be nil.
 type JSFetcher func(ctx context.Context, url string) (string, error)
 
 // Handler extracts structured markdown from a supported website URL.

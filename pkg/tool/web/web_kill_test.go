@@ -1,6 +1,6 @@
 package web
 
-// chromedpFetch is stubbed where tests need its call arguments; the stub is
+// cdpFetch is stubbed where tests need its call arguments; the stub is
 // always restored via defer.
 
 import (
@@ -204,7 +204,7 @@ func TestWKDDGBrowseCtx(t *testing.T) {
 	}
 
 	got := make(chan time.Duration, 1)
-	restore := stubChromedpFetch(func(url string, timeout time.Duration, proxy string) (string, error) {
+	restore := stubCDPFetch(func(url string, timeout time.Duration, proxy string) (string, error) {
 		got <- timeout
 		return "<html></html>", nil
 	})
@@ -214,14 +214,14 @@ func TestWKDDGBrowseCtx(t *testing.T) {
 		t.Fatalf("Browse error: %v", err)
 	}
 	if c := <-got; c != 3*time.Second {
-		t.Errorf("chromedpFetch timeout = %v, want 3s", c)
+		t.Errorf("cdpFetch timeout = %v, want 3s", c)
 	}
 }
 
-func stubChromedpFetch(f func(url string, timeout time.Duration, proxy string) (string, error)) func() {
-	orig := chromedpFetch
-	chromedpFetch = f
-	return func() { chromedpFetch = orig }
+func stubCDPFetch(f func(url string, timeout time.Duration, proxy string) (string, error)) func() {
+	orig := cdpFetch
+	cdpFetch = f
+	return func() { cdpFetch = orig }
 }
 
 func TestWKJSModeStub(t *testing.T) {
@@ -231,7 +231,7 @@ func TestWKJSModeStub(t *testing.T) {
 		proxy   string
 	}
 	got := make(chan call, 1)
-	restore := stubChromedpFetch(func(url string, timeout time.Duration, proxy string) (string, error) {
+	restore := stubCDPFetch(func(url string, timeout time.Duration, proxy string) (string, error) {
 		got <- call{url, timeout, proxy}
 		return "<html><body><h1>Hi</h1></body></html>", nil
 	})
@@ -252,18 +252,18 @@ func TestWKJSModeStub(t *testing.T) {
 	}
 	c := <-got
 	if c.url != "https://example.com/page" {
-		t.Errorf("chromedpFetch url = %q", c.url)
+		t.Errorf("cdpFetch url = %q", c.url)
 	}
 	// JS mode pins its own 20s deadline.
 	if c.timeout != 20*time.Second {
-		t.Errorf("chromedpFetch timeout = %v, want 20s", c.timeout)
+		t.Errorf("cdpFetch timeout = %v, want 20s", c.timeout)
 	}
 	if c.proxy != "" {
-		t.Errorf("chromedpFetch proxy = %q, want empty for nil client", c.proxy)
+		t.Errorf("cdpFetch proxy = %q, want empty for nil client", c.proxy)
 	}
 
 	// Failure path must wrap with %w so callers can unwrap.
-	restoreErr := stubChromedpFetch(func(string, time.Duration, string) (string, error) {
+	restoreErr := stubCDPFetch(func(string, time.Duration, string) (string, error) {
 		return "", errors.New("chrome exploded")
 	})
 	defer restoreErr()
@@ -294,7 +294,7 @@ func TestWKScraperJSFetcherWiring(t *testing.T) {
 		}
 		return &scrapers.Result{Content: "scraped", Method: "test"}, nil
 	})
-	restore := stubChromedpFetch(func(u string, timeout time.Duration, proxy string) (string, error) {
+	restore := stubCDPFetch(func(u string, timeout time.Duration, proxy string) (string, error) {
 		jsCalls <- jsCall{u, timeout}
 		return "<html></html>", nil
 	})
@@ -322,7 +322,7 @@ func TestWKScraperJSFetcherWiring(t *testing.T) {
 			t.Errorf("jsFetcher timeout = %v, want 25s", c.timeout)
 		}
 	default:
-		t.Fatal("js fetcher never reached chromedpFetch")
+		t.Fatal("js fetcher never reached cdpFetch")
 	}
 }
 
@@ -914,7 +914,7 @@ func TestWKFetchNotesLeadContent(t *testing.T) {
 	}
 }
 func TestWKJSModeNoteSurfaces(t *testing.T) {
-	restore := stubChromedpFetch(func(url string, timeout time.Duration, proxy string) (string, error) {
+	restore := stubCDPFetch(func(url string, timeout time.Duration, proxy string) (string, error) {
 		return "<html><body><h1>Hi</h1></body></html>", nil
 	})
 	defer restore()
@@ -1004,7 +1004,7 @@ func TestWKScraperTrimNoteSurfaces(t *testing.T) {
 }
 
 func TestWKJSTrimNoteSurfaces(t *testing.T) {
-	restore := stubChromedpFetch(func(url string, timeout time.Duration, proxy string) (string, error) {
+	restore := stubCDPFetch(func(url string, timeout time.Duration, proxy string) (string, error) {
 		return strings.Repeat("x", MaxOutputChars+1000), nil
 	})
 	defer restore()

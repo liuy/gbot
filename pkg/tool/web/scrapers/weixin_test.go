@@ -54,14 +54,14 @@ func TestHandleWeixin_Success(t *testing.T) {
 
 func TestHandleWeixin_JSError(t *testing.T) {
 	js := func(ctx context.Context, u string) (string, error) {
-		return "", fmt.Errorf("chromedp failed")
+		return "", fmt.Errorf("cdp fetch failed")
 	}
 	_, err := HandleWeixin(context.Background(), mustParseURL(t, "https://mp.weixin.qq.com/s/abc"), nil, js)
 	if err == nil {
 		t.Fatal("expected error when JSFetcher fails")
 	}
-	if !strings.Contains(err.Error(), "chromedp failed") {
-		t.Errorf("error should mention chromedp failure, got: %v", err)
+	if !strings.Contains(err.Error(), "cdp fetch failed") {
+		t.Errorf("error should mention cdp fetch failure, got: %v", err)
 	}
 }
 
