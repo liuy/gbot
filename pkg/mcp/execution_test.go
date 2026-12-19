@@ -2274,3 +2274,41 @@ func TestResizeImageWithLimits_LargeImageTriggersResize(t *testing.T) {
 		t.Logf("result (%d) not smaller than original (%d), but still valid", len(result), len(jpegData))
 	}
 }
+
+func TestNormalizeNumbers(t *testing.T) {
+	// Plain json.Number → float64, valid and exact.
+	if got := NormalizeNumbers(json.Number("42")); got != float64(42) {
+		t.Fatalf("json.Number(\"42\") = %v (%T), want float64(42)", got, got)
+	}
+	// Invalid json.Number is preserved verbatim, not zeroed.
+	if got := NormalizeNumbers(json.Number("not-a-number")); got != json.Number("not-a-number") {
+		t.Fatalf("invalid json.Number = %v (%T), want the original value", got, got)
+	}
+	// Recursion: nested maps and slices, mixed with non-number leaves.
+	in := map[string]any{
+		"pid":     json.Number("42"),
+		"name":    "notepad",
+		"bounds":  map[string]any{"x": json.Number("1"), "w": json.Number("100")},
+		"rows":    []any{json.Number("7"), "text", false},
+		"already": float64(3.5),
+	}
+	out := NormalizeNumbers(in).(map[string]any)
+	if out["pid"] != float64(42) || out["name"] != "notepad" || out["already"] != float64(3.5) {
+		t.Fatalf("top level = %#v", out)
+	}
+	bounds := out["bounds"].(map[string]any)
+	if bounds["x"] != float64(1) || bounds["w"] != float64(100) {
+		t.Fatalf("nested map = %#v", bounds)
+	}
+	rows := out["rows"].([]any)
+	if rows[0] != float64(7) || rows[1] != "text" || rows[2] != false {
+		t.Fatalf("slice = %#v", rows)
+	}
+	// Scalars pass through untouched.
+	if got := NormalizeNumbers("str"); got != "str" {
+		t.Fatalf("string = %v, want unchanged", got)
+	}
+	if got := NormalizeNumbers(nil); got != nil {
+		t.Fatalf("nil = %v, want nil", got)
+	}
+}

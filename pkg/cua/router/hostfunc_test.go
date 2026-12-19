@@ -868,7 +868,7 @@ func TestCuaDesktopCursorScreenSize(t *testing.T) {
 		t.Fatalf("cursor = %#v", c)
 	}
 	s := mustMap(t, m["s"], "screenSize")
-	if s["width"] != float64(100) || s["height"] != float64(50) || s["scale_factor"] != 1.25 {
+	if s["width"] != float64(100) || s["height"] != float64(50) || s["scale_factor"] != float64(1.25) {
 		t.Fatalf("screenSize = %#v", s)
 	}
 	if ct.engine.saw("get_cursor_position") != 1 || ct.engine.saw("get_screen_size") != 1 {

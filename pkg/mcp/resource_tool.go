@@ -109,7 +109,9 @@ func ReadMcpResource(ctx context.Context, reg *Registry, serverName, uri string)
 		return nil, fmt.Errorf("mcp: read resource %q from %q: %w", uri, serverName, err)
 	}
 
-	if result == nil || len(result.Contents) == 0 {
+	// go-sdk v1.9 asserts a non-nil result internally, so only the empty-
+	// contents half of this guard is reachable — nil results never come back.
+	if len(result.Contents) == 0 {
 		return []ResourceContent{}, nil
 	}
 

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	mcp "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -274,78 +275,84 @@ func TestFetchCommandsForServer_NilSessionWithPromptsCapability(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestFetchToolsForServer_ListToolsErrorWrapsCause(t *testing.T) {
-	relay := newMutateRelay(t, "tools/list")
-	conn := &ConnectedServer{
-		Name:         "hang-server",
-		Session:      relay.session,
-		Config:       mutateStdioScoped(),
-		Capabilities: mutateToolsCap(),
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
+	synctest.Test(t, func(t *testing.T) {
+		relay := newMutateRelay(t, "tools/list")
+		conn := &ConnectedServer{
+			Name:         "hang-server",
+			Session:      relay.session,
+			Config:       mutateStdioScoped(),
+			Capabilities: mutateToolsCap(),
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
 
-	cache := mustLRU[string, []DiscoveredTool](10)
-	_, err := FetchToolsForServer(ctx, conn, cache)
-	if err == nil {
-		t.Fatal("want error from hung tools/list")
-	}
-	if !strings.Contains(err.Error(), `tools/list`) {
-		t.Errorf("error = %v, want it to name tools/list", err)
-	}
-	if !strings.Contains(err.Error(), `"hang-server"`) {
-		t.Errorf("error = %v, want it to name the server", err)
-	}
-	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Errorf("error = %v, want it to wrap context.DeadlineExceeded", err)
-	}
+		cache := mustLRU[string, []DiscoveredTool](10)
+		_, err := FetchToolsForServer(ctx, conn, cache)
+		if err == nil {
+			t.Fatal("want error from hung tools/list")
+		}
+		if !strings.Contains(err.Error(), `tools/list`) {
+			t.Errorf("error = %v, want it to name tools/list", err)
+		}
+		if !strings.Contains(err.Error(), `"hang-server"`) {
+			t.Errorf("error = %v, want it to name the server", err)
+		}
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("error = %v, want it to wrap context.DeadlineExceeded", err)
+		}
+	})
 }
 
 func TestFetchResourcesForServer_ListResourcesErrorWrapsCause(t *testing.T) {
-	relay := newMutateRelay(t, "resources/list")
-	conn := &ConnectedServer{
-		Name:         "hang-res",
-		Session:      relay.session,
-		Config:       mutateStdioScoped(),
-		Capabilities: &mcp.ServerCapabilities{Resources: &mcp.ResourceCapabilities{}},
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
+	synctest.Test(t, func(t *testing.T) {
+		relay := newMutateRelay(t, "resources/list")
+		conn := &ConnectedServer{
+			Name:         "hang-res",
+			Session:      relay.session,
+			Config:       mutateStdioScoped(),
+			Capabilities: &mcp.ServerCapabilities{Resources: &mcp.ResourceCapabilities{}},
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
 
-	cache := mustLRU[string, []ServerResource](10)
-	_, err := FetchResourcesForServer(ctx, conn, cache)
-	if err == nil {
-		t.Fatal("want error from hung resources/list")
-	}
-	if !strings.Contains(err.Error(), `resources/list`) {
-		t.Errorf("error = %v, want it to name resources/list", err)
-	}
-	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Errorf("error = %v, want it to wrap context.DeadlineExceeded", err)
-	}
+		cache := mustLRU[string, []ServerResource](10)
+		_, err := FetchResourcesForServer(ctx, conn, cache)
+		if err == nil {
+			t.Fatal("want error from hung resources/list")
+		}
+		if !strings.Contains(err.Error(), `resources/list`) {
+			t.Errorf("error = %v, want it to name resources/list", err)
+		}
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("error = %v, want it to wrap context.DeadlineExceeded", err)
+		}
+	})
 }
 
 func TestFetchCommandsForServer_ListPromptsErrorWrapsCause(t *testing.T) {
-	relay := newMutateRelay(t, "prompts/list")
-	conn := &ConnectedServer{
-		Name:         "hang-prompts",
-		Session:      relay.session,
-		Config:       mutateStdioScoped(),
-		Capabilities: &mcp.ServerCapabilities{Prompts: &mcp.PromptCapabilities{}},
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
+	synctest.Test(t, func(t *testing.T) {
+		relay := newMutateRelay(t, "prompts/list")
+		conn := &ConnectedServer{
+			Name:         "hang-prompts",
+			Session:      relay.session,
+			Config:       mutateStdioScoped(),
+			Capabilities: &mcp.ServerCapabilities{Prompts: &mcp.PromptCapabilities{}},
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
 
-	cache := mustLRU[string, []MCPCommand](10)
-	_, err := FetchCommandsForServer(ctx, conn, cache)
-	if err == nil {
-		t.Fatal("want error from hung prompts/list")
-	}
-	if !strings.Contains(err.Error(), `prompts/list`) {
-		t.Errorf("error = %v, want it to name prompts/list", err)
-	}
-	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Errorf("error = %v, want it to wrap context.DeadlineExceeded", err)
-	}
+		cache := mustLRU[string, []MCPCommand](10)
+		_, err := FetchCommandsForServer(ctx, conn, cache)
+		if err == nil {
+			t.Fatal("want error from hung prompts/list")
+		}
+		if !strings.Contains(err.Error(), `prompts/list`) {
+			t.Errorf("error = %v, want it to name prompts/list", err)
+		}
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("error = %v, want it to wrap context.DeadlineExceeded", err)
+		}
+	})
 }
 
 // ---------------------------------------------------------------------------
@@ -677,40 +684,42 @@ func TestBatchDiscovery_SemaphoreSerializesAndCancelUsesCtxErr(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestDiscoverForServer_ResourceErrorShortCircuitsAndKeepsError(t *testing.T) {
-	relay := newMutateRelay(t, "resources/list")
-	conn := &ConnectedServer{
-		Name:    "partial-server",
-		Session: relay.session,
-		Config:  mutateStdioScoped(),
-		Capabilities: &mcp.ServerCapabilities{
-			Tools:     &mcp.ToolCapabilities{},
-			Resources: &mcp.ResourceCapabilities{},
-		},
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
+	synctest.Test(t, func(t *testing.T) {
+		relay := newMutateRelay(t, "resources/list")
+		conn := &ConnectedServer{
+			Name:    "partial-server",
+			Session: relay.session,
+			Config:  mutateStdioScoped(),
+			Capabilities: &mcp.ServerCapabilities{
+				Tools:     &mcp.ToolCapabilities{},
+				Resources: &mcp.ResourceCapabilities{},
+			},
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
 
-	d := discoverForServer(ctx, conn,
-		mustLRU[string, []DiscoveredTool](10),
-		mustLRU[string, []ServerResource](10),
-		mustLRU[string, []MCPCommand](10))
+		d := discoverForServer(ctx, conn,
+			mustLRU[string, []DiscoveredTool](10),
+			mustLRU[string, []ServerResource](10),
+			mustLRU[string, []MCPCommand](10))
 
-	if d.ServerName != "partial-server" {
-		t.Errorf("ServerName = %q, want %q", d.ServerName, "partial-server")
-	}
-	if d.Error == nil {
-		t.Fatal("Error = nil, want the resources/list failure to survive")
-	}
-	if !errors.Is(d.Error, context.DeadlineExceeded) {
-		t.Errorf("Error = %v, want it to wrap context.DeadlineExceeded", d.Error)
-	}
-	if len(d.Tools) != 1 || d.Tools[0].OriginalName != "relay_tool" {
-		t.Errorf("Tools = %+v, want the successfully fetched relay_tool", d.Tools)
-	}
-	if d.Resources != nil {
-		t.Errorf("Resources = %v, want nil after the failure", d.Resources)
-	}
-	if d.Commands != nil {
-		t.Errorf("Commands = %v, want nil: discovery must stop after a resource error", d.Commands)
-	}
+		if d.ServerName != "partial-server" {
+			t.Errorf("ServerName = %q, want %q", d.ServerName, "partial-server")
+		}
+		if d.Error == nil {
+			t.Fatal("Error = nil, want the resources/list failure to survive")
+		}
+		if !errors.Is(d.Error, context.DeadlineExceeded) {
+			t.Errorf("Error = %v, want it to wrap context.DeadlineExceeded", d.Error)
+		}
+		if len(d.Tools) != 1 || d.Tools[0].OriginalName != "relay_tool" {
+			t.Errorf("Tools = %+v, want the successfully fetched relay_tool", d.Tools)
+		}
+		if d.Resources != nil {
+			t.Errorf("Resources = %v, want nil after the failure", d.Resources)
+		}
+		if d.Commands != nil {
+			t.Errorf("Commands = %v, want nil: discovery must stop after a resource error", d.Commands)
+		}
+	})
 }

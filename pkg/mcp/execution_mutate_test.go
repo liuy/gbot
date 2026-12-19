@@ -778,10 +778,10 @@ func TestTransformMCPResult_StructuredContentKeepsType(t *testing.T) {
 // panics when every content block was dropped.
 func TestTransformMCPResult_UnsupportedContentYieldsNoSchema(t *testing.T) {
 	got, schema := TransformMCPResult(&mcp.CallToolResult{
-		Content: []mcp.Content{&mcp.ToolUseContent{}},
+		Content: []mcp.Content{&mcp.EmbeddedResource{}},
 	}, "tool", "srv")
 	if len(got) != 0 {
-		t.Errorf("results = %v, want none (ToolUseContent is not transformable)", got)
+		t.Errorf("results = %v, want none (nil-Resource EmbeddedResource yields nothing)", got)
 	}
 	if schema != "" {
 		t.Errorf("schema = %q, want empty", schema)

@@ -988,6 +988,13 @@ func TestRefreshAuthorizationTransientFailureStopsAfterThreeAttempts(t *testing.
 	origBase, origInc := lockRetryBase, lockRetryInc
 	lockRetryBase, lockRetryInc = 0, 0
 	defer func() { lockRetryBase, lockRetryInc = origBase, origInc }()
+	// Backoff sleeps are stubbed (real clock would idle 3s across three
+	// attempts); the recorded delays pin that the exponential backoff
+	// actually ran between attempts, so mutations to the retry path stay red.
+	var backoffDelays []time.Duration
+	origSleep := authBackoffSleep
+	authBackoffSleep = func(d time.Duration) { backoffDelays = append(backoffDelays, d) }
+	defer func() { authBackoffSleep = origSleep }()
 
 	attempts := 0
 	tokens, err := RefreshAuthorization(context.Background(), "srv|k", store,
@@ -997,6 +1004,9 @@ func TestRefreshAuthorizationTransientFailureStopsAfterThreeAttempts(t *testing.
 		})
 	if attempts != 3 {
 		t.Errorf("refreshFunc called %d times, want exactly maxAttempts=3", attempts)
+	}
+	if len(backoffDelays) != 2 || backoffDelays[0] != time.Second || backoffDelays[1] != 2*time.Second {
+		t.Errorf("backoff delays = %v, want [1s 2s] between the three attempts", backoffDelays)
 	}
 	if tokens != nil {
 		t.Errorf("RefreshAuthorization tokens = %+v, want nil", tokens)

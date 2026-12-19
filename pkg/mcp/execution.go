@@ -459,6 +459,34 @@ func TransformResultContent(content mcp.Content, serverName string) []Transforme
 
 // TransformMCPResult discriminates the result type and transforms content.
 // Source: client.ts:2662-2706
+// NormalizeNumbers rewrites json.Number values into float64, recursively.
+// The go-sdk v1.9 decodes StructuredContent with json/v2 exact-number
+// semantics (json.Number); every downstream consumer — Go assertions, the
+// goja JS face — expects the plain float64 model, so call this once at the
+// decode boundary.
+func NormalizeNumbers(v any) any {
+	switch t := v.(type) {
+	case json.Number:
+		f, err := t.Float64()
+		if err != nil {
+			return v
+		}
+		return f
+	case map[string]any:
+		for k, e := range t {
+			t[k] = NormalizeNumbers(e)
+		}
+		return t
+	case []any:
+		for i, e := range t {
+			t[i] = NormalizeNumbers(e)
+		}
+		return t
+	default:
+		return v
+	}
+}
+
 func TransformMCPResult(result *mcp.CallToolResult, toolName, serverName string) ([]TransformedMCPResult, string) {
 	// Source: client.ts:2675-2683 — structuredContent
 	if result.StructuredContent != nil {

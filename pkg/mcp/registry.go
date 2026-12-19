@@ -241,7 +241,7 @@ func (r *Registry) ConnectAll(ctx context.Context, configs map[string]ScopedMcpS
 
 				var result ServerConnection
 				if err != nil {
-					result = &FailedServer{Name: e.name, Config: e.cfg, Error: err.Error()}
+					result = &FailedServer{Name: e.name, Config: e.cfg, Error: normalizeConnectError(err)}
 				} else {
 					result = conn
 				}
@@ -626,7 +626,6 @@ func LoadAndConnectMCP(ctx context.Context, cwd string, provider TransportProvid
 	}
 
 	mgr := NewClientManager(provider, true, "")
-	mgr.SetWorkDir(cwd)
 	registry := NewRegistry(mgr, ChangeCallbacks{})
 	registry.configDir = cwd
 

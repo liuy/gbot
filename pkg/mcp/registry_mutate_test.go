@@ -1819,13 +1819,6 @@ func TestLoadAndConnectMCPMergesPluginServersAndLogs(t *testing.T) {
 	if registry.configWatcher == nil {
 		t.Fatal("LoadAndConnectMCP must start the config watcher when .mcp.json exists")
 	}
-	// 483：SetWorkDir 必须执行——manager 工作目录来自 cwd。
-	registry.manager.mu.Lock()
-	wd := registry.manager.workDir
-	registry.manager.mu.Unlock()
-	if wd != tmpDir {
-		t.Errorf("manager workDir = %q, want %q", wd, tmpDir)
-	}
 }
 
 // ---------------------------------------------------------------------------

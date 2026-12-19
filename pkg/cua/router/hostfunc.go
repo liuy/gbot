@@ -615,7 +615,7 @@ func drive(ctx context.Context, r *Router, d Desktop, name string, args map[stri
 			}
 		}
 		if m, ok := res.StructuredContent.(map[string]any); ok {
-			out.structured = m
+			out.structured = gbotmcp.NormalizeNumbers(m).(map[string]any)
 		}
 	}
 	out.text = strings.Join(texts, "\n")
@@ -749,7 +749,7 @@ func bindFrom(structured map[string]any) *obsUpdate {
 	if id, ok := structured["snapshot_id"].(string); ok {
 		u.snapshotID = id
 	}
-	if rev, ok := structured["ui_tree_revision"].(float64); ok {
+	if rev, ok := toFloat(structured["ui_tree_revision"]); ok {
 		u.revision, u.hasRev = rev, true
 	}
 	if title, ok := structured["window_title"].(string); ok {

@@ -115,17 +115,15 @@ func TestMutateReadResource_NilResultGuard(t *testing.T) {
 	server, t2 := setupInMemoryServer(t)
 	server.AddResource(&mcp.Resource{URI: "test://nilres", Name: "nilres"},
 		func(ctx context.Context, req *mcp.ReadResourceRequest) (*mcp.ReadResourceResult, error) {
-			return &mcp.ReadResourceResult{Contents: []*mcp.ResourceContents{
-				{URI: "test://nilres", MIMEType: "text/plain", Text: "x"},
-			}}, nil
+			// Explicitly empty contents: go-sdk v1.9 rejects a wholly nil
+			// result from the handler ("returned nil information"), so this
+			// is the closest reachable shape for the empty-contents branch.
+			return &mcp.ReadResourceResult{Contents: []*mcp.ResourceContents{}}, nil
 		})
 
 	client := mcp.NewClient(&mcp.Implementation{Name: "test-client", Version: "1.0"}, nil)
 	client.AddSendingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
 		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
-			if method == "resources/read" {
-				return (*mcp.ReadResourceResult)(nil), nil
-			}
 			return next(ctx, method, req)
 		}
 	})

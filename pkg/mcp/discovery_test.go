@@ -8,6 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	mcp "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -993,60 +994,62 @@ func TestOnToolsChangedAtomicSwap(t *testing.T) {
 // tools, resources and commands listed; the aggregate is rebuilt from
 // complete cache entries at every instant.
 func TestOnToolsChangedFetchWindowNeverTearsAggregate(t *testing.T) {
-	relay := newMutateRelay(t, "tools/list")
-	conn := &ConnectedServer{
-		Name:         "hang",
-		Session:      relay.session,
-		Config:       mutateStdioScoped(),
-		Capabilities: mutateToolsCap(),
-	}
-	r := NewRegistry(nil, ChangeCallbacks{})
-	t.Cleanup(func() { _ = r.Close() })
+	synctest.Test(t, func(t *testing.T) {
+		relay := newMutateRelay(t, "tools/list")
+		conn := &ConnectedServer{
+			Name:         "hang",
+			Session:      relay.session,
+			Config:       mutateStdioScoped(),
+			Capabilities: mutateToolsCap(),
+		}
+		r := NewRegistry(nil, ChangeCallbacks{})
+		t.Cleanup(func() { _ = r.Close() })
 
-	// The registry lists the server across all three aggregates.
-	r.mu.Lock()
-	r.toolCache.Add("hang", []DiscoveredTool{{Name: "mcp__hang__relay_tool", OriginalName: "relay_tool", ServerName: "hang"}})
-	r.resourceCache.Add("hang", []ServerResource{{URI: "res://1", Server: "hang"}})
-	r.commandCache.Add("hang", []MCPCommand{{Name: "mcp__hang__relay_tool", ServerName: "hang"}})
-	r.rebuildAggregatesLocked()
-	r.mu.Unlock()
+		// The registry lists the server across all three aggregates.
+		r.mu.Lock()
+		r.toolCache.Add("hang", []DiscoveredTool{{Name: "mcp__hang__relay_tool", OriginalName: "relay_tool", ServerName: "hang"}})
+		r.resourceCache.Add("hang", []ServerResource{{URI: "res://1", Server: "hang"}})
+		r.commandCache.Add("hang", []MCPCommand{{Name: "mcp__hang__relay_tool", ServerName: "hang"}})
+		r.rebuildAggregatesLocked()
+		r.mu.Unlock()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	done := make(chan error, 1)
-	go func() {
-		_, err := r.OnToolsChanged(ctx, conn)
-		done <- err
-	}()
-	// The refresh is now parked inside its tools/list round-trip.
-	<-relay.firstDrop
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		done := make(chan error, 1)
+		go func() {
+			_, err := r.OnToolsChanged(ctx, conn)
+			done <- err
+		}()
+		// The refresh is now parked inside its tools/list round-trip.
+		<-relay.firstDrop
 
-	// A rebuild landing inside the fetch window (another list_changed
-	// handler, a detached boot batch) must not lose the server's tools.
-	r.mu.Lock()
-	r.rebuildAggregatesLocked()
-	r.mu.Unlock()
-	if got := r.GetTools(); len(got) != 1 || got[0].Name != "mcp__hang__relay_tool" {
-		t.Fatalf("rebuild inside the fetch window saw %v tools, want the server's tool intact", got)
-	}
-	if got := r.GetResources(); len(got) != 1 || got[0].Server != "hang" {
-		t.Fatalf("rebuild inside the fetch window saw %v resources, want the server's resource intact", got)
-	}
-	if got := r.GetCommands(); len(got) != 1 || got[0].ServerName != "hang" {
-		t.Fatalf("rebuild inside the fetch window saw %v commands, want the server's command intact", got)
-	}
+		// A rebuild landing inside the fetch window (another list_changed
+		// handler, a detached boot batch) must not lose the server's tools.
+		r.mu.Lock()
+		r.rebuildAggregatesLocked()
+		r.mu.Unlock()
+		if got := r.GetTools(); len(got) != 1 || got[0].Name != "mcp__hang__relay_tool" {
+			t.Fatalf("rebuild inside the fetch window saw %v tools, want the server's tool intact", got)
+		}
+		if got := r.GetResources(); len(got) != 1 || got[0].Server != "hang" {
+			t.Fatalf("rebuild inside the fetch window saw %v resources, want the server's resource intact", got)
+		}
+		if got := r.GetCommands(); len(got) != 1 || got[0].ServerName != "hang" {
+			t.Fatalf("rebuild inside the fetch window saw %v commands, want the server's command intact", got)
+		}
 
-	if err := <-done; err == nil {
-		t.Fatal("the dropped tools/list must fail the refresh")
-	}
-	// The failed refresh leaves the caches as they were, so the next rebuild
-	// still lists the server.
-	r.mu.Lock()
-	r.rebuildAggregatesLocked()
-	r.mu.Unlock()
-	if got := r.GetTools(); len(got) != 1 || got[0].Name != "mcp__hang__relay_tool" {
-		t.Fatalf("rebuild after the failed refresh saw %v tools, want the retained tool", got)
-	}
+		if err := <-done; err == nil {
+			t.Fatal("the dropped tools/list must fail the refresh")
+		}
+		// The failed refresh leaves the caches as they were, so the next rebuild
+		// still lists the server.
+		r.mu.Lock()
+		r.rebuildAggregatesLocked()
+		r.mu.Unlock()
+		if got := r.GetTools(); len(got) != 1 || got[0].Name != "mcp__hang__relay_tool" {
+			t.Fatalf("rebuild after the failed refresh saw %v tools, want the retained tool", got)
+		}
+	})
 }
 
 // ---------------------------------------------------------------------------

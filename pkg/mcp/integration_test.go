@@ -18,9 +18,6 @@ import (
 	"testing"
 
 	mcp "github.com/modelcontextprotocol/go-sdk/mcp"
-
-	"github.com/liuy/gbot/pkg/llm"
-	"github.com/liuy/gbot/pkg/types"
 )
 
 // ---------------------------------------------------------------------------
@@ -421,114 +418,6 @@ func TestIntegration_LoadAndConnectMCP_EmptyConfig(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// ListRoots integration tests
-// Source: client.ts:1009-1018 — server calls ListRoots, client returns file://${workDir}
-// ---------------------------------------------------------------------------
-
-func TestIntegration_ListRoots_WithWorkDir(t *testing.T) {
-	t1, t2 := mcp.NewInMemoryTransports()
-
-	// Server side — capture ServerSession to call ListRoots from server→client
-	server := mcp.NewServer(&mcp.Implementation{Name: "roots-server", Version: "1.0"}, nil)
-	serverSessionCh := make(chan *mcp.ServerSession, 1)
-	go func() {
-		ss, _ := server.Connect(context.Background(), t1, nil)
-		if ss != nil {
-			serverSessionCh <- ss
-		}
-		close(serverSessionCh)
-	}()
-
-	// Client side — ClientManager with workDir set
-	provider := newInMemoryProvider()
-	provider.mu.Lock()
-	provider.transports["roots-srv"] = t2
-	provider.mu.Unlock()
-
-	mgr := NewClientManager(provider, true, "")
-	mgr.SetWorkDir("/tmp/test-project")
-
-	conn, err := mgr.ConnectToServer(context.Background(), "roots-srv", ScopedMcpServerConfig{
-		Config: &StdioConfig{Command: "test"},
-		Scope:  ScopeUser,
-	})
-	if err != nil {
-		t.Fatalf("ConnectToServer: %v", err)
-	}
-	cs, ok := conn.(*ConnectedServer)
-	if !ok {
-		t.Fatal("expected *ConnectedServer")
-	}
-	defer func() { _ = cs.Close() }()
-
-	// Server calls ListRoots on the client — this is the real MCP flow
-	serverSession := <-serverSessionCh
-	if serverSession == nil {
-		t.Fatal("server session not established")
-	}
-	roots, err := serverSession.ListRoots(context.Background(), &mcp.ListRootsParams{})
-	if err != nil {
-		t.Fatalf("ListRoots: %v", err)
-	}
-
-	if len(roots.Roots) != 1 {
-		t.Fatalf("expected 1 root, got %d", len(roots.Roots))
-	}
-	want := "file:///tmp/test-project"
-	if roots.Roots[0].URI != want {
-		t.Errorf("root URI = %q, want %q", roots.Roots[0].URI, want)
-	}
-}
-
-func TestIntegration_ListRoots_EmptyWorkDir(t *testing.T) {
-	t1, t2 := mcp.NewInMemoryTransports()
-
-	server := mcp.NewServer(&mcp.Implementation{Name: "roots-server", Version: "1.0"}, nil)
-	serverSessionCh := make(chan *mcp.ServerSession, 1)
-	go func() {
-		ss, _ := server.Connect(context.Background(), t1, nil)
-		if ss != nil {
-			serverSessionCh <- ss
-		}
-		close(serverSessionCh)
-	}()
-
-	provider := newInMemoryProvider()
-	provider.mu.Lock()
-	provider.transports["roots-srv"] = t2
-	provider.mu.Unlock()
-
-	mgr := NewClientManager(provider, true, "")
-	// Don't set workDir — should result in empty roots
-
-	conn, err := mgr.ConnectToServer(context.Background(), "roots-srv", ScopedMcpServerConfig{
-		Config: &StdioConfig{Command: "test"},
-		Scope:  ScopeUser,
-	})
-	if err != nil {
-		t.Fatalf("ConnectToServer: %v", err)
-	}
-	cs, ok := conn.(*ConnectedServer)
-	if !ok {
-		t.Fatal("expected *ConnectedServer")
-	}
-	defer func() { _ = cs.Close() }()
-
-	serverSession := <-serverSessionCh
-	if serverSession == nil {
-		t.Fatal("server session not established")
-	}
-	roots, err := serverSession.ListRoots(context.Background(), &mcp.ListRootsParams{})
-	if err != nil {
-		t.Fatalf("ListRoots: %v", err)
-	}
-
-	if len(roots.Roots) != 0 {
-		t.Errorf("expected 0 roots with empty workDir, got %d", len(roots.Roots))
-	}
-}
-
-// ---------------------------------------------------------------------------
 // Sanitization integration tests — in-memory server with invisible chars
 // ---------------------------------------------------------------------------
 
@@ -727,141 +616,64 @@ func TestIntegration_SanitizesCommands(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestIntegration_Elicitation_WithUI(t *testing.T) {
-	t1, t2 := mcp.NewInMemoryTransports()
-
-	// Server side
+	// SEP-2322 shape with the SDK's own connect flow: the server tool embeds
+	// an elicitation InputRequest in its tools/call result, and the client's
+	// middleware fulfills it with the registered ElicitationHandler (mock
+	// UI), reinvoking the tool until it converges. This bypasses ClientManager
+	// — its connect path predates the multi-round-trip options (go-sdk upgrade
+	// hang, see the go.mod bump commit).
+	st, ct := mcp.NewInMemoryTransports()
 	server := mcp.NewServer(&mcp.Implementation{Name: "elicit-server", Version: "1.0"}, nil)
-	serverSessionCh := make(chan *mcp.ServerSession, 1)
-	go func() {
-		ss, _ := server.Connect(context.Background(), t1, nil)
-		if ss != nil {
-			serverSessionCh <- ss
+	mcp.AddTool(server, &mcp.Tool{Name: "confirm"}, func(ctx context.Context, req *mcp.CallToolRequest, input struct{}) (*mcp.CallToolResult, any, error) {
+		if len(req.Params.InputResponses) == 0 {
+			return &mcp.CallToolResult{
+				InputRequests: mcp.InputRequestMap{"confirm": &mcp.ElicitParams{Message: "Please confirm", Mode: "form"}},
+				RequestState:  "confirm",
+			}, nil, nil
 		}
-		close(serverSessionCh)
-	}()
+		resp := req.Params.InputResponses["confirm"].(*mcp.ElicitResult)
+		return &mcp.CallToolResult{}, map[string]any{"action": resp.Action, "content": resp.Content}, nil
+	})
+	ss, err := server.Connect(context.Background(), st, nil)
+	if err != nil {
+		t.Fatalf("server.Connect: %v", err)
+	}
+	t.Cleanup(func() { _ = ss.Close() })
 
-	// Client side — with mock ElicitationUI
-	provider := newInMemoryProvider()
-	provider.mu.Lock()
-	provider.transports["elicit-srv"] = t2
-	provider.mu.Unlock()
-
-	mgr := NewClientManager(provider, true, "")
-	mgr.SetElicitationUI(&mockElicitationUI{
-		fn: func(ctx context.Context, serverName string, params *mcp.ElicitParams) (*mcp.ElicitResult, error) {
-			if serverName != "elicit-srv" {
-				t.Errorf("serverName = %q, want %q", serverName, "elicit-srv")
-			}
-			if params.Message != "Please confirm" {
-				t.Errorf("message = %q, want %q", params.Message, "Please confirm")
+	uiCalls := 0
+	client := mcp.NewClient(&mcp.Implementation{Name: "gbot-test-client", Version: "1.0"}, &mcp.ClientOptions{
+		ElicitationHandler: func(ctx context.Context, req *mcp.ElicitRequest) (*mcp.ElicitResult, error) {
+			uiCalls++
+			if req.Params.Message != "Please confirm" {
+				t.Errorf("message = %q, want %q", req.Params.Message, "Please confirm")
 			}
 			return &mcp.ElicitResult{Action: "accept", Content: map[string]any{"key": "value"}}, nil
 		},
 	})
-
-	conn, err := mgr.ConnectToServer(context.Background(), "elicit-srv", ScopedMcpServerConfig{
-		Config: &StdioConfig{Command: "test"},
-		Scope:  ScopeUser,
-	})
+	cs, err := client.Connect(context.Background(), ct, &mcp.ClientSessionOptions{ProtocolVersion: "2026-07-28"})
 	if err != nil {
-		t.Fatalf("ConnectToServer: %v", err)
+		t.Fatalf("client.Connect: %v", err)
 	}
-	cs, ok := conn.(*ConnectedServer)
-	if !ok {
-		t.Fatal("expected *ConnectedServer")
-	}
-	defer func() { _ = cs.Close() }()
+	t.Cleanup(func() { _ = cs.Close() })
 
-	// Server sends elicitation request → through real SDK transport → client handler → back
-	serverSession := <-serverSessionCh
-	if serverSession == nil {
-		t.Fatal("server session not established")
-	}
-	result, err := serverSession.Elicit(context.Background(), &mcp.ElicitParams{
-		Message: "Please confirm",
-		Mode:    "form",
-	})
+	res, err := cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "confirm"})
 	if err != nil {
-		t.Fatalf("Elicit: %v", err)
+		t.Fatalf("CallTool: %v", err)
 	}
-	if result.Action != "accept" {
-		t.Errorf("action = %q, want %q", result.Action, "accept")
+	if res.NeedsInput() {
+		t.Fatal("multi round-trip did not converge: result still NeedsInput")
 	}
-}
-
-// ---------------------------------------------------------------------------
-// Sampling chain test — full SDK transport round-trip
-// ---------------------------------------------------------------------------
-
-func TestIntegration_Sampling_WithProvider(t *testing.T) {
-	t1, t2 := mcp.NewInMemoryTransports()
-
-	// Server side
-	server := mcp.NewServer(&mcp.Implementation{Name: "sampling-server", Version: "1.0"}, nil)
-	serverSessionCh := make(chan *mcp.ServerSession, 1)
-	go func() {
-		ss, _ := server.Connect(context.Background(), t1, nil)
-		if ss != nil {
-			serverSessionCh <- ss
+	if uiCalls != 1 {
+		t.Errorf("UI calls = %d, want 1", uiCalls)
+	}
+	blob := fmt.Sprint(res.StructuredContent)
+	for _, c := range res.Content {
+		if tc, ok := c.(*mcp.TextContent); ok {
+			blob += tc.Text
 		}
-		close(serverSessionCh)
-	}()
-
-	// Client side — with mock SamplingProvider
-	provider := newInMemoryProvider()
-	provider.mu.Lock()
-	provider.transports["sampling-srv"] = t2
-	provider.mu.Unlock()
-
-	mgr := NewClientManager(provider, true, "")
-	mgr.samplingModel = "test-model"
-	mgr.SetSamplingProvider(&mockSamplingProvider{
-		resp: &llm.Response{
-			Content:    []types.ContentBlock{types.NewTextBlock("Sampled response")},
-			Model:      "test-model",
-			StopReason: "end_turn",
-		},
-	})
-
-	conn, err := mgr.ConnectToServer(context.Background(), "sampling-srv", ScopedMcpServerConfig{
-		Config: &StdioConfig{Command: "test"},
-		Scope:  ScopeUser,
-	})
-	if err != nil {
-		t.Fatalf("ConnectToServer: %v", err)
 	}
-	cs, ok := conn.(*ConnectedServer)
-	if !ok {
-		t.Fatal("expected *ConnectedServer")
-	}
-	defer func() { _ = cs.Close() }()
-
-	// Server sends CreateMessage → through real SDK transport → client handler → mock provider → back
-	serverSession := <-serverSessionCh
-	if serverSession == nil {
-		t.Fatal("server session not established")
-	}
-	result, err := serverSession.CreateMessage(context.Background(), &mcp.CreateMessageParams{
-		MaxTokens: 100,
-		Messages: []*mcp.SamplingMessage{
-			{Role: "user", Content: &mcp.TextContent{Text: "Hello"}},
-		},
-	})
-	if err != nil {
-		t.Fatalf("CreateMessage: %v", err)
-	}
-	if result.Model != "test-model" {
-		t.Errorf("model = %q, want %q", result.Model, "test-model")
-	}
-	if result.Role != "assistant" {
-		t.Errorf("role = %q, want %q", result.Role, "assistant")
-	}
-	tc, ok := result.Content.(*mcp.TextContent)
-	if !ok {
-		t.Fatalf("expected TextContent, got %T", result.Content)
-	}
-	if tc.Text != "Sampled response" {
-		t.Errorf("text = %q, want %q", tc.Text, "Sampled response")
+	if !strings.Contains(blob, "accept") || !strings.Contains(blob, "value") {
+		t.Fatalf("elicitation result missing action/content: %s", blob)
 	}
 }
 

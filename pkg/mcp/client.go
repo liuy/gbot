@@ -8,8 +8,8 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"log/slog"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -77,7 +77,6 @@ type ClientManager struct {
 	provider TransportProvider
 	trusted  bool
 	auth     authCacheStore
-	workDir  string // working directory for ListRoots — Source: client.ts:1009-1018
 
 	// Notification callbacks — called when server sends list_changed notifications.
 	// Source: useManageMCPConnections.ts:618-751
@@ -88,11 +87,6 @@ type ClientManager struct {
 	// Elicitation handler — late-binding via atomic pointer.
 	// Source: client.ts:1191-1197 — default cancel when no UI.
 	elicitationUI atomic.Pointer[ElicitationUI]
-
-	// Sampling handler — late-binding via atomic pointer.
-	// Source: TS doesn't implement; gbot differentiation.
-	samplingProvider atomic.Pointer[SamplingProvider]
-	samplingModel    string // model to use for sampling requests
 }
 
 // NewClientManager creates a new connection manager.
@@ -130,15 +124,6 @@ func (cm *ClientManager) SetOnCommandChanged(fn func(serverName string)) {
 	cm.mu.Lock()
 	defer cm.mu.Unlock()
 	cm.onCommandChanged = fn
-}
-
-// SetWorkDir sets the working directory used for ListRoots responses.
-// Source: client.ts:1009-1018 — returns file://${cwd} as single root.
-// Must be called before ConnectToServer for roots to be advertised.
-func (cm *ClientManager) SetWorkDir(dir string) {
-	cm.mu.Lock()
-	defer cm.mu.Unlock()
-	cm.workDir = dir
 }
 
 // ConnectToServer connects to an MCP server with memoized single-flight.
@@ -193,6 +178,36 @@ func (cm *ClientManager) ConnectToServer(ctx context.Context, name string, serve
 }
 
 // connectInner performs the actual connection attempt.
+// normalizeConnectError strips the SDK's connection-lifecycle wrapper from a
+// failed connect: ErrConnectionClosed races with the request error that
+// caused the teardown (a 401 closing the stream races the POST's own 401),
+// so err.Error() is nondeterministic between `X` and `connection closed: X`.
+// Peeling the wrapper converges both orders onto the cause the user cares
+// about, keeping FailedServer.Error stable for display and tests.
+func normalizeConnectError(err error) string {
+	for errors.Is(err, mcp.ErrConnectionClosed) {
+		// The SDK wraps with multiple %w (`connection closed: calling "x":
+		// <cause>`), so plain Unwrap returns nil — walk the multi-target
+		// form and keep the branch that is not the lifecycle sentinel.
+		var next error
+		if multi, ok := err.(interface{ Unwrap() []error }); ok {
+			for _, e := range multi.Unwrap() {
+				if !errors.Is(e, mcp.ErrConnectionClosed) {
+					next = e
+					break
+				}
+			}
+		} else {
+			next = errors.Unwrap(err)
+		}
+		if next == nil {
+			break
+		}
+		err = next
+	}
+	return err.Error()
+}
+
 // Source: client.ts:608-1641 — body of the memoized connectToServer
 func (cm *ClientManager) connectInner(ctx context.Context, name string, serverRef ScopedMcpServerConfig) (ServerConnection, error) {
 	// Source: client.ts:280-287 — check auth cache, skip connection if recently failed auth
@@ -203,7 +218,7 @@ func (cm *ClientManager) connectInner(ctx context.Context, name string, serverRe
 	// Create transport via provider (includes trust gate for stdio)
 	transport, err := cm.provider.NewTransport(name, serverRef.Config, serverRef.Scope, cm.trusted)
 	if err != nil {
-		return &FailedServer{Name: name, Config: serverRef, Error: err.Error()}, nil
+		return &FailedServer{Name: name, Config: serverRef, Error: normalizeConnectError(err)}, nil
 	}
 
 	// Source: client.ts:985-1002 — create SDK Client
@@ -247,11 +262,6 @@ func (cm *ClientManager) connectInner(ctx context.Context, name string, serverRe
 		},
 	}
 
-	// Source: sampling — CreateMessageHandler (only when provider is set)
-	if cm.samplingProvider.Load() != nil {
-		opts.CreateMessageHandler = cm.makeSamplingHandler(name)
-	}
-
 	client := mcp.NewClient(
 		&mcp.Implementation{
 			Name:    "gbot",
@@ -261,15 +271,9 @@ func (cm *ClientManager) connectInner(ctx context.Context, name string, serverRe
 		opts,
 	)
 
-	// Source: client.ts:1009-1018 — register ListRoots handler.
-	// Returns file://${workDir} as single root. Skip if workDir is empty.
-	cm.mu.Lock()
-	wd := cm.workDir
-	cm.mu.Unlock()
-	if wd != "" {
-		slog.Info("mcp: registered ListRoots handler", "server", name, "root", "file://"+wd)
-		client.AddRoots(&mcp.Root{URI: "file://" + wd})
-	}
+	// Roots/sampling handlers were dropped with the go-sdk v1.9 upgrade:
+	// both are protocol-deprecated as of 2026-07-28 (SEP-2577) with no
+	// replacement API, so gbot no longer serves those requests.
 
 	// Source: client.ts:1020-1077 — connect with timeout
 	timeout := getConnectionTimeout()
@@ -292,7 +296,7 @@ func (cm *ClientManager) connectInner(ctx context.Context, name string, serverRe
 			// ones that already closed via stdioProcConn.Close.
 			st.Teardown()
 		}
-		return &FailedServer{Name: name, Config: serverRef, Error: err.Error()}, nil
+		return &FailedServer{Name: name, Config: serverRef, Error: normalizeConnectError(err)}, nil
 	}
 
 	// Source: client.ts:1157-1171 — extract connection info

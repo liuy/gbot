@@ -397,7 +397,10 @@ func TestCDKResetOnErrorAndKeepOnTimeout(t *testing.T) {
 	neverSettles := cdkPage(t, `<html><body><div id="d"></div><script>
 setInterval(function(){ document.body.appendChild(document.createElement('span')); }, 40);
 	</script></body></html>`)
-	_, err = realCDPFetch(neverSettles, 300*time.Millisecond, "")
+	// 1.5s fetch deadline against a 5s render maxWait: under -race full-suite
+	// load a single Runtime.evaluate can outrun a 300ms budget, so the fetch
+	// deadline (not a later stage) is what this test pins.
+	_, err = realCDPFetch(neverSettles, 1500*time.Millisecond, "")
 	if err == nil {
 		t.Fatal("expected timeout error for never-settling page")
 	}

@@ -622,12 +622,19 @@ func TestConnectToServer_SpawnFailure_ReturnsFailedServer(t *testing.T) {
 // everything: the hung-server shape. The re-exec'd SDK helper cannot serve
 // these cases — it always negotiates a supported version and answers calls.
 func rawInitializeScript(bg, protocolVersion string) string {
-	return fmt.Sprintf(
-		"sh -c 'while :; do sleep 1; done # %s' & sleep 2; "+
-			"while IFS= read -r line; do case \"$line\" in *initialize*) "+
-			"printf '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":\"%s\",\"capabilities\":{},\"serverInfo\":{\"name\":\"raw\",\"version\":\"1\"}}}\\n' ;; esac; done; "+
-			"while :; do sleep 1; done",
-		bg, protocolVersion)
+	// The go-sdk v1.9 connect flow sends SEP-2575 "server/discover" after
+	// initialize; a raw server must answer every request (error responses
+	// included) or the client's discover probe waits forever.
+	tpl := `sh -c 'while :; do sleep 1; done # %BG%' & sleep 2; ` +
+		`while IFS= read -r line; do case "$line" in ` +
+		`*initialize*) id=${line##*\"id\":}; id=${id%%,*}; printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"%PV%","capabilities":{},"serverInfo":{"name":"raw","version":"1"}}}
+' "$id" ;; ` +
+		`*) id=${line##*\"id\":}; id=${id%%,*}; ` +
+		`if [ -n "$id" ]; then printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32601,"message":"method not found"}}
+' "$id"; fi ;; ` +
+		`esac; done; while :; do sleep 1; done`
+	tpl = strings.ReplaceAll(tpl, "%BG%", bg)
+	return strings.ReplaceAll(tpl, "%PV%", protocolVersion)
 }
 
 // The SDK's unsupported-protocol-version path returns from client.Connect
@@ -656,6 +663,12 @@ func TestConnectToServer_UnsupportedProtocolVersion_KillsProcessGroup(t *testing
 	failed := result.(*FailedServer)
 	if !strings.Contains(failed.Error, "unsupported protocol version") {
 		t.Fatalf("FailedServer.Error = %q, want the unsupported-protocol-version cause", failed.Error)
+	}
+	if failed.Name != "raw-bad-version" {
+		t.Errorf("FailedServer.Name = %q, want %q", failed.Name, "raw-bad-version")
+	}
+	if failed.Config.Scope != ScopeUser {
+		t.Errorf("FailedServer.Config.Scope = %q, want %q", failed.Config.Scope, ScopeUser)
 	}
 
 	grandchild := <-pidCh

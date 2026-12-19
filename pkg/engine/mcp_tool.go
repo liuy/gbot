@@ -185,7 +185,7 @@ func (t *MCPTool) Call(ctx context.Context, input json.RawMessage, tctx *tool.To
 	var structured map[string]any
 	if result.StructuredContent != nil {
 		if m, ok := result.StructuredContent.(map[string]any); ok {
-			structured = m
+			structured = mcp.NormalizeNumbers(m).(map[string]any)
 		} else if b, err := json.Marshal(result.StructuredContent); err == nil {
 			_ = json.Unmarshal(b, &structured)
 		}

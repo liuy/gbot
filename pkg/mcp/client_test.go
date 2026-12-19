@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -1116,5 +1117,71 @@ func TestClientManager_ResourceListChangedNotification(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("timeout: ResourceListChangedHandler was not called — ClientManager is not wiring up notification callbacks")
+	}
+}
+
+// The SDK's ErrConnectionClosed wrapper races with the request error that
+// caused the teardown, so a failed connect's Error string is
+// nondeterministic between `X` and `connection closed: X`.
+// normalizeConnectError must converge both onto the bare cause.
+func TestNormalizeConnectError(t *testing.T) {
+	calls := fmt.Errorf(`calling "initialize": %w`, fmt.Errorf(`sending "initialize": %w`, errors.New("Unauthorized")))
+	// Exact SDK shape (transport.go:318): %w sentinel + calling + %w cause.
+	wrapped := fmt.Errorf("%w: calling %q: %w", mcp.ErrConnectionClosed, "initialize", calls)
+	if got := normalizeConnectError(wrapped); got != `calling "initialize": sending "initialize": Unauthorized` {
+		t.Fatalf("wrapped = %q, want the bare cause", got)
+	}
+	if got := normalizeConnectError(calls); got != `calling "initialize": sending "initialize": Unauthorized` {
+		t.Fatalf("bare = %q, want it unchanged", got)
+	}
+	plain := errors.New("dial tcp: refused")
+	if got := normalizeConnectError(plain); got != "dial tcp: refused" {
+		t.Fatalf("unrelated = %q, want it unchanged", got)
+	}
+	// A wrapped-only chain whose cause is gone must not loop forever.
+	if got := normalizeConnectError(mcp.ErrConnectionClosed); got != "connection closed" {
+		t.Fatalf("bare sentinel = %q, want the sentinel text", got)
+	}
+	// Among multiple non-sentinel branches the first cause wins — pinning
+	// the inner break, not a fall-through to the last branch.
+	firstWins := fmt.Errorf("%w: %w: %w", mcp.ErrConnectionClosed, errors.New("first cause"), errors.New("second cause"))
+	if got := normalizeConnectError(firstWins); got != "first cause" {
+		t.Fatalf("two-branch = %q, want the first cause", got)
+	}
+	// Single-%w chains (Unwrap() error, not []error) peel through the
+	// plain-Unwrap path and stop at the bare sentinel.
+	tail := fmt.Errorf("%w tail", mcp.ErrConnectionClosed)
+	if got := normalizeConnectError(tail); got != "connection closed" {
+		t.Fatalf("single-wrapped = %q, want the bare sentinel", got)
+	}
+}
+
+// The transport-failure FailedServer must carry the normalized message and
+// the server identity — the concurrent-error test above only logs.
+func TestClientManager_ConnectToServer_TransportFailureCarriesNormalizedError(t *testing.T) {
+	cm := NewClientManager(&connectFailProvider{}, true, "")
+	cfg := ScopedMcpServerConfig{
+		Config: &StdioConfig{Command: "test-cmd"},
+		Scope:  ScopeUser,
+	}
+	conn, err := cm.ConnectToServer(context.Background(), "srv", cfg)
+	if err != nil {
+		t.Fatalf("ConnectToServer: %v", err)
+	}
+	failed, ok := conn.(*FailedServer)
+	if !ok {
+		t.Fatalf("conn = %T, want *FailedServer", conn)
+	}
+	if failed.Error != `mock: connection refused for "srv"` {
+		t.Errorf("Error = %q, want the normalized transport failure", failed.Error)
+	}
+	if failed.Name != "srv" {
+		t.Errorf("Name = %q, want %q", failed.Name, "srv")
+	}
+	if failed.Config.Config == nil {
+		t.Error("Config.Config = nil, want the scoped config carried through")
+	}
+	if failed.Config.Scope != ScopeUser {
+		t.Errorf("Config.Scope = %q, want %q", failed.Config.Scope, ScopeUser)
 	}
 }
