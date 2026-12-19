@@ -1299,16 +1299,16 @@ describe('jobs section — incremental DOM sink', () => {
     ctx.rerender()
     rowFor(ctx.host, 'agent-1').click()
     const feed = expFor(ctx.host, 'agent-1')?.querySelector('.jobs-feed') as HTMLElement
-    // 'Edit' stays a bare root (non-collapsible): the test pins dropLeading
+    // 'Agent' stays a bare root (non-collapsible): the test pins dropLeading
     // truncation mechanics, not grouping.
     for (let i = 0; i < 5; i++) {
-      ctx.store.applyEvent(agentEvent('tool_start', { tool_use: { id: `t-${String(i).padStart(3, '0')}`, name: 'Edit', input: {} } }))
+      ctx.store.applyEvent(agentEvent('tool_start', { tool_use: { id: `t-${String(i).padStart(3, '0')}`, name: 'Agent', input: {} } }))
     }
     await nextFrame()
     const headNode = feed.children[0]
 
     for (let i = 5; i < 401; i++) {
-      ctx.store.applyEvent(agentEvent('tool_start', { tool_use: { id: `t-${String(i).padStart(3, '0')}`, name: 'Edit', input: {} } }))
+      ctx.store.applyEvent(agentEvent('tool_start', { tool_use: { id: `t-${String(i).padStart(3, '0')}`, name: 'Agent', input: {} } }))
     }
     await nextFrame()
 

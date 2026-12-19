@@ -99,10 +99,6 @@ function createToolHeader(): ToolHeaderHandles {
   return { header, dot, chevron: chevronEl, content }
 }
 
-function shouldAutoExpand(toolName: string): boolean {
-  return toolName === 'Edit' || toolName === 'Write'
-}
-
 export interface ToolDomHandles {
   root: HTMLDivElement
   header: HTMLSpanElement
@@ -648,12 +644,7 @@ export function finishTool(
   handles.durEl.textContent = ' ' + (isError ? `FAIL · ${dur}` : dur)
   handles.durEl.className = toolDuration({ state: isError ? 'error' : 'done' })
   if (output) {
-    const name = handles.root.dataset.toolName ?? ''
-    if (shouldAutoExpand(name)) {
-      // Edit/Write diffs are the deliverable — finish is when they become
-      // worth showing; the settle fold below never applies to them.
-      setToolBodyVisible(handles, true)
-    } else if (!handles.userTouched) {
+    if (!handles.userTouched) {
       // Think-style settle: fold a body the system expanded on the first
       // delta. A user-touched fold (either direction) is intent — leave it.
       setToolBodyVisible(handles, false)

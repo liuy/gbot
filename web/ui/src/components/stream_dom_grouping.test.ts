@@ -52,7 +52,7 @@ describe('collapsible tool grouping during streaming', () => {
 		const container = setup()
 		appendTool(container, 'Grep')
 		appendTool(container, 'Glob')
-		appendTool(container, 'Edit')
+		appendTool(container, 'Agent')
 
 		const groups = container.querySelectorAll('[data-tool-group]')
 		expect(groups.length).toBe(1)
@@ -95,7 +95,7 @@ describe('collapsible tool grouping during streaming', () => {
 
   it('non-collapsible then collapsible: no group', () => {
 		const container = setup()
-		appendTool(container, 'Edit')
+		appendTool(container, 'Agent')
 		appendTool(container, 'Grep')
 
 		expect(container.querySelector('[data-tool-group]')).toBeNull()
@@ -103,7 +103,7 @@ describe('collapsible tool grouping during streaming', () => {
 
 	it('collapsible tools after non-collapsible form new group', () => {
 		const container = setup()
-		appendTool(container, 'Edit')
+		appendTool(container, 'Agent')
 		appendTool(container, 'Grep')
 		appendTool(container, 'Glob')
 

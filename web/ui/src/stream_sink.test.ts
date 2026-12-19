@@ -1158,8 +1158,8 @@ describe('feed sink — registry el bookkeeping', () => {
     sink.hydrate()
 
     ;(src[0] as { text: string }).text = 'late'
-    src.push(toolBlock('t-1', 'Edit'))
-    src.push(toolBlock('t-2', 'Edit'))
+    src.push(toolBlock('t-1', 'Agent'))
+    src.push(toolBlock('t-2', 'Agent'))
     sink.syncTail(null)
 
     const first = feedEl.children[0] as HTMLElement

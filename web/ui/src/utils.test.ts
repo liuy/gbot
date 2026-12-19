@@ -256,9 +256,15 @@ describe('isCollapsibleToolName', () => {
 		expect(isCollapsibleToolName('Repl')).toBe(true)
 	})
 
+	// Edit/Write join the fold: many-file sessions opened every diff at once
+	// and the highlight pass stalled the page; diffs now render on demand.
+	it('returns true for Edit and Write — diffs render on demand inside groups', () => {
+		expect(isCollapsibleToolName('Edit')).toBe(true)
+		expect(isCollapsibleToolName('Write')).toBe(true)
+	})
+
 	it('unknown tool names stay non-collapsible', () => {
 		expect(isCollapsibleToolName('SomeCustomTool')).toBe(false)
-		expect(isCollapsibleToolName('Edit')).toBe(false)
 	})
 })
 

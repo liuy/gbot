@@ -520,33 +520,33 @@ describe('finishTool', () => {
     expect(h.pendingOutput).toBeNull()
   })
 
-  it('Edit/Write auto-expand on finish renders directly and beats the settle fold', () => {
+  it('Edit/Write fold on finish like every other tool — diffs render on demand', () => {
     const parent = newParent()
     const h = appendToolBlock(parent, 'Edit')
     finishTool(h, { isError: false, durationNs: 0, output: '+ added' })
-    expect(h.body.classList.contains('hidden')).toBe(false)
-    expect(h.body.textContent).toContain('added')
-    expect(h.header.querySelector('svg')?.getAttribute('class')).toContain('rotate-90')
+    expect(h.body.classList.contains('hidden')).toBe(true)
+    expect(h.pendingOutput).toBe('+ added')
   })
 
-  it('Write finish auto-expands and renders like Edit (deliverable diff)', () => {
+  it('Write folds on finish; expanding renders the deferred diff', () => {
     const parent = newParent()
     const h = appendToolBlock(parent, 'Write')
     finishTool(h, { isError: false, durationNs: 0, output: 'written' })
-    expect(h.body.classList.contains('hidden')).toBe(false)
+    expect(h.body.classList.contains('hidden')).toBe(true)
+    toggleToolExpanded(h)
     expect(h.body.textContent).toContain('written')
     expect(h.header.querySelector('svg')?.getAttribute('class')).toContain('rotate-90')
   })
 
-  it('visible render retires pending: Edit finish after folded deltas leaves no stale flush', () => {
+  it('visible render retires pending: folded Edit finish defers, later expand flushes only final', () => {
     const parent = newParent()
     const h = appendToolBlock(parent, 'Edit')
     toggleToolExpanded(h) // user opens
     toggleToolExpanded(h) // user folds — later deltas defer
     setToolOutput(h, 'streaming delta')
     expect(h.pendingOutput).toBe('streaming delta')
-    // Edit finish forces the body visible and renders the final output; the
-    // stale pending must be retired so a later fold+expand never flushes it.
+    // Finish keeps the folded body folded and swaps the pending buffer to the
+    // final diff, so a later fold+expand never flushes the stale delta.
     finishTool(h, { isError: false, durationNs: 0, output: 'final diff' })
     toggleToolExpanded(h) // fold
     toggleToolExpanded(h) // expand

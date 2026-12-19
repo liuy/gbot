@@ -130,7 +130,7 @@ export function parseDurationFromOutput(output: unknown): number {
 // TUI keeps a hand-synced copy in pkg/tui/components.go); the wire carries no
 // collapse signal. Bash is deliberately in: consecutive commands read as one
 // batch. Unknown / custom / MCP names stay standalone blocks.
-const COLLAPSIBLE_TOOL_NAMES = new Set(['Read', 'Grep', 'Glob', 'Lsp', 'Web', 'Task', 'Repl', 'Bash'])
+const COLLAPSIBLE_TOOL_NAMES = new Set(['Read', 'Grep', 'Glob', 'Lsp', 'Web', 'Task', 'Repl', 'Bash', 'Edit', 'Write'])
 
 export function isCollapsibleToolName(name: string): boolean {
   return COLLAPSIBLE_TOOL_NAMES.has(name)

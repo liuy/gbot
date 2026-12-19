@@ -305,21 +305,21 @@ describe('committed message layout (via loadHistory)', () => {
     ).toBeTruthy()
   })
 
-  it('non-collapsible tool breaks a group (Edit between two Greps)', () => {
+  it('non-collapsible tool breaks a group (Agent between two Greps)', () => {
     mount()
     dispatch({
       type: 'history',
       messages: [
         assistantWithBlocks('a-1', [
           { kind: 'tool', tool: { id: 't-1', name: 'Grep', durationNs: 0 } },
-          { kind: 'tool', tool: { id: 't-2', name: 'Edit', durationNs: 0 } },
+          { kind: 'tool', tool: { id: 't-2', name: 'Agent', durationNs: 0 } },
           { kind: 'tool', tool: { id: 't-3', name: 'Glob', durationNs: 0 } },
         ]),
       ],
       nextCursor: '',
       hasMore: false,
     })
-    // Grep is bare; Edit flushes; Glob is bare (prev sibling Edit is
+    // Grep is bare; Agent flushes; Glob is bare (prev sibling Agent is
     // non-collapsible). No group should form.
     const groups = document.querySelectorAll('[data-tool-group]')
     expect(groups.length).toBe(0)

@@ -1520,7 +1520,7 @@ describe('chat integration', () => {
     expect(allText).toContain('second query')
   })
 
-  it('Edit tool output auto-expands on finish (not hidden)', () => {
+  it('Edit folds on finish — the diff defers to a real expand (render-on-demand)', () => {
     mount()
     dispatch({ type: 'connect_status', connected: true })
     setTextarea('fix the bug')
@@ -1538,7 +1538,7 @@ describe('chat integration', () => {
     const editTool = document.querySelector('[data-tool-root][data-tool-name="Edit"]')
     expect(editTool).toBeTruthy()
     const bodyEl = editTool!.children[1] as HTMLElement
-    expect(bodyEl.classList.contains('hidden')).toBe(false)
+    expect(bodyEl.classList.contains('hidden')).toBe(true)
   })
 
   it('Read tool output stays collapsed on finish (hidden)', () => {
@@ -5849,8 +5849,10 @@ describe('chat mutation kills: committed history rendering', () => {
     const inner = document.querySelector('[data-tool-root][data-tool-name="Edit"]') as HTMLElement
     expect(inner).toBeTruthy()
     const innerBody = inner.querySelector('.md-body') as HTMLElement
-    // Edit routes to the diff renderer by NAME: the row div carries the text
-    // verbatim (no markdown trailing-newline artifact).
+    // Edit folds on finish (render-on-demand): expanding flushes the deferred
+    // diff. Edit routes to the diff renderer by NAME: the row div carries the
+    // text verbatim (no markdown trailing-newline artifact).
+    ;(inner.querySelector('[data-tool-header]') as HTMLElement)?.click()
     expect(innerBody.textContent).toBe('file contents here')
     // The Edit row finalized: duration element leaves the running style.
     const dur = inner.querySelector('.text-t3, .text-red') as HTMLElement
