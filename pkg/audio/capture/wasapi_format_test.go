@@ -20,9 +20,8 @@ func TestWASAPILayout(t *testing.T) {
 		t.Fatalf("waveFormatEx layout: size %d, samplesPerSec@%d avgBytesPerSec@%d cbSize@%d",
 			unsafe.Sizeof(ex), unsafe.Offsetof(ex.samplesPerSec), unsafe.Offsetof(ex.avgBytesPerSec), unsafe.Offsetof(ex.cbSize))
 	}
-	if unsafe.Sizeof(propVariant{}) != 24 || unsafe.Offsetof(propVariant{}.val) != 8 || unsafe.Sizeof(comGUID{}) != 16 || unsafe.Sizeof(propertyKey{}) != 20 {
-		t.Fatalf("propvariant %d (val@%d), guid %d, propertyKey %d",
-			unsafe.Sizeof(propVariant{}), unsafe.Offsetof(propVariant{}.val), unsafe.Sizeof(comGUID{}), unsafe.Sizeof(propertyKey{}))
+	if unsafe.Sizeof(comGUID{}) != 16 {
+		t.Fatalf("comGUID size = %d, want 16", unsafe.Sizeof(comGUID{}))
 	}
 }
 
@@ -32,6 +31,8 @@ func TestWASAPITableIndices(t *testing.T) {
 		got  int
 		want int
 	}{
+		{"mQueryInterface", mQueryInterface, 0},
+		{"mActGetActivateResult", mActGetActivateResult, 3},
 		{"mClientInitialize", mClientInitialize, 3},
 		{"mClientGetBufferSize", mClientGetBufferSize, 4},
 		{"mClientGetMixFormat", mClientGetMixFormat, 8},
@@ -43,10 +44,6 @@ func TestWASAPITableIndices(t *testing.T) {
 		{"mBufGetBuffer", mBufGetBuffer, 3},
 		{"mBufReleaseBuffer", mBufReleaseBuffer, 4},
 		{"mCaptureGetNextPacket", mCaptureGetNextPacket, 5},
-		{"mGetDefaultAudioEndpoint", mGetDefaultAudioEndpoint, 4},
-		{"mDevActivate", mDevActivate, 3},
-		{"mDevOpenPropertyStore", mDevOpenPropertyStore, 4},
-		{"mPropGetValue", mPropGetValue, 5},
 		{"mRelease", mRelease, 2},
 	}
 	for _, c := range cases {
@@ -69,8 +66,8 @@ func TestWASAPIFlags(t *testing.T) {
 	if initStreamFlags&0x80000000 != 0 || initStreamFlags&0x08000000 != 0 {
 		t.Fatal("initStreamFlags carries AUTOCONVERTPCM or SRC_DEFAULT_QUALITY")
 	}
-	if bufferFlagsSilent != 0x2 || eCapture != 1 || eConsole != 0 || clsctxAll != 0x17 {
-		t.Fatalf("bufferFlagsSilent=%#x eCapture=%d eConsole=%d clsctxAll=%#x", bufferFlagsSilent, eCapture, eConsole, clsctxAll)
+	if bufferFlagsSilent != 0x2 {
+		t.Fatalf("bufferFlagsSilent=%#x, want 0x2", bufferFlagsSilent)
 	}
 }
 
@@ -85,25 +82,28 @@ func TestFailed(t *testing.T) {
 // would otherwise catch, so every field is spelled out here from the headers.
 func TestWASAPISDKConstants(t *testing.T) {
 	guids := map[string]comGUID{
-		"CLSID_MMDeviceEnumerator":        clsidMMDeviceEnumerator,
-		"IID_IMMDeviceEnumerator":         iidIMMDeviceEnumerator,
-		"IID_IAudioClient":                iidIAudioClient,
-		"IID_IAudioCaptureClient":         iidIAudioCaptureClient,
-		"KSDATAFORMAT_SUBTYPE_PCM":        subtypePCM,
-		"KSDATAFORMAT_SUBTYPE_IEEE_FLOAT": subtypeFloat,
+		"IID_IAudioClient":                             iidIAudioClient,
+		"IID_IAudioCaptureClient":                      iidIAudioCaptureClient,
+		"IID_IActivateAudioInterfaceCompletionHandler": iidIActivateAudioInterfaceCompletionHandler,
+		"IID_IAgileObject":                             iidIAgileObject,
+		"IID_IUnknown":                                 iidIUnknown,
+		"KSDATAFORMAT_SUBTYPE_PCM":                     subtypePCM,
+		"KSDATAFORMAT_SUBTYPE_IEEE_FLOAT":              subtypeFloat,
 	}
 	wantData1 := map[string]uint32{
-		"CLSID_MMDeviceEnumerator": 0xBCDE0395, "IID_IMMDeviceEnumerator": 0xA95664D2,
 		"IID_IAudioClient": 0x1CB9AD4C, "IID_IAudioCaptureClient": 0xC8ADBD64,
+		"IID_IActivateAudioInterfaceCompletionHandler": 0x41D949AB,
+		"IID_IAgileObject": 0x94EA2B94, "IID_IUnknown": 0,
 		"KSDATAFORMAT_SUBTYPE_PCM": 1, "KSDATAFORMAT_SUBTYPE_IEEE_FLOAT": 3,
 	}
 	wantData4 := map[string][8]byte{
-		"CLSID_MMDeviceEnumerator":        {0x8E, 0x3D, 0xC4, 0x57, 0x92, 0x91, 0x69, 0x2E},
-		"IID_IMMDeviceEnumerator":         {0xA7, 0x46, 0xDE, 0x8D, 0xB6, 0x36, 0x17, 0xE6},
-		"IID_IAudioClient":                {0xB1, 0x78, 0xC2, 0xF5, 0x68, 0xA7, 0x03, 0xB2},
-		"IID_IAudioCaptureClient":         {0xA4, 0xDE, 0x18, 0x5C, 0x39, 0x5C, 0xD3, 0x17},
-		"KSDATAFORMAT_SUBTYPE_PCM":        {0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71},
-		"KSDATAFORMAT_SUBTYPE_IEEE_FLOAT": {0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71},
+		"IID_IAudioClient":                             {0xB1, 0x78, 0xC2, 0xF5, 0x68, 0xA7, 0x03, 0xB2},
+		"IID_IAudioCaptureClient":                      {0xA4, 0xDE, 0x18, 0x5C, 0x39, 0x5C, 0xD3, 0x17},
+		"IID_IActivateAudioInterfaceCompletionHandler": {0x80, 0xF6, 0xC2, 0x61, 0x33, 0x4D, 0xA5, 0xEB},
+		"IID_IAgileObject":                             {0xC0, 0xFF, 0xEE, 0x64, 0xCA, 0x8F, 0x5B, 0x90},
+		"IID_IUnknown":                                 {0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46},
+		"KSDATAFORMAT_SUBTYPE_PCM":                     {0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71},
+		"KSDATAFORMAT_SUBTYPE_IEEE_FLOAT":              {0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71},
 	}
 	for name, g := range guids {
 		if g.data1 != wantData1[name] || g.data4 != wantData4[name] {
@@ -113,18 +113,25 @@ func TestWASAPISDKConstants(t *testing.T) {
 	if g := subtypePCM; g.data2 != 0 || g.data3 != 0x0010 {
 		t.Fatalf("subtype PCM = %+v", g)
 	}
-	// PKEY_Device_FriendlyName = {A45C254E-DF1C-4EFD-8020-67D146A850E0}, 14.
-	if pkeyFriendlyName.fmtid.data1 != 0xA45C254E || pkeyFriendlyName.fmtid.data2 != 0xDF1C || pkeyFriendlyName.fmtid.data3 != 0x4EFD || pkeyFriendlyName.pid != 14 {
-		t.Fatalf("PKEY_Device_FriendlyName = %+v", pkeyFriendlyName)
+	// The middle fields the maps above do not cover.
+	if g := iidIActivateAudioInterfaceCompletionHandler; g.data2 != 0x9862 || g.data3 != 0x444A {
+		t.Fatalf("IID_IActivateAudioInterfaceCompletionHandler = %+v", g)
+	}
+	if g := iidIAgileObject; g.data2 != 0xE9CC || g.data3 != 0x49E0 {
+		t.Fatalf("IID_IAgileObject = %+v", g)
+	}
+	// DEVINTERFACE_AUDIO_CAPTURE as StringFromIID renders it: the abstraction
+	// string ActivateAudioInterfaceAsync opens, whose automatic OS stream
+	// migration is the whole point of the open path.
+	if devinterfaceAudioCapture != "{2EEF81BE-33FA-4800-9670-1CD474972C3F}" {
+		t.Fatalf("devinterfaceAudioCapture = %q, want the DEVINTERFACE_AUDIO_CAPTURE literal", devinterfaceAudioCapture)
 	}
 	// int64: the two 32-bit constants overflow int on a 32-bit test build.
-	if vtLPWSTR != 31 || waitFailed != 0xFFFFFFFF || hrChanged != 0x80010106 || hnsPerSec != 10_000_000 {
-		t.Fatalf("vtLPWSTR=%d waitFailed=%#x hrChanged=%#x hnsPerSec=%d", vtLPWSTR, int64(waitFailed), int64(hrChanged), hnsPerSec)
+	if waitFailed != 0xFFFFFFFF || waitInfinite != 0xFFFFFFFF || hrChanged != 0x80010106 || hnsPerSec != 10_000_000 {
+		t.Fatalf("waitFailed=%#x waitInfinite=%#x hrChanged=%#x hnsPerSec=%d", int64(waitFailed), int64(waitInfinite), int64(hrChanged), hnsPerSec)
 	}
-	var pv propVariant
-	pv.vt = vtLPWSTR
-	if pv.vt != vtLPWSTR {
-		t.Fatal("propVariant.vt does not round-trip")
+	if eNoInterface != 0x80004002 || ePointer != 0x80004003 {
+		t.Fatalf("eNoInterface=%#x ePointer=%#x", int64(eNoInterface), int64(ePointer))
 	}
 }
 
@@ -224,10 +231,10 @@ func TestWASAPISDKGUIDFieldsAreLiteral(t *testing.T) {
 		got  comGUID
 		want comGUID
 	}{
-		{"CLSID_MMDeviceEnumerator", clsidMMDeviceEnumerator, comGUID{0xBCDE0395, 0xE52F, 0x467C, [8]byte{0x8E, 0x3D, 0xC4, 0x57, 0x92, 0x91, 0x69, 0x2E}}},
-		{"IID_IMMDeviceEnumerator", iidIMMDeviceEnumerator, comGUID{0xA95664D2, 0x9614, 0x4F35, [8]byte{0xA7, 0x46, 0xDE, 0x8D, 0xB6, 0x36, 0x17, 0xE6}}},
 		{"IID_IAudioClient", iidIAudioClient, comGUID{0x1CB9AD4C, 0xDBFA, 0x4C32, [8]byte{0xB1, 0x78, 0xC2, 0xF5, 0x68, 0xA7, 0x03, 0xB2}}},
 		{"IID_IAudioCaptureClient", iidIAudioCaptureClient, comGUID{0xC8ADBD64, 0xE71E, 0x48A0, [8]byte{0xA4, 0xDE, 0x18, 0x5C, 0x39, 0x5C, 0xD3, 0x17}}},
+		{"IID_IActivateAudioInterfaceCompletionHandler", iidIActivateAudioInterfaceCompletionHandler, comGUID{0x41D949AB, 0x9862, 0x444A, [8]byte{0x80, 0xF6, 0xC2, 0x61, 0x33, 0x4D, 0xA5, 0xEB}}},
+		{"IID_IAgileObject", iidIAgileObject, comGUID{0x94EA2B94, 0xE9CC, 0x49E0, [8]byte{0xC0, 0xFF, 0xEE, 0x64, 0xCA, 0x8F, 0x5B, 0x90}}},
 		{"KSDATAFORMAT_SUBTYPE_PCM", subtypePCM, comGUID{1, 0, 0x0010, [8]byte{0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71}}},
 		{"KSDATAFORMAT_SUBTYPE_IEEE_FLOAT", subtypeFloat, comGUID{3, 0, 0x0010, [8]byte{0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71}}},
 	}
@@ -235,9 +242,6 @@ func TestWASAPISDKGUIDFieldsAreLiteral(t *testing.T) {
 		if c.got != c.want {
 			t.Errorf("%s = %+v, want the SDK literal %+v", c.name, c.got, c.want)
 		}
-	}
-	if pkeyFriendlyName != (propertyKey{comGUID{0xA45C254E, 0xDF1C, 0x4EFD, [8]byte{0x80, 0x20, 0x67, 0xD1, 0x46, 0xA8, 0x50, 0xE0}}, 14}) {
-		t.Errorf("PKEY_Device_FriendlyName = %+v, want the SDK literal", pkeyFriendlyName)
 	}
 	if waveFormatPCM != 1 || waveFormatFloat != 3 || waveFormatTagExtensible != 0xFFFE || waveFormatExtensibleSize != 22 {
 		t.Errorf("wave tags: pcm=%d float=%d extensible=%#x extSize=%d", waveFormatPCM, waveFormatFloat, waveFormatTagExtensible, waveFormatExtensibleSize)

@@ -56,18 +56,30 @@ func stubEventSink(t *testing.T) *eventRecorder {
 	return rec
 }
 
-// collectFrames reads s.Frames() until want frames arrived or the timeout
-// fires, and returns how many arrived.
-func collectFrames(s *Session, want int, timeout time.Duration) int {
+// frameCounter counts the frames a smoke session's onFrame delivers. The
+// audio goroutine pushes non-blockingly (a run delivers far more frames than
+// the test drains); the test goroutine pulls until it has seen enough or the
+// window closes.
+type frameCounter struct {
+	ch chan struct{}
+}
+
+func (f *frameCounter) onFrame([]byte, float64) {
+	select {
+	case f.ch <- struct{}{}:
+	default:
+	}
+}
+
+// collectFrames drains f until want frames arrived or the timeout fires, and
+// returns how many arrived.
+func collectFrames(f *frameCounter, want int, timeout time.Duration) int {
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
 	n := 0
 	for n < want {
 		select {
-		case _, ok := <-s.Frames():
-			if !ok {
-				return n
-			}
+		case <-f.ch:
 			n++
 		case <-timer.C:
 			return n
@@ -78,7 +90,7 @@ func collectFrames(s *Session, want int, timeout time.Duration) int {
 
 var (
 	smokeColdRe = regexp.MustCompile(`^capture: open cold ([a-z]+) "[^"]*" [0-9]+Hz [0-9]+ch (u8|s16|s24|s32|f32) -> 16000Hz 1ch s16$`)
-	smokeStopRe = regexp.MustCompile(`^capture: stop frames=([0-9]+) silent=([0-9]+) peak=([0-9.]+) dropped=([0-9]+)$`)
+	smokeStopRe = regexp.MustCompile(`^capture: stop frames=([0-9]+) silent=([0-9]+) peak=([0-9.]+)$`)
 )
 
 // countMatching counts the lines that match re and start with prefix.
@@ -129,9 +141,14 @@ func runCaptureSmoke(t *testing.T, backend string) {
 		t.Logf("%s smoke: FAIL cold=%d parked=%d cycles=%d: %s", backend, cold, parked, cycles, fmt.Sprintf(format, args...))
 		t.Fatalf(format, args...)
 	}
+	fc := &frameCounter{ch: make(chan struct{}, 64)}
 	for cycle := 1; cycle <= cycles; cycle++ {
 		t0 := time.Now() // REAL-TIME: real-device open cost is the measurement
-		s, err := c.OpenSession()
+		s, err := c.OpenSession(fc.onFrame, func() {
+			// onLost runs on the audio goroutine: Errorf, never Fatalf. The
+			// cycle's frame assertion below turns the loss into a verdict.
+			t.Errorf("%s smoke: cycle %d: the device was lost mid-hold", backend, cycle)
+		})
 		openCost := time.Since(t0)
 		if errors.Is(err, ErrNoDevice) || errors.Is(err, ErrAccessDenied) {
 			t.Skipf("no capture device in this environment: %v", err)
@@ -186,7 +203,7 @@ func runCaptureSmoke(t *testing.T, backend string) {
 			time.Sleep(d) // REAL-TIME: the gap is the real idle window being measured
 		}
 		t1 := time.Now() // REAL-TIME: frame pacing on the real device
-		frames := collectFrames(s, 5, window)
+		frames := collectFrames(fc, 5, window)
 		fiveFramesCost := time.Since(t1)
 		t2 := time.Now() // REAL-TIME: real-device stop cost
 		s.Stop()

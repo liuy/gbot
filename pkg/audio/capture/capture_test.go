@@ -3,11 +3,10 @@ package capture
 // Pool state-machine tests: driven through the real acquire/Stop path with
 // initDevice stubbed to a recording fake, so no audio device is ever opened.
 // Test identity is the observable: exact call counts, device pointer
-// identity, channel contents. Tests are sequential (no t.Parallel) because
-// the initDevice seam is a package-level var; every stub restores via
-// t.Cleanup.
+// identity, the frames the onFrame callback recorded, the event lines. Tests
+// are sequential (no t.Parallel) because the initDevice seam is a
+// package-level var; every stub restores via t.Cleanup.
 import (
-	"bytes"
 	"context"
 	"errors"
 	"log/slog"
@@ -159,28 +158,40 @@ func stubInitErr(t *testing.T, err error) {
 	t.Cleanup(func() { initDevice = orig })
 }
 
+// frameRecorder is the onFrame sink the tests wire into OpenSession: it
+// records every (pcm, level) pair the session hands over. All deliveries in
+// these tests are synchronous on the test goroutine, so plain counters are
+// race-free and give exact-count assertions.
+type frameRecorder struct {
+	pcm   [][]byte
+	level []float64
+	lost  int
+}
+
+func (r *frameRecorder) onFrame(pcm []byte, level float64) {
+	r.pcm = append(r.pcm, append([]byte(nil), pcm...))
+	r.level = append(r.level, level)
+}
+
+func (r *frameRecorder) onLost() { r.lost++ }
+
+func (r *frameRecorder) frames() int { return len(r.pcm) }
+
+// wantFrame pins one recorded frame's payload.
+func wantFrame(t *testing.T, r *frameRecorder, i int, want []byte, what string) {
+	t.Helper()
+	if r.frames() <= i {
+		t.Fatalf("%s: only %d frames recorded, want at least %d", what, r.frames(), i+1)
+	}
+	if string(r.pcm[i]) != string(want) {
+		t.Fatalf("%s: frame %d PCM = %v, want %v", what, i, r.pcm[i], want)
+	}
+}
+
 // newTestCapture builds the Capture under test with the fake backend's name,
 // which is what its event lines carry.
 func newTestCapture() *Capture {
 	return &Capture{backend: "fake"}
-}
-
-// wantFrame drains one frame and pins its payload. The receive is guarded: a
-// dropped callback leaves the channel open and empty, so a bare <-Frames()
-// would hang to the test timeout instead of reporting the drop.
-func wantFrame(t *testing.T, s *Session, want []byte, what string) {
-	t.Helper()
-	select {
-	case f, ok := <-s.Frames():
-		if !ok {
-			t.Fatalf("%s: Frames closed with no frame", what)
-		}
-		if !bytes.Equal(f.PCM(), want) {
-			t.Fatalf("%s: PCM = %v, want %v", what, f.PCM(), want)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatalf("%s: no frame within 2s (the callback was dropped)", what)
-	}
 }
 
 // TestOpenSessionReusesParkedDevice is the two-hold integration path:
@@ -193,12 +204,13 @@ func TestOpenSessionReusesParkedDevice(t *testing.T) {
 	c := newTestCapture()
 	cold := []byte{0x00, 0x20}
 	devices := stubInitStartData(t, cold)
+	var rec1, rec2 frameRecorder
 
-	s1, err := c.OpenSession()
+	s1, err := c.OpenSession(rec1.onFrame, rec1.onLost)
 	if err != nil {
 		t.Fatalf("first OpenSession: %v", err)
 	}
-	wantFrame(t, s1, cold, "cold-start frame (the feed must be bound before Start)")
+	wantFrame(t, &rec1, 0, cold, "cold-start frame (the feed must be bound before Start)")
 	s1.Stop()
 
 	// Re-armed for the parked restart, whose payload must reach the NEW
@@ -207,7 +219,7 @@ func TestOpenSessionReusesParkedDevice(t *testing.T) {
 	dev := devices()[0]
 	dev.startData = parked
 
-	s2, err := c.OpenSession()
+	s2, err := c.OpenSession(rec2.onFrame, rec2.onLost)
 	if err != nil {
 		t.Fatalf("second OpenSession: %v", err)
 	}
@@ -217,32 +229,30 @@ func TestOpenSessionReusesParkedDevice(t *testing.T) {
 	if s2.dev.dev != device(dev) {
 		t.Fatal("the second session bound a different device than the parked one")
 	}
-	wantFrame(t, s2, parked, "parked-restart frame (the rebind must precede Start)")
+	wantFrame(t, &rec2, 0, parked, "parked-restart frame (the rebind must precede Start)")
 
 	// Cycle 2 streams: both payloads ride the per-device feed into s2.
 	full := []byte{0x00, 0x40} // one half-scale sample: clamps to exactly 1
 	mid := []byte{0x00, 0x10}
 	dev.cbs.Data(full, 1, false)
 	dev.cbs.Data(mid, 1, false)
-	f1 := <-s2.Frames()
-	if !bytes.Equal(f1.PCM(), full) {
-		t.Fatalf("first frame PCM = %v, want %v", f1.PCM(), full)
+	if rec2.frames() != 3 {
+		t.Fatalf("frames recorded = %d, want 3 (parked-restart, full, mid)", rec2.frames())
 	}
-	if f1.Level() != 1 {
-		t.Fatalf("first frame level = %v, want 1 (clamped)", f1.Level())
-	}
-	f2 := <-s2.Frames()
-	if !bytes.Equal(f2.PCM(), mid) {
-		t.Fatalf("second frame PCM = %v, want %v", f2.PCM(), mid)
+	if rec2.level[1] != 1 {
+		t.Fatalf("first streamed level = %v, want 1 (clamped)", rec2.level[1])
 	}
 	want := 4096.0 / 32767 * 3.2
-	if math.Abs(f2.Level()-want) > 1e-9 {
-		t.Fatalf("second frame level = %v, want %v", f2.Level(), want)
+	if math.Abs(rec2.level[2]-want) > 1e-9 {
+		t.Fatalf("second streamed level = %v, want %v", rec2.level[2], want)
 	}
 	s2.Stop()
 	if dev.starts != 2 || dev.stops != 2 || dev.uninits != 0 {
 		t.Fatalf("device counters = (starts %d, stops %d, uninits %d), want (2, 2, 0)",
 			dev.starts, dev.stops, dev.uninits)
+	}
+	if rec1.lost != 0 || rec2.lost != 0 {
+		t.Fatalf("loss recorded on a clean two-hold run (%d, %d)", rec1.lost, rec2.lost)
 	}
 }
 
@@ -254,8 +264,9 @@ func TestOpenSessionReusesParkedDevice(t *testing.T) {
 func TestDeliberateStopSwallowsCallback(t *testing.T) {
 	c := newTestCapture()
 	devices := stubInit(t)
+	var rec frameRecorder
 
-	s1, err := c.OpenSession()
+	s1, err := c.OpenSession(rec.onFrame, rec.onLost)
 	if err != nil {
 		t.Fatalf("OpenSession: %v", err)
 	}
@@ -263,7 +274,7 @@ func TestDeliberateStopSwallowsCallback(t *testing.T) {
 
 	// The last frame of the run, delivered by the fake's Stop before it
 	// returns: the feed is still bound to s1 at that moment, so it must land
-	// in s1's queue rather than being dropped.
+	// in the recorder rather than being dropped.
 	late := []byte{0x00, 0x20}
 	dev.stopData = late
 
@@ -283,35 +294,29 @@ func TestDeliberateStopSwallowsCallback(t *testing.T) {
 	if !closingDuringStop {
 		t.Fatal("the teardown Stop callback ran without closing set")
 	}
-	wantFrame(t, s1, late, "in-stop frame (the feed must stay bound until dev.Stop returns)")
+	wantFrame(t, &rec, 0, late, "in-stop frame (the feed must stay bound until dev.Stop returns)")
 	if dev.uninits != 0 {
 		t.Fatalf("uninits = %d, want 0 (a deliberate stop parks)", dev.uninits)
 	}
 	if s1.closing.Load() {
 		t.Fatal("closing stayed set after Stop returned")
 	}
-	select {
-	case <-s1.Lost():
-		t.Fatal("loss signaled for a deliberate stop")
-	default:
+	if rec.lost != 0 {
+		t.Fatalf("loss signaled %d times for a deliberate stop", rec.lost)
 	}
 
 	// Stray callbacks on the parked device are fired directly on the
 	// recorded callbacks, deliberately bypassing fakeDevice.Stop's running
 	// gate: a real backend can deliver a late callback to a stopped device,
 	// and the gate would hide exactly that arrival. The park CAS'd the feed
-	// to nil, so both must drop: no loss, and no send on the closed frames
-	// channel (which would panic). These are the same callbacks that reached
-	// s1 mid-stop above — the CAS is the only difference.
+	// to nil, so both must drop: no loss, and no frame.
 	dev.cbs.Stop()
 	dev.cbs.Data([]byte{0x00, 0x40}, 1, false)
-	select {
-	case <-s1.Lost():
+	if rec.lost != 0 {
 		t.Fatal("loss leaked through a parked device's stray callback")
-	default:
 	}
-	if _, ok := <-s1.Frames(); ok {
-		t.Fatal("Frames stayed open after Stop")
+	if rec.frames() != 1 {
+		t.Fatalf("a parked device's stray frame was delivered (%d frames)", rec.frames())
 	}
 	if c.idle == nil || c.idle.dev != device(dev) {
 		t.Fatal("the device did not stay parked")
@@ -319,22 +324,21 @@ func TestDeliberateStopSwallowsCallback(t *testing.T) {
 }
 
 // TestLostDeviceDestroyedNotParked: a backend failure condemns the device —
-// the session signals loss, the teardown destroys instead of parking, and
-// the reopen pays a full init.
+// the session signals loss through onLost, the teardown destroys instead of
+// parking, and the reopen pays a full init.
 func TestLostDeviceDestroyedNotParked(t *testing.T) {
 	c := newTestCapture()
 	devices := stubInit(t)
+	var rec frameRecorder
 
-	s1, err := c.OpenSession()
+	s1, err := c.OpenSession(rec.onFrame, rec.onLost)
 	if err != nil {
 		t.Fatalf("first OpenSession: %v", err)
 	}
 	dev1 := devices()[0]
 	dev1.failBackend()
-	select {
-	case <-s1.Lost():
-	case <-time.After(2 * time.Second):
-		t.Fatal("Lost not closed within 2s of the backend failure")
+	if rec.lost != 1 {
+		t.Fatalf("onLost fired %d times after the backend failure, want 1", rec.lost)
 	}
 	// The teardown Stop fires no callback: the failure already consumed the
 	// run, so running is cleared.
@@ -346,7 +350,7 @@ func TestLostDeviceDestroyedNotParked(t *testing.T) {
 		t.Fatalf("dev1 uninits = %d, want 1 (a lost device is destroyed, never parked)", dev1.uninits)
 	}
 
-	s2, err := c.OpenSession()
+	s2, err := c.OpenSession(rec.onFrame, rec.onLost)
 	if err != nil {
 		t.Fatalf("reopen after loss: %v", err)
 	}
@@ -361,6 +365,9 @@ func TestLostDeviceDestroyedNotParked(t *testing.T) {
 	if dev2.uninits != 0 {
 		t.Fatalf("dev2 uninits = %d, want 0 (the second session parks normally)", dev2.uninits)
 	}
+	if rec.lost != 1 {
+		t.Fatalf("onLost fired %d times in total, want 1 (lostOnce)", rec.lost)
+	}
 }
 
 // TestParkedStartFailureFallsBackToFreshDevice: when the parked device's
@@ -369,8 +376,9 @@ func TestLostDeviceDestroyedNotParked(t *testing.T) {
 func TestParkedStartFailureFallsBackToFreshDevice(t *testing.T) {
 	c := newTestCapture()
 	devices := stubInit(t)
+	var rec frameRecorder
 
-	s1, err := c.OpenSession()
+	s1, err := c.OpenSession(rec.onFrame, rec.onLost)
 	if err != nil {
 		t.Fatalf("first OpenSession: %v", err)
 	}
@@ -378,7 +386,7 @@ func TestParkedStartFailureFallsBackToFreshDevice(t *testing.T) {
 	dev1 := devices()[0]
 	dev1.failStarts = 1
 
-	s2, err := c.OpenSession()
+	s2, err := c.OpenSession(rec.onFrame, rec.onLost)
 	if err != nil {
 		t.Fatalf("reopen with a failing parked device: %v (the stale-device error must not surface)", err)
 	}
@@ -396,10 +404,7 @@ func TestParkedStartFailureFallsBackToFreshDevice(t *testing.T) {
 	// The fresh device is the live one: its Data callback round-trips to s2.
 	payload := []byte{0x00, 0x10}
 	dev2.cbs.Data(payload, 1, false)
-	f := <-s2.Frames()
-	if !bytes.Equal(f.PCM(), payload) {
-		t.Fatalf("frame PCM = %v, want %v", f.PCM(), payload)
-	}
+	wantFrame(t, &rec, 0, payload, "fresh session frame")
 	s2.Stop()
 	if dev2.uninits != 0 {
 		t.Fatalf("fresh device uninits = %d, want 0 (it parks like any deliberate stop)", dev2.uninits)
@@ -413,8 +418,7 @@ func TestColdStartFailure(t *testing.T) {
 		c := newTestCapture()
 		sentinel := errors.New("cold init failed")
 		stubInitErr(t, sentinel)
-		_, err := c.OpenSession()
-		if !errors.Is(err, sentinel) {
+		if _, err := c.OpenSession(nil, nil); !errors.Is(err, sentinel) {
 			t.Fatalf("OpenSession error = %v, want %v", err, sentinel)
 		}
 		if c.idle != nil {
@@ -423,7 +427,8 @@ func TestColdStartFailure(t *testing.T) {
 		// The observable proof the slot stayed empty: the next open is a
 		// full init and succeeds.
 		devices := stubInit(t)
-		s, err := c.OpenSession()
+		var rec frameRecorder
+		s, err := c.OpenSession(rec.onFrame, rec.onLost)
 		if err != nil {
 			t.Fatalf("open after init failure: %v", err)
 		}
@@ -435,7 +440,8 @@ func TestColdStartFailure(t *testing.T) {
 	t.Run("failed start releases the device", func(t *testing.T) {
 		c := newTestCapture()
 		devices := stubInitFailFirst(t)
-		s := c.session()
+		var rec frameRecorder
+		s := c.session(rec.onFrame, rec.onLost)
 		err := s.Start()
 		if !errors.Is(err, errFakeStart) {
 			t.Fatalf("Start error = %v, want %v", err, errFakeStart)
@@ -446,10 +452,8 @@ func TestColdStartFailure(t *testing.T) {
 		// The destroyed device must not be wired to the session anymore: a
 		// late Data callback finds a nil feed and drops.
 		devices()[0].cbs.Data([]byte{0x00, 0x40}, 1, false)
-		select {
-		case f := <-s.Frames():
-			t.Fatalf("frame arrived on a failed session: %v", f)
-		default:
+		if rec.frames() != 0 {
+			t.Fatalf("frame arrived on a failed session: %v", rec.pcm[0])
 		}
 		// A follow-up Stop is a full no-op: done was set by the failed start.
 		s.Stop()
@@ -459,20 +463,19 @@ func TestColdStartFailure(t *testing.T) {
 		if devices()[0].uninits != 1 {
 			t.Fatalf("uninits = %d, want 1 (no second release)", devices()[0].uninits)
 		}
-		select {
-		case _, ok := <-s.Frames():
-			t.Fatalf("Frames state changed on a no-op Stop (receive ok = %v)", ok)
-		default:
+		if rec.frames() != 0 || rec.lost != 0 {
+			t.Fatalf("a no-op Stop changed the callbacks (frames %d, lost %d)", rec.frames(), rec.lost)
 		}
 	})
 	t.Run("reopen after failed start succeeds", func(t *testing.T) {
 		c := newTestCapture()
 		devices := stubInitFailFirst(t)
-		s := c.session()
+		s := c.session(nil, nil)
 		if err := s.Start(); !errors.Is(err, errFakeStart) {
 			t.Fatalf("Start error = %v, want %v", err, errFakeStart)
 		}
-		s2, err := c.OpenSession()
+		var rec frameRecorder
+		s2, err := c.OpenSession(rec.onFrame, rec.onLost)
 		if err != nil {
 			t.Fatalf("reopen after failed start: %v", err)
 		}
@@ -489,28 +492,26 @@ func TestColdStartFailure(t *testing.T) {
 func TestFramesRouteToBoundSessionOnly(t *testing.T) {
 	c := newTestCapture()
 	devices := stubInit(t)
+	var rec1, rec2 frameRecorder
 
-	s1, err := c.OpenSession()
+	s1, err := c.OpenSession(rec1.onFrame, rec1.onLost)
 	if err != nil {
 		t.Fatalf("open s1: %v", err)
 	}
 	s1.Stop()
 
-	s2, err := c.OpenSession()
+	s2, err := c.OpenSession(rec2.onFrame, rec2.onLost)
 	if err != nil {
 		t.Fatalf("open s2: %v", err)
 	}
 	dev := devices()[0]
 	payload := []byte{0x00, 0x40}
 	dev.cbs.Data(payload, 1, false)
-	f := <-s2.Frames()
-	if !bytes.Equal(f.PCM(), payload) {
-		t.Fatalf("s2 frame PCM = %v, want %v", f.PCM(), payload)
-	}
-	// The dead session's channel closed at its Stop: receiving from it must
-	// yield !ok, never a frame.
-	if _, ok := <-s1.Frames(); ok {
-		t.Fatal("s1 received a frame after its session ended")
+	wantFrame(t, &rec2, 0, payload, "s2 frame")
+	// The dead session's recorder must have stayed empty: its feed was CAS'd
+	// to nil at Stop.
+	if rec1.frames() != 0 {
+		t.Fatalf("s1 received %d frames after its session ended", rec1.frames())
 	}
 	s2.Stop()
 	if s1.dev != nil {
@@ -528,11 +529,11 @@ func TestSurplusParkDestroysArrivingDevice(t *testing.T) {
 	c := newTestCapture()
 	devices := stubInit(t)
 
-	s1, err := c.OpenSession()
+	s1, err := c.OpenSession(nil, nil)
 	if err != nil {
 		t.Fatalf("open s1: %v", err)
 	}
-	s2, err := c.OpenSession()
+	s2, err := c.OpenSession(nil, nil)
 	if err != nil {
 		t.Fatalf("open s2: %v", err)
 	}
@@ -550,7 +551,7 @@ func TestSurplusParkDestroysArrivingDevice(t *testing.T) {
 		t.Fatal("device 1 did not stay parked")
 	}
 
-	s3, err := c.OpenSession()
+	s3, err := c.OpenSession(nil, nil)
 	if err != nil {
 		t.Fatalf("open s3: %v", err)
 	}
@@ -569,7 +570,7 @@ func TestCloseReleasesIdleDevice(t *testing.T) {
 	c := newTestCapture()
 	devices := stubInit(t)
 
-	s1, err := c.OpenSession()
+	s1, err := c.OpenSession(nil, nil)
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
@@ -586,7 +587,7 @@ func TestCloseReleasesIdleDevice(t *testing.T) {
 			dev1.uninits, len(devices()))
 	}
 
-	s2, err := c.OpenSession()
+	s2, err := c.OpenSession(nil, nil)
 	if err != nil {
 		t.Fatalf("open after Close: %v", err)
 	}
@@ -603,37 +604,36 @@ func TestCloseReleasesIdleDevice(t *testing.T) {
 // TestStopBeforeStart: a session that never started still ends cleanly.
 func TestStopBeforeStart(t *testing.T) {
 	c := newTestCapture()
-	s := c.session()
+	s := c.session(nil, nil)
 	s.Stop() // must not panic with s.dev == nil
-	if _, ok := <-s.Frames(); ok {
-		t.Fatal("Frames stayed open after Stop")
-	}
 	if c.idle != nil {
 		t.Fatal("a device-less Stop parked something")
 	}
 }
 
 // TestDoubleBackendFailureFiresOnce: the second failure callback must not
-// double-close the lost channel (lostOnce), and the teardown still destroys.
+// fire onLost twice (lostOnce), and the teardown still destroys.
 func TestDoubleBackendFailureFiresOnce(t *testing.T) {
 	c := newTestCapture()
 	devices := stubInit(t)
+	var rec frameRecorder
 
-	s1, err := c.OpenSession()
+	s1, err := c.OpenSession(rec.onFrame, rec.onLost)
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
 	dev := devices()[0]
 	dev.failBackend()
+	if rec.lost != 1 {
+		t.Fatalf("onLost fired %d times, want 1", rec.lost)
+	}
 	// The repeat failure is fired directly on the recorded callback,
 	// deliberately bypassing fakeDevice.Stop's running gate: the raw backend
 	// callback can repeat after the run was consumed, which is the exact
 	// arrival lostOnce exists for.
 	dev.cbs.Stop()
-	select {
-	case <-s1.Lost():
-	case <-time.After(2 * time.Second):
-		t.Fatal("Lost never fired")
+	if rec.lost != 1 {
+		t.Fatalf("onLost fired %d times after the repeat failure, want 1", rec.lost)
 	}
 	s1.Stop()
 	if dev.uninits != 1 {
@@ -654,8 +654,8 @@ func TestFrameLevelGolden(t *testing.T) {
 	}
 }
 
-// TestNew pins the constructor: it cannot fail, names the platform backend
-// the chain selected, and Close is idempotent on the empty pool.
+// TestNew pins the constructor: it cannot fail and names the platform
+// backend the chain selected. Close is idempotent on the empty pool.
 func TestNew(t *testing.T) {
 	c := New()
 	if c == nil {
@@ -669,19 +669,20 @@ func TestNew(t *testing.T) {
 }
 
 // TestSessionCountsSilentAndPeak pins the per-hold counters behind the stop
-// event line: frames and silent are counted per packet before the queue
-// send, and the peak is the highest frame level of the hold (a half-scale
-// sample clamps to exactly 1), even when the packet was dropped.
+// event line: frames and silent are counted per packet before the frame
+// callback, and the peak is the highest frame level of the hold (a
+// half-scale sample clamps to exactly 1).
 func TestSessionCountsSilentAndPeak(t *testing.T) {
 	rec := stubEventSink(t)
 	c := newTestCapture()
-	s := c.session()
+	var frames frameRecorder
+	s := c.session(frames.onFrame, frames.onLost)
 	s.onData(make([]byte, 640), 320, true)
 	s.onData([]byte{0x00, 0x40}, 1, false)
 	s.onData(nil, 0, false)
 	s.Stop()
 	lines := rec.drain(t)
-	want := "capture: stop frames=321 silent=320 peak=1.000 dropped=0"
+	want := "capture: stop frames=321 silent=320 peak=1.000"
 	if len(lines) != 1 || lines[0] != want {
 		t.Fatalf("event lines = %q, want exactly [%q]", lines, want)
 	}
@@ -696,7 +697,7 @@ func TestAcquireEmitsOpenEvents(t *testing.T) {
 	rec := stubEventSink(t)
 	const coldLine = `capture: open cold fake "fake device" 16000Hz 1ch s16 -> passthrough`
 
-	s1, err := c.OpenSession()
+	s1, err := c.OpenSession(nil, nil)
 	if err != nil {
 		t.Fatalf("cold OpenSession: %v", err)
 	}
@@ -710,7 +711,7 @@ func TestAcquireEmitsOpenEvents(t *testing.T) {
 	s1.Stop()
 	rec.drain(t) // hold 1's stop line
 
-	s2, err := c.OpenSession()
+	s2, err := c.OpenSession(nil, nil)
 	if err != nil {
 		t.Fatalf("parked OpenSession: %v", err)
 	}
@@ -722,7 +723,7 @@ func TestAcquireEmitsOpenEvents(t *testing.T) {
 	rec.drain(t)
 
 	devices()[0].failStarts = 1
-	s3, err := c.OpenSession()
+	s3, err := c.OpenSession(nil, nil)
 	if err != nil {
 		t.Fatalf("OpenSession after a failing parked restart: %v", err)
 	}
@@ -796,7 +797,7 @@ func (b blockingDevice) Uninit()                    { b.entered <- struct{}{}; <
 
 func TestStartHoldsMutexThroughAcquire(t *testing.T) {
 	c := newTestCapture()
-	s := c.session()
+	s := c.session(nil, nil)
 	entered := make(chan struct{})
 	release := make(chan struct{})
 	orig := initDevice
@@ -825,12 +826,6 @@ func TestStartHoldsMutexThroughAcquire(t *testing.T) {
 	if s.dev == nil {
 		t.Fatal("Start did not bind the device")
 	}
-	if cap(s.frames) != frameQueue {
-		t.Fatalf("session frame queue capacity = %d, want %d", cap(s.frames), frameQueue)
-	}
-	if frameQueue != 64 {
-		t.Fatalf("frameQueue = %d, want 64 (64 x 20ms of backlog)", frameQueue)
-	}
 }
 
 // TestStopPeakKeepsMaximum: a quieter packet must not pull the hold's peak
@@ -838,12 +833,13 @@ func TestStartHoldsMutexThroughAcquire(t *testing.T) {
 func TestStopPeakKeepsMaximum(t *testing.T) {
 	rec := stubEventSink(t)
 	c := newTestCapture()
-	s := c.session()
+	var frames frameRecorder
+	s := c.session(frames.onFrame, frames.onLost)
 	s.onData([]byte{0x00, 0x10}, 1, false) // level ~0.400
 	s.onData([]byte{0x00, 0x08}, 1, false) // level ~0.200
 	s.Stop()
 	lines := rec.drain(t)
-	want := "capture: stop frames=2 silent=0 peak=0.400 dropped=0"
+	want := "capture: stop frames=2 silent=0 peak=0.400"
 	if len(lines) != 1 || lines[0] != want {
 		t.Fatalf("stop lines = %q, want exactly [%q]", lines, want)
 	}
@@ -921,14 +917,14 @@ func TestParkedRestartFailureLogsDebug(t *testing.T) {
 	c := newTestCapture()
 	devices := stubInit(t)
 
-	s1, err := c.OpenSession()
+	s1, err := c.OpenSession(nil, nil)
 	if err != nil {
 		t.Fatalf("cold open: %v", err)
 	}
 	s1.Stop()
 	rec.drain(t)
 	devices()[0].failStarts = 1
-	s2, err := c.OpenSession()
+	s2, err := c.OpenSession(nil, nil)
 	if err != nil {
 		t.Fatalf("open with a failing parked restart: %v", err)
 	}
@@ -942,35 +938,100 @@ func TestParkedRestartFailureLogsDebug(t *testing.T) {
 	}
 }
 
-// TestStopWarnsAboutDroppedFrames pins the one-per-session drop warning: it
-// fires with the exact count when frames drop, and never fires for a session
-// that dropped nothing.
-func TestStopWarnsAboutDroppedFrames(t *testing.T) {
-	records := stubSlog(t)
-	c := newTestCapture()
-
-	s := c.session()
-	packet := make([]byte, 8)
-	for range frameQueue {
-		s.onData(packet, 1, false)
-	}
-	s.onData(packet, 1, false) // one packet over the queue capacity
-	s.Stop()
-	r := findRecord(records(), "capture: frames dropped to full queue")
-	if r == nil {
-		t.Fatal("the drop warning was not logged")
-	}
-	if v, ok := recordAttr(*r, "count"); !ok || v != uint64(1) {
-		t.Fatalf("drop count attr = %v (%v), want 1", v, ok)
-	}
-
-	quiet := newTestCapture().session()
-	quiet.onData(packet, 1, false)
-	before := len(records())
-	quiet.Stop()
-	for _, r := range records()[before:] {
-		if r.Message == "capture: frames dropped to full queue" {
-			t.Fatalf("a session with no drops logged %q", r.Message)
+// TestStarvedStopMarksThePool pins the zero-frame verdict: a hold that ended
+// without a single frame after at least a second of streaming means the
+// device opened but delivered nothing (the Bluetooth HFP death signature),
+// and the next acquire must rebuild instead of handing out another silent
+// hold. startedAt is set explicitly in each case, so the verdict is
+// deterministic without real sleeps.
+func TestStarvedStopMarksThePool(t *testing.T) {
+	t.Run("zero frames after a second forces a rebuild", func(t *testing.T) {
+		records := stubSlog(t)
+		c := newTestCapture()
+		devices := stubInit(t)
+		var rec frameRecorder
+		s1, err := c.OpenSession(rec.onFrame, rec.onLost)
+		if err != nil {
+			t.Fatalf("open: %v", err)
 		}
-	}
+		// The device "streamed" for two seconds and delivered nothing.
+		// REAL-TIME: backdating startedAt to build the starved scenario.
+		s1.startedAt = time.Now().Add(-2 * time.Second)
+		s1.Stop()
+		if devices()[0].uninits != 0 {
+			t.Fatalf("uninits = %d, want 0 (the park itself is deliberate)", devices()[0].uninits)
+		}
+		if !c.lastStarved.Load() {
+			t.Fatal("a zero-frame hold after a second did not mark the pool starved")
+		}
+
+		// The next acquire destroys the parked (dead) device and cold-opens,
+		// with the Warn keeping the self-heal visible.
+		s2, err := c.OpenSession(rec.onFrame, rec.onLost)
+		if err != nil {
+			t.Fatalf("open after a starved hold: %v", err)
+		}
+		if devices()[0].uninits != 1 {
+			t.Fatalf("starved park uninits = %d, want 1 (the dead device is rebuilt)", devices()[0].uninits)
+		}
+		if len(devices()) != 2 {
+			t.Fatalf("devices = %d, want 2 (a fresh device, not the starved park)", len(devices()))
+		}
+		if findRecord(records(), "capture: previous hold starved, device rebuilt") == nil {
+			t.Fatal("the starved rebuild was not warned")
+		}
+		if c.lastStarved.Load() {
+			t.Fatal("the starved flag survived its own rebuild")
+		}
+
+		// The rebuilt device parks and is reused normally afterwards.
+		s2.Stop()
+		s3, err := c.OpenSession(nil, nil)
+		if err != nil {
+			t.Fatalf("third open: %v", err)
+		}
+		if len(devices()) != 2 || devices()[1].starts != 2 {
+			t.Fatalf("third open = (%d devices, %d starts), want (2, 2) (the rebuilt park is reused)",
+				len(devices()), devices()[1].starts)
+		}
+		s3.Stop()
+	})
+	t.Run("a fast zero-frame stop is not a starve", func(t *testing.T) {
+		c := newTestCapture()
+		devices := stubInit(t)
+		var rec frameRecorder
+		s, err := c.OpenSession(rec.onFrame, rec.onLost)
+		if err != nil {
+			t.Fatalf("open: %v", err)
+		}
+		// A session that stops within a second of starting legitimately has
+		// zero frames: the verdict must stay off.
+		// REAL-TIME: a just-started session, exercising the verdict's floor.
+		s.startedAt = time.Now()
+		s.Stop()
+		if c.lastStarved.Load() {
+			t.Fatal("a fast zero-frame stop was judged a starved device")
+		}
+		s2, err := c.OpenSession(nil, nil)
+		if err != nil {
+			t.Fatalf("reopen: %v", err)
+		}
+		if len(devices()) != 1 || devices()[0].uninits != 0 {
+			t.Fatalf("(devices %d, uninits %d), want (1, 0) (a healthy park is reused)",
+				len(devices()), devices()[0].uninits)
+		}
+		s2.Stop()
+	})
+	t.Run("frames present never starve", func(t *testing.T) {
+		c := newTestCapture()
+		var rec frameRecorder
+		s := c.session(rec.onFrame, rec.onLost)
+		s.onData([]byte{0x00, 0x10}, 1, false)
+		// REAL-TIME: backdating startedAt; the assertion is on lastStarved.
+		s.startedAt = time.Now().Add(-2 * time.Second)
+		s.Stop()
+		if c.lastStarved.Load() {
+			t.Fatal("a hold that delivered frames was judged starved")
+		}
+	})
 }

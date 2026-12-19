@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"strconv"
 	"sync"
+	"sync/atomic"
 
 	"github.com/liuy/gbot/pkg/audio/capture"
 )
@@ -25,6 +26,13 @@ const (
 // ExecJS off the frame path.
 const levelEveryFrames = 5
 
+// frameLogEvery spaces the frame-progress diagnostics: at 20ms a period,
+// every 100th frame is a 2s heartbeat in the app log.
+const frameLogEvery = 100
+
+// deviceLostJS is the page signal the lost path sends.
+const deviceLostJS = `window.__voiceText({"type":"error","message":"device lost"})`
+
 // desktopWindow is the window seam: frames, levels and capture errors reach
 // the page through ExecJS (window.__voiceFrame / __voiceLevel / __voiceText,
 // consumed by web/ui/src/desktop_stt.ts). Production is the
@@ -35,47 +43,35 @@ type desktopWindow interface {
 	ExecJS(js string)
 }
 
-// frame is the pump's view of one capture frame: the real captureFrame via
-// its exported accessors (pkg/audio/capture/desktop.go), a scripted fake in
-// tests.
-type frame interface {
-	PCM() []byte
-	Level() float64
-}
-
-// desktopSource is the pump's capture seam. Generic because
-// Session.Frames() hands out the unexported captureFrame: with the accessor
-// constraint the pump ranges the REAL channel — no relay type, no relay
-// goroutine. Production is *capture.Session; tests script fakes (device
-// lost, empty frames and start failure are unreachable against the null
-// audio backend).
-type desktopSource[F frame] interface {
-	Frames() <-chan F
-	Lost() <-chan struct{}
-	Stop()
-}
-
-// liveSource is the slot type the bridge stores: the Lost/Stop slice of
-// desktopSource, which is all end/release need — the frame side exists only
-// inside the pump goroutine.
-type liveSource interface {
-	Lost() <-chan struct{}
+// voiceSession is the slice of capture.Session the slot drives: begin stores
+// it, the lost path and end stop it.
+type voiceSession interface {
 	Stop()
 }
 
 // voiceBridge owns the one live desktop capture session. voice-start opens
-// it and pumps frames into the page (window.__voiceFrame); voice-stop tears
-// it down. The frames feed the page's own /ws/stt socket — the utterance
-// lives entirely on the page side (start/stop frames and the downstream
-// delta/partial/done ride that socket, to whichever daemon the page dialed).
-// Go never touches the text path.
+// it with the push closures and the frames leave the audio thread straight
+// through onFrame's ExecJS (window.__voiceFrame) — there is no pump
+// goroutine and no queue; voice-stop tears it down. The frames feed the
+// page's own /ws/stt socket — the utterance lives entirely on the page side
+// (start/stop frames and the downstream delta/partial/done ride that socket,
+// to whichever daemon the page dialed). Go never touches the text path.
 type voiceBridge struct {
 	// open is the capture-session constructor — capture.Capture.OpenSession
-	// in production, a scripted fake in tests.
-	open func() (*capture.Session, error)
+	// behind an adapter in production (the concrete *Session return does not
+	// spell the interface), a scripted fake in tests.
+	open func(onFrame func(pcm []byte, level float64), onLost func()) (voiceSession, error)
 
 	mu   sync.Mutex
-	live liveSource
+	live voiceSession
+	// win is the window the live session's frames push into; it leaves the
+	// slot with the session so end() can run Stop and the tail marker
+	// strictly paired. Guarded by mu.
+	win desktopWindow
+	// pushed counts the live hold's frames for the first/every-100/total
+	// diagnostics; atomic because onFrame runs on the audio thread while
+	// end() reads it on the message thread.
+	pushed atomic.Int64
 }
 
 // voiceNewCapture builds the process-level capture. Var for the same reason
@@ -109,7 +105,9 @@ func newVoiceBridge() *voiceBridge {
 	// summary, stream failures) go into the app log next to the bridge's own;
 	// the sink takes no lock but the ring's, as SetEventSink's contract asks.
 	capture.SetEventSink(appLogCaptureEvent)
-	return &voiceBridge{open: cap.OpenSession}
+	return &voiceBridge{open: func(onFrame func(pcm []byte, level float64), onLost func()) (voiceSession, error) {
+		return cap.OpenSession(onFrame, onLost)
+	}}
 }
 
 // appLogCaptureEvent is the capture package's event sink.
@@ -163,10 +161,9 @@ func originHost(origin string) (string, bool) {
 }
 
 // voiceBegin opens the capture slot on voice-start. Production is
-// beginCapture over the bridge's constructor; var seam because generic type
-// parameters cannot be spelled on a struct field — the entry-level tests
-// stub this one function to thread scripted sources through the full
-// dispatch chain instead.
+// beginCapture over the bridge's constructor; var seam because the entry's
+// tests thread scripted constructors through the full dispatch chain
+// instead.
 var voiceBegin = func(b *voiceBridge, win desktopWindow) {
 	beginCapture(b, win, b.open)
 }
@@ -200,26 +197,60 @@ func logControl(msgType, origin string) {
 // beginCapture opens the capture session on voice-start. A start while a
 // session is live is an orphan signal, never a double-press: the page hold
 // state machine cannot press twice, so the live slot can only still be held
-// by a session the page has lost track of (reload, JS exception, the WebView2
-// process recycled). Swallowing it would wedge the slot forever — every later
-// press silently dead. The old session is reclaimed instead: its Stop closes
-// Frames(), which ends its pump, and release is identity-checked so the
-// dying pump cannot free the new session's slot. Stop runs off the lock
+// by a session the page has lost track of (reload, JS exception, the
+// WebView2 process recycled). Swallowing it would wedge the slot forever —
+// every later press silently dead. The old session is reclaimed instead:
+// its Stop runs synchronously, strictly paired with the start that opened
+// it, so the new open never overlaps a live stream. Stop runs off the lock
 // because device teardown can block.
-func beginCapture[F frame, S desktopSource[F]](b *voiceBridge, win desktopWindow, open func() (S, error)) {
+func beginCapture(b *voiceBridge, win desktopWindow, open func(onFrame func(pcm []byte, level float64), onLost func()) (voiceSession, error)) {
 	b.mu.Lock()
-	if b.live != nil {
-		old := b.live
-		b.live = nil
+	old := b.live
+	b.live, b.win = nil, nil
+	b.mu.Unlock()
+	if old != nil {
 		appLogf("voice: start reclaimed an orphaned session")
-		go old.Stop()
+		old.Stop()
 	}
-	// open() runs on the WebView2 raw-message thread and can briefly block
-	// on devMu behind the orphan's Stop — bounded by one device period
-	// (20ms), so the message loop never stalls for long.
-	s, err := open()
+	// pushed resets here so the frame diagnostics below count the current
+	// hold only: the previous hold's stop already happened (synchronously,
+	// above, and Stop guarantees no frame callback past it), so nothing can
+	// be mid-flight into the old count.
+	b.pushed.Store(0)
+	// s is captured by the closures below, which can fire the moment the
+	// device's feed is bound — before open() returns and the assignment
+	// runs. The lost path therefore guards a nil s: a loss in that window
+	// still reaches the page, and the dead session left in the slot is torn
+	// down by the next end or reclaim.
+	var s voiceSession
+	s, err := open(
+		func(pcm []byte, level float64) {
+			n := b.pushed.Add(1)
+			win.ExecJS(`window.__voiceFrame('` + base64.StdEncoding.EncodeToString(pcm) + `')`)
+			if n%levelEveryFrames == 0 {
+				win.ExecJS(`window.__voiceLevel(` + strconv.FormatFloat(level, 'f', -1, 64) + `)`)
+			}
+			if n == 1 {
+				appLogf("voice: frames flowing")
+			} else if n%frameLogEvery == 0 {
+				appLogf("voice: frame %d", n)
+			}
+		},
+		func() {
+			b.release(s)
+			appLogf("voice: device lost")
+			win.ExecJS(deviceLostJS)
+			// Safe synchronously: run's defers unwind LIFO, so wg.Done has
+			// already fired before this fail closure runs — Stop's join
+			// finds the counter at zero instead of waiting on this very
+			// goroutine. Stop is idempotent, so end()'s teardown is a no-op
+			// if it also fires.
+			if s != nil {
+				s.Stop()
+			}
+		},
+	)
 	if err != nil {
-		b.mu.Unlock()
 		slog.Warn("voice bridge: capture start failed", "error", err)
 		appLogf("voice: capture start failed: %v", err)
 		// The /ws/stt error-frame shape, so the page reuses its session fail
@@ -227,75 +258,41 @@ func beginCapture[F frame, S desktopSource[F]](b *voiceBridge, win desktopWindow
 		win.ExecJS(`window.__voiceText({"type":"error","message":"capture failed"})`)
 		return
 	}
-	b.live = s
+	b.mu.Lock()
+	b.live, b.win = s, win
 	b.mu.Unlock()
-	go pumpFrames(b, win, s)
 }
 
-// end stops the live session on voice-stop (or any pump exit): Stop closes
-// Frames(), which is what ends the pump.
+// end stops the live session on voice-stop. Stop is synchronous and the
+// backend guarantees no frame callback after it returns, so every pushed
+// frame has crossed into the page by then; ExecJS delivery preserves queue
+// order, and the tail marker is what the page's stop-drain waits on — a stop
+// frame that outruns the last frames truncates the utterance tail at the
+// daemon.
 func (b *voiceBridge) end() {
 	b.mu.Lock()
-	s := b.live
-	b.live = nil
+	s, win := b.live, b.win
+	b.live, b.win = nil, nil
 	b.mu.Unlock()
-	if s != nil {
-		s.Stop()
+	if s == nil {
+		return
 	}
+	s.Stop()
+	appLogf("voice: hold ended after %d frames", b.pushed.Load())
+	win.ExecJS(`window.__voiceTail()`)
 }
 
 // release frees the slot without stopping — the device-lost path frees it
 // BEFORE the page learns of the loss, so the recovery re-press never races a
-// full slot.
-func (b *voiceBridge) release(s liveSource) {
+// full slot. The identity check keeps a dying session from freeing the slot
+// a newer session already took.
+func (b *voiceBridge) release(s voiceSession) {
+	if s == nil {
+		return // the closure fired before open() returned: nothing to free
+	}
 	b.mu.Lock()
 	if b.live == s {
-		b.live = nil
+		b.live, b.win = nil, nil
 	}
 	b.mu.Unlock()
-}
-
-// pumpFrames drains the session's frames into the page: each PCM block
-// base64-encoded onto window.__voiceFrame, the level onto __voiceLevel one
-// frame in levelEveryFrames. The page feeds its own /ws/stt socket, so a
-// frame dropped here is dropped from the utterance the user hears. Whatever
-// ends the stream (Stop closing Frames, device lost), the deferred teardown
-// stops the device and frees the slot exactly once — Stop is idempotent and
-// release identity-checked, so repeats are harmless.
-func pumpFrames[F frame, S desktopSource[F]](b *voiceBridge, win desktopWindow, s S) {
-	defer func() {
-		b.release(s)
-		s.Stop()
-		// The tail marker rides the same ExecJS queue as the frame scripts,
-		// so running it on the page means every queued frame has crossed
-		// into the page and gone out on its socket. The page holds its /ws
-		// stop frame for exactly this signal: a stop frame that outruns the
-		// pump's last frames truncates the utterance tail at the daemon.
-		win.ExecJS(`window.__voiceTail()`)
-	}()
-	frames := s.Frames()
-	lost := s.Lost()
-	n := 0
-	for {
-		select {
-		case f, ok := <-frames:
-			if !ok {
-				return
-			}
-			pcm := f.PCM()
-			if len(pcm) == 0 {
-				continue // an empty callback produces no frame
-			}
-			win.ExecJS(`window.__voiceFrame('` + base64.StdEncoding.EncodeToString(pcm) + `')`)
-			n++
-			if n%levelEveryFrames == 0 {
-				win.ExecJS(`window.__voiceLevel(` + strconv.FormatFloat(f.Level(), 'f', -1, 64) + `)`)
-			}
-		case <-lost:
-			b.release(s)
-			appLogf("voice: device lost")
-			win.ExecJS(`window.__voiceText({"type":"error","message":"device lost"})`)
-			return
-		}
-	}
 }

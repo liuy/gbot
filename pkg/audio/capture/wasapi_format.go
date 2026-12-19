@@ -16,27 +16,25 @@ type comGUID struct {
 }
 
 var (
-	clsidMMDeviceEnumerator = comGUID{0xBCDE0395, 0xE52F, 0x467C, [8]byte{0x8E, 0x3D, 0xC4, 0x57, 0x92, 0x91, 0x69, 0x2E}}
-	iidIMMDeviceEnumerator  = comGUID{0xA95664D2, 0x9614, 0x4F35, [8]byte{0xA7, 0x46, 0xDE, 0x8D, 0xB6, 0x36, 0x17, 0xE6}}
-	iidIAudioClient         = comGUID{0x1CB9AD4C, 0xDBFA, 0x4C32, [8]byte{0xB1, 0x78, 0xC2, 0xF5, 0x68, 0xA7, 0x03, 0xB2}}
-	iidIAudioCaptureClient  = comGUID{0xC8ADBD64, 0xE71E, 0x48A0, [8]byte{0xA4, 0xDE, 0x18, 0x5C, 0x39, 0x5C, 0xD3, 0x17}}
-	subtypePCM              = comGUID{0x00000001, 0x0000, 0x0010, [8]byte{0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71}}
-	subtypeFloat            = comGUID{0x00000003, 0x0000, 0x0010, [8]byte{0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71}}
-	pkeyFriendlyName        = propertyKey{comGUID{0xA45C254E, 0xDF1C, 0x4EFD, [8]byte{0x80, 0x20, 0x67, 0xD1, 0x46, 0xA8, 0x50, 0xE0}}, 14}
+	iidIAudioClient        = comGUID{0x1CB9AD4C, 0xDBFA, 0x4C32, [8]byte{0xB1, 0x78, 0xC2, 0xF5, 0x68, 0xA7, 0x03, 0xB2}}
+	iidIAudioCaptureClient = comGUID{0xC8ADBD64, 0xE71E, 0x48A0, [8]byte{0xA4, 0xDE, 0x18, 0x5C, 0x39, 0x5C, 0xD3, 0x17}}
+	// iidIActivateAudioInterfaceCompletionHandler is what the activation
+	// machinery queries the completion handler for (miniaudio.h 21860);
+	// iidIAgileObject is the marker interface WASAPI's internal multithreading
+	// asks for; iidIUnknown is what every QI must additionally accept.
+	iidIActivateAudioInterfaceCompletionHandler = comGUID{0x41D949AB, 0x9862, 0x444A, [8]byte{0x80, 0xF6, 0xC2, 0x61, 0x33, 0x4D, 0xA5, 0xEB}}
+	iidIAgileObject                             = comGUID{0x94EA2B94, 0xE9CC, 0x49E0, [8]byte{0xC0, 0xFF, 0xEE, 0x64, 0xCA, 0x8F, 0x5B, 0x90}}
+	iidIUnknown                                 = comGUID{0x00000000, 0x0000, 0x0000, [8]byte{0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46}}
+	subtypePCM                                  = comGUID{0x00000001, 0x0000, 0x0010, [8]byte{0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71}}
+	subtypeFloat                                = comGUID{0x00000003, 0x0000, 0x0010, [8]byte{0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71}}
 )
 
-type propertyKey struct {
-	fmtid comGUID
-	pid   uint32
-}
-
-// propVariant mirrors PROPVARIANT on 64-bit Windows.
-type propVariant struct {
-	vt  uint16
-	_   [6]byte
-	val unsafe.Pointer
-	_   [8]byte
-}
+// devinterfaceAudioCapture is the default-capture-device abstraction
+// ActivateAudioInterfaceAsync opens: the StringFromIID rendering of
+// DEVINTERFACE_AUDIO_CAPTURE. Activation through the abstraction — rather
+// than an enumerated IMMDevice — is what makes the OS migrate the stream
+// when the default changes.
+const devinterfaceAudioCapture = "{2EEF81BE-33FA-4800-9670-1CD474972C3F}"
 
 // waveFormatEx mirrors WAVEFORMATEX: 18 bytes of fields. Go pads the struct
 // to its 4-byte alignment (unsafe.Sizeof is 20); only the field offsets are
@@ -164,14 +162,10 @@ func initializeKind(hrCode uint32) error {
 
 // vtable indices (IUnknown = 0..2; the SDK order).
 const (
-	mRelease = 2
+	mQueryInterface = 0
+	mRelease        = 2
 
-	mGetDefaultAudioEndpoint = 4
-
-	mDevActivate          = 3
-	mDevOpenPropertyStore = 4
-
-	mPropGetValue = 5
+	mActGetActivateResult = 3 // IActivateAudioInterfaceAsyncOperation
 
 	mClientInitialize     = 3
 	mClientGetBufferSize  = 4
@@ -188,11 +182,6 @@ const (
 )
 
 const (
-	eCapture = 1
-	eConsole = 0
-
-	clsctxAll = 0x17
-
 	// streamFlagsEventCallback is the only flag the client is initialized
 	// with. AUTOCONVERTPCM and SRC_DEFAULT_QUALITY (audiogo's other two)
 	// are deliberately not defined: with them Windows converts the mix
@@ -210,10 +199,14 @@ const (
 	waveFormatTagExtensible  = 0xFFFE
 	waveFormatExtensibleSize = 22
 
-	vtLPWSTR   = 31
-	waitFailed = 0xFFFFFFFF
-	hrChanged  = 0x80010106 // RPC_E_CHANGED_MODE
-	hnsPerSec  = 10_000_000
+	waitFailed   = 0xFFFFFFFF
+	waitInfinite = 0xFFFFFFFF
+	hrChanged    = 0x80010106 // RPC_E_CHANGED_MODE
+	hnsPerSec    = 10_000_000
+
+	// The HRESULTs the completion handler's QI answers with.
+	eNoInterface = 0x80004002 // E_NOINTERFACE
+	ePointer     = 0x80004003 // E_POINTER
 )
 
 // failed reports a failing HRESULT.

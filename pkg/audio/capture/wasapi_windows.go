@@ -13,10 +13,15 @@ import (
 )
 
 // The WASAPI backend calls the Windows Core Audio COM interfaces through
-// their vtables with syscall.SyscallN, so it needs no cgo. The client is
-// initialized with the engine's mix format and AUDCLNT_STREAMFLAGS_EVENTCALLBACK
-// only: every format, channel and rate conversion happens in codec.go, the
-// same code path as CoreAudio and ALSA. audiogo requested the client format
+// their vtables with syscall.SyscallN, so it needs no cgo. The client comes
+// from ActivateAudioInterfaceAsync on the default-capture-device abstraction
+// string, so Windows owns the device routing: when the default capture
+// device changes (Bluetooth connect/disconnect), the OS migrates the live
+// stream to the new endpoint — there is no enumerator, no IMMDevice and no
+// notification client anywhere in the open path. The client is initialized
+// with the engine's mix format and AUDCLNT_STREAMFLAGS_EVENTCALLBACK only:
+// every format, channel and rate conversion happens in codec.go, the same
+// code path as CoreAudio and ALSA. audiogo requested the client format
 // with AUTOCONVERTPCM | SRC_DEFAULT_QUALITY, which makes Windows convert and
 // is the cpal #1200 all-zero-samples signature on communications-class
 // endpoints; miniaudio's noAutoConvertSRC path is what this ports.
@@ -28,14 +33,18 @@ func init() {
 }
 
 var (
-	modole32             = syscall.NewLazyDLL("ole32.dll")
-	procCoInitializeEx   = modole32.NewProc("CoInitializeEx")
-	procCoCreateInstance = modole32.NewProc("CoCreateInstance")
-	procCoTaskMemFree    = modole32.NewProc("CoTaskMemFree")
-	procPropVariantClear = modole32.NewProc("PropVariantClear")
-	modkernel32          = syscall.NewLazyDLL("kernel32.dll")
-	procCreateEventW     = modkernel32.NewProc("CreateEventW")
-	procWaitForMultiple  = modkernel32.NewProc("WaitForMultipleObjects")
+	modole32           = syscall.NewLazyDLL("ole32.dll")
+	procCoInitializeEx = modole32.NewProc("CoInitializeEx")
+	procCoTaskMemFree  = modole32.NewProc("CoTaskMemFree")
+
+	modmmdevapi                     = syscall.NewLazyDLL("mmdevapi.dll")
+	procActivateAudioInterfaceAsync = modmmdevapi.NewProc("ActivateAudioInterfaceAsync")
+
+	modkernel32         = syscall.NewLazyDLL("kernel32.dll")
+	procCreateEventW    = modkernel32.NewProc("CreateEventW")
+	procSetEvent        = modkernel32.NewProc("SetEvent")
+	procWaitForSingle   = modkernel32.NewProc("WaitForSingleObject")
+	procWaitForMultiple = modkernel32.NewProc("WaitForMultipleObjects")
 )
 
 var (
@@ -85,81 +94,152 @@ func coTaskMemFree(p unsafe.Pointer) {
 	}
 }
 
-func newEnumerator() (unsafe.Pointer, error) {
-	var enum unsafe.Pointer
-	r, _, _ := procCoCreateInstance.Call(uintptr(unsafe.Pointer(&clsidMMDeviceEnumerator)), 0, clsctxAll,
-		uintptr(unsafe.Pointer(&iidIMMDeviceEnumerator)), uintptr(unsafe.Pointer(&enum)))
+// The activation completion handler is a fixed Go struct handed to
+// ActivateAudioInterfaceAsync as an IActivateAudioInterfaceCompletionHandler,
+// one per open (miniaudio.h 22317-22420 embeds the same object in its stack
+// frame). The four vtable slots are package-level NewCallback thunks — never
+// reclaimed, same as monitorEnumCB in the desktop capture. The thunk runs on
+// an RPC thread-pool thread: it reads the operation's GetActivateResult into
+// the handler's slots and releases the waiter with SetEvent; everything else
+// happens on the thread that waits.
+
+type activationHandler struct {
+	lpVtbl *[4]uintptr
+	event  uintptr
+	// hr and activated are written by ActivateCompleted on the RPC thread and
+	// read after WaitForSingleObject returns; the atomics give the Go race
+	// detector the handoff edge the kernel event gives the hardware.
+	hr        atomic.Uintptr
+	activated atomic.Pointer[activatedIUnknown]
+}
+
+// activatedIUnknown is the typed stand-in for the interface GetActivateResult
+// hands back (as IUnknown); it is never dereferenced as this type — every
+// method goes through vtbl().
+type activatedIUnknown struct {
+	lpVtbl uintptr
+}
+
+// actQueryInterface answers the three IIDs the activation machinery may
+// query (miniaudio.h 22336-22351): IUnknown, the completion handler itself,
+// and IAgileObject — the marker interface WASAPI consults for its internal
+// multithreading management.
+func actQueryInterface(this unsafe.Pointer, riid *comGUID, ppv *uintptr) uintptr {
+	// BOTH null arguments are E_POINTER, and with either null there is no
+	// *ppv write to make.
+	if riid == nil || ppv == nil {
+		return ePointer
+	}
+	switch *riid {
+	case iidIUnknown, iidIActivateAudioInterfaceCompletionHandler, iidIAgileObject:
+		// No AddRef on success: miniaudio does AddRef (22349), but that
+		// pairs with a real Release — here the refcount never reaches zero
+		// (see actAddRef) and Go owns the lifetime, so the extra pair is a
+		// no-op we skip.
+		*ppv = uintptr(this)
+		return 0
+	default:
+		*ppv = 0
+		return eNoInterface
+	}
+}
+
+// actAddRef/actRelease never let the refcount reach zero: the memory is
+// Go's, and the waiting caller — not Release — owns the object's lifetime.
+func actAddRef(_ unsafe.Pointer) uintptr  { return 2 }
+func actRelease(_ unsafe.Pointer) uintptr { return 1 }
+
+// actActivateCompleted reads the activation outcome out of the operation
+// (IActivateAudioInterfaceAsyncOperation vtbl index 3: QI, AddRef, Release,
+// GetActivateResult with the HRESULT* / void** out pair) and releases the
+// waiter. The op pointer is valid only for this call, so GetActivateResult
+// is the last thing that touches it; SetEvent is the callback's final
+// action, which is what makes the handler's slots safe to read after the
+// wait returns.
+func actActivateCompleted(this, op unsafe.Pointer) uintptr {
+	h := (*activationHandler)(this)
+	var res uintptr
+	var itf *activatedIUnknown
+	r := hr(syscall.SyscallN(vtbl(op, mActGetActivateResult), uintptr(op),
+		uintptr(unsafe.Pointer(&res)), uintptr(unsafe.Pointer(&itf))))
 	if failed(r) {
-		return nil, &HResult{Op: "CoCreateInstance", HR: uint32(r), Kind: ErrFailedToOpenBackendDevice}
+		h.hr.Store(r)
+	} else {
+		h.hr.Store(res)
 	}
-	return enum, nil
+	h.activated.Store(itf)
+	procSetEvent.Call(h.event)
+	return 0
 }
 
-func utf16PtrToString(p *uint16) string {
-	if p == nil {
-		return ""
-	}
-	n := 0
-	for *(*uint16)(unsafe.Add(unsafe.Pointer(p), n*2)) != 0 {
-		n++
-	}
-	return syscall.UTF16ToString(unsafe.Slice(p, n))
-}
+// Array-literal order IS the vtbl contract: IUnknown QI/AddRef/Release, then
+// ActivateCompleted.
+var (
+	actQueryInterfaceThunk    = syscall.NewCallback(actQueryInterface)
+	actAddRefThunk            = syscall.NewCallback(actAddRef)
+	actReleaseThunk           = syscall.NewCallback(actRelease)
+	actActivateCompletedThunk = syscall.NewCallback(actActivateCompleted)
 
-// friendlyName returns the endpoint's PKEY_Device_FriendlyName, or "" on any
-// failure: the name is for the event line only.
-func friendlyName(dev unsafe.Pointer) string {
-	var store unsafe.Pointer
-	if failed(hr(syscall.SyscallN(vtbl(dev, mDevOpenPropertyStore), uintptr(dev), 0, uintptr(unsafe.Pointer(&store))))) {
-		return ""
+	activationHandlerVtbl = [4]uintptr{
+		actQueryInterfaceThunk,
+		actAddRefThunk,
+		actReleaseThunk,
+		actActivateCompletedThunk,
 	}
-	defer comRelease(store)
-	var pv propVariant
-	if failed(hr(syscall.SyscallN(vtbl(store, mPropGetValue), uintptr(store), uintptr(unsafe.Pointer(&pkeyFriendlyName)), uintptr(unsafe.Pointer(&pv))))) {
-		return ""
-	}
-	defer procPropVariantClear.Call(uintptr(unsafe.Pointer(&pv)))
-	if pv.vt != vtLPWSTR {
-		return ""
-	}
-	return utf16PtrToString((*uint16)(pv.val))
-}
+)
 
-// defaultCaptureEndpoint returns the system default capture endpoint
-// (role eConsole, as audiogo and miniaudio both use).
-func defaultCaptureEndpoint(enum unsafe.Pointer) (unsafe.Pointer, error) {
-	var dev unsafe.Pointer
-	if r := hr(syscall.SyscallN(vtbl(enum, mGetDefaultAudioEndpoint), uintptr(enum), eCapture, eConsole, uintptr(unsafe.Pointer(&dev)))); failed(r) {
-		return nil, &HResult{Op: "IMMDeviceEnumerator::GetDefaultAudioEndpoint", HR: uint32(r), Kind: ErrNoDevice}
+// activateDefaultClient runs one ActivateAudioInterfaceAsync against the
+// default-capture abstraction and returns the IAudioClient it produced, in
+// miniaudio's UWP flow (ma_context_get_IAudioClient_UWP__wasapi, miniaudio.h
+// 23323-23410): GUID string → completion handler init → async activation →
+// event wait → outcome read → QI to IAudioClient. The activationParams slot
+// stays NULL — the proc accepts it (MA_PFN at miniaudio.h 22309).
+func activateDefaultClient() (unsafe.Pointer, error) {
+	devPath, err := syscall.UTF16PtrFromString(devinterfaceAudioCapture)
+	if err != nil {
+		return nil, fmt.Errorf("%w: wasapi: %v", ErrFailedToOpenBackendDevice, err)
 	}
-	return dev, nil
-}
-
-func activateClient(dev unsafe.Pointer) (unsafe.Pointer, error) {
+	var handler activationHandler
+	handler.lpVtbl = &activationHandlerVtbl
+	handler.event, _, _ = procCreateEventW.Call(0, 0, 0, 0) // auto-reset
+	if handler.event == 0 {
+		return nil, fmt.Errorf("%w: wasapi: CreateEventW failed", ErrFailedToOpenBackendDevice)
+	}
+	var op *activatedIUnknown
+	if r := hr(syscall.SyscallN(procActivateAudioInterfaceAsync.Addr(),
+		uintptr(unsafe.Pointer(devPath)),
+		uintptr(unsafe.Pointer(&iidIAudioClient)),
+		0, // activationParams
+		uintptr(unsafe.Pointer(&handler)),
+		uintptr(unsafe.Pointer(&op)))); failed(r) {
+		syscall.CloseHandle(syscall.Handle(handler.event))
+		return nil, &HResult{Op: "ActivateAudioInterfaceAsync", HR: uint32(r), Kind: ErrFailedToOpenBackendDevice}
+	}
+	procWaitForSingle.Call(handler.event, waitInfinite)
+	syscall.CloseHandle(syscall.Handle(handler.event))
+	comRelease(unsafe.Pointer(op))
+	actHR := handler.hr.Load()
+	act := handler.activated.Load()
+	if failed(actHR) || act == nil {
+		comRelease(unsafe.Pointer(act))
+		return nil, &HResult{Op: "ActivateAudioInterfaceAsync", HR: uint32(actHR), Kind: ErrFailedToOpenBackendDevice}
+	}
 	var client unsafe.Pointer
-	if r := hr(syscall.SyscallN(vtbl(dev, mDevActivate), uintptr(dev), uintptr(unsafe.Pointer(&iidIAudioClient)), clsctxAll, 0, uintptr(unsafe.Pointer(&client)))); failed(r) {
-		return nil, &HResult{Op: "IMMDevice::Activate", HR: uint32(r), Kind: ErrFailedToOpenBackendDevice}
+	if r := hr(syscall.SyscallN(vtbl(unsafe.Pointer(act), mQueryInterface), uintptr(unsafe.Pointer(act)),
+		uintptr(unsafe.Pointer(&iidIAudioClient)), uintptr(unsafe.Pointer(&client)))); failed(r) {
+		comRelease(unsafe.Pointer(act))
+		return nil, &HResult{Op: "IUnknown::QueryInterface", HR: uint32(r), Kind: ErrFailedToOpenBackendDevice}
 	}
+	comRelease(unsafe.Pointer(act))
 	return client, nil
 }
 
-// openWasapi activates the default capture endpoint's IAudioClient with the
+// openWasapi activates the default capture device's IAudioClient with the
 // mix format and EVENTCALLBACK. Every COM reference is released where it was
 // obtained, so none outlives its use; from Initialize on, a failure closes
 // the half-built stream (close is nil-safe) and returns the HResult.
 func openWasapi(c *Capture, s *sink) (stream, error) {
-	enum, err := newEnumerator()
-	if err != nil {
-		return nil, err
-	}
-	defer comRelease(enum)
-	dev, err := defaultCaptureEndpoint(enum)
-	if err != nil {
-		return nil, err
-	}
-	defer comRelease(dev)
-	name := friendlyName(dev)
-	client, err := activateClient(dev)
+	client, err := activateDefaultClient()
 	if err != nil {
 		return nil, err
 	}
@@ -181,10 +261,16 @@ func openWasapi(c *Capture, s *sink) (stream, error) {
 		comRelease(client)
 		return nil, err
 	}
-	st := &wasapiStream{sink: s, client: client, name: name, codec: codec, frameBytes: SampleSizeInBytes(format) * int(channels)}
-	// 20 ms periods, three of them, in 100 ns units.
-	period := uint64(framesPerPeriod(rate)) * hnsPerSec / uint64(rate)
-	duration := period * uint64(max(periods, 2))
+	st := &wasapiStream{sink: s, client: client, codec: codec, frameBytes: SampleSizeInBytes(format) * int(channels)}
+	// 20 ms periods, three of them, in 100 ns units. The endpoint buffer
+	// itself gets a full second — the official capture example's size. A
+	// capture buffer is pure capacity: latency is set by the 20ms period as
+	// long as we drain promptly, so the extra room is free headroom against
+	// page stalls, lock contention and slow HFP renegotiation instead of
+	// overflowing at 60ms and losing audio. It is also the backstop for the
+	// frame callback: a busy page may block the capture loop in the push,
+	// and this buffer is what absorbs the audio meanwhile.
+	duration := hnsPerSec
 	if r := hr(syscall.SyscallN(vtbl(client, mClientInitialize), uintptr(client), 0, initStreamFlags, uintptr(duration), 0, uintptr(unsafe.Pointer(&ourCopy)), 0)); failed(r) {
 		st.close()
 		return nil, initError(uint32(r))
@@ -217,7 +303,6 @@ type wasapiStream struct {
 	event        uintptr
 	bufferFrames uint32
 	frameBytes   int
-	name         string
 	codec        *codec
 	outBuf       []byte
 	zeros        []byte
@@ -245,7 +330,11 @@ func (st *wasapiStream) run(run uint64) {
 			if failure != nil {
 				emit("capture: stream failed: %v", failure)
 			}
-			go st.sink.fail(run) // device error: report the stop
+			// Synchronous: the session's onLost hands the loss to the bridge
+			// from this goroutine. Defers unwind LIFO — wg.Done (registered
+			// below) fires before this closure, so the bridge's Stop joins a
+			// zero counter instead of this goroutine.
+			st.sink.fail(run) // device error: report the stop
 		}
 	}()
 	defer st.wg.Done()
@@ -327,6 +416,10 @@ func (st *wasapiStream) close() {
 	}
 }
 
+// describe names the device for the open event line. The async activation
+// returns no device object, so the endpoint's friendly name is unknowable on
+// this path — what opened is the OS-managed default, whichever endpoint that
+// currently is.
 func (st *wasapiStream) describe() (string, string) {
-	return st.name, st.codec.describe()
+	return "default capture", st.codec.describe()
 }

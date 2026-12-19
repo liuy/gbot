@@ -1,9 +1,9 @@
 package capture
 
-// Device-free unit tests for the capture layer: frameLevel's codec math,
-// the exported frame-accessor view, and the Session teardown/lost semantics
-// — all driven by injecting onData/onStop callbacks directly, so no audio
-// device is ever opened (a deviceless container cannot run these).
+// Device-free unit tests for the capture layer: frameLevel's codec math and
+// the Session onData/onStop semantics — all driven by injecting the backend
+// callbacks directly, so no audio device is ever opened (a deviceless
+// container cannot run these).
 import (
 	"math"
 	"testing"
@@ -41,95 +41,82 @@ func TestFrameLevelCodec(t *testing.T) {
 	}
 }
 
-// TestSessionOnDataToFrames drives the audio-thread callback by hand and
-// reads frames through the exported accessors — the exact view the desktop
-// bridge's pump consumes: copies land in the queued channel in order, the
-// level rides along, and Stop closes the channel exactly once.
-func TestSessionOnDataToFrames(t *testing.T) {
+// TestSessionOnDataToCallback drives the audio-thread callback by hand and
+// reads the session's own onFrame deliveries — the exact view the desktop
+// bridge's push closure consumes: copies land in order, the level rides
+// along, and the caller's buffer is never aliased.
+func TestSessionOnDataToCallback(t *testing.T) {
 	c := &Capture{}
-	s := c.session()
-	frames := s.Frames()
+	var gotPCM [][]byte
+	var gotLevel []float64
+	s := c.session(func(pcm []byte, level float64) {
+		gotPCM = append(gotPCM, append([]byte(nil), pcm...))
+		gotLevel = append(gotLevel, level)
+	}, nil)
 	pcm1 := []byte{1, 2, 3, 4}
 	pcm2 := []byte{5, 6, 7, 8, 9}
 	s.onData(pcm1, 2, false)
 	s.onData(pcm2, 3, false)
-	got1 := <-frames
-	if string(got1.PCM()) != string(pcm1) {
-		t.Fatalf("first frame PCM = %v, want %v", got1.PCM(), pcm1)
+	if len(gotPCM) != 2 {
+		t.Fatalf("onFrame fired %d times, want 2", len(gotPCM))
 	}
-	if math.Abs(got1.Level()-frameLevel(pcm1)) > 1e-12 {
-		t.Fatalf("first frame level = %v, want %v", got1.Level(), frameLevel(pcm1))
+	if string(gotPCM[0]) != string(pcm1) {
+		t.Fatalf("first frame PCM = %v, want %v", gotPCM[0], pcm1)
 	}
-	got2 := <-frames
-	if string(got2.PCM()) != string(pcm2) {
-		t.Fatalf("second frame PCM = %v, want %v", got2.PCM(), pcm2)
+	if math.Abs(gotLevel[0]-frameLevel(pcm1)) > 1e-12 {
+		t.Fatalf("first frame level = %v, want %v", gotLevel[0], frameLevel(pcm1))
+	}
+	if string(gotPCM[1]) != string(pcm2) {
+		t.Fatalf("second frame PCM = %v, want %v", gotPCM[1], pcm2)
 	}
 	// onData reuses nothing: the caller's buffer mutation must not leak
-	// into the queued copy.
+	// into the delivered copy.
 	pcm1[0] = 0xff
-	if got1.PCM()[0] != 1 {
-		t.Fatalf("queued frame aliased the caller's buffer: %v", got1.PCM())
+	if gotPCM[0][0] != 1 {
+		t.Fatalf("delivered frame aliased the caller's buffer: %v", gotPCM[0])
 	}
-	// Empty callbacks produce no frame.
+	// Empty callbacks produce no frame delivery.
 	s.onData(nil, 0, false)
-	s.Stop()
-	if _, ok := <-frames; ok {
-		t.Fatal("Frames stayed open after Stop")
-	}
-	// Stop is idempotent: a repeat must not panic on a double close.
-	s.Stop()
-}
-
-// TestSessionOnDataDropsOnFullQueue pins the audio-thread contract: a wedged
-// consumer drops frames instead of blocking the callback.
-func TestSessionOnDataDropsOnFullQueue(t *testing.T) {
-	c := &Capture{}
-	s := c.session()
-	frame := make([]byte, 4)
-	for range frameQueue + 10 {
-		s.onData(frame, 2, false) // nobody drains: frameQueue fill, then drops
-	}
-	if got := s.dropped.Load(); got != 10 {
-		t.Fatalf("dropped = %d, want 10 (queue holds exactly %d)", got, frameQueue)
+	if len(gotPCM) != 2 {
+		t.Fatalf("an empty packet fired onFrame (%d deliveries)", len(gotPCM))
 	}
 	s.Stop()
+	// Stop is idempotent: a repeat must not panic or re-deliver.
+	s.Stop()
+	if len(gotPCM) != 2 {
+		t.Fatalf("Stop changed the frame deliveries (%d)", len(gotPCM))
+	}
 }
 
 // TestSessionLostSemantics drives audiogo's single Stop callback shape: a
-// non-deliberate stop is a loss (fires once), deliberate stops are swallowed.
+// non-deliberate stop is a loss (onLost fires exactly once), deliberate and
+// done stops are swallowed.
 func TestSessionLostSemantics(t *testing.T) {
 	c := &Capture{}
-	s := c.session()
+	lost := 0
+	s := c.session(nil, func() { lost++ })
 	// Deliberate stop in flight: the callback must not signal loss.
 	s.closing.Store(true)
 	s.onStop()
-	select {
-	case <-s.lostCh:
-		t.Fatal("loss signaled for a deliberate stop")
-	default:
+	if lost != 0 {
+		t.Fatalf("loss signaled %d times for a deliberate stop", lost)
 	}
 	s.closing.Store(false)
 	// Already-done sessions (failed start / stopped) swallow too.
 	s.done.Store(true)
 	s.onStop()
-	select {
-	case <-s.lostCh:
-		t.Fatal("loss signaled for a done session")
-	default:
+	if lost != 0 {
+		t.Fatalf("loss signaled %d times for a done session", lost)
 	}
 	s.done.Store(false)
 	// A genuine loss fires exactly once.
 	s.onStop()
-	select {
-	case <-s.lostCh:
-	default:
-		t.Fatal("no loss signaled for a backend stop")
+	if lost != 1 {
+		t.Fatalf("onLost fired %d times for a backend stop, want 1", lost)
 	}
+	// A second callback is the Uninit echo: still one delivery.
 	s.onStop()
-	// A second callback is the Uninit echo: still one signal, no panic.
-	select {
-	case <-s.lostCh:
-	default:
-		t.Fatal("lost channel closed unexpectedly")
+	if lost != 1 {
+		t.Fatalf("the Uninit echo fired onLost again (%d)", lost)
 	}
 }

@@ -192,8 +192,8 @@ func TestAppLogTruncationBoundary(t *testing.T) {
 // a box with a microphone; here the mic-less open emits nothing to forward).
 func TestAppLogCaptureEvent(t *testing.T) {
 	stubAppClock(t)
-	appLogCaptureEvent("capture: stop frames=1 silent=1 peak=0.000 dropped=0")
-	if lines := ringLines(); len(lines) != 1 || lines[0] != "[10:00:00] capture: stop frames=1 silent=1 peak=0.000 dropped=0" {
+	appLogCaptureEvent("capture: stop frames=1 silent=1 peak=0.000")
+	if lines := ringLines(); len(lines) != 1 || lines[0] != "[10:00:00] capture: stop frames=1 silent=1 peak=0.000" {
 		t.Fatalf("ring = %q", lines)
 	}
 }
@@ -286,7 +286,7 @@ func TestVoiceEventsReachRing(t *testing.T) {
 	voiceHandleMessage(rec, `{"type":"voice-start"}`, "http://h:1") // orphan reclaim
 	first := fc.live[0]
 	second := fc.live[1]
-	second.lost <- struct{}{}
+	second.lose()
 	voiceHandleMessage(rec, `{"type":"voice-stop"}`, "http://h:1")
 	waitFor(t, func() bool { return countLine("voice: device lost") == 1 }, "device-lost line never reached the ring")
 	waitFor(t, func() bool { return first.hasStopped() && second.hasStopped() }, "sessions never stopped")
@@ -354,7 +354,7 @@ func TestVoiceBackendDownInRing(t *testing.T) {
 func TestNonJSONPostMessageKeepsRingClean(t *testing.T) {
 	stubAppClock(t)
 	rec := &fakeWindow{}
-	appLogf("capture: stop frames=1 silent=1 peak=0.000 dropped=0")
+	appLogf("capture: stop frames=1 silent=1 peak=0.000")
 	for range 50 {
 		voiceHandleMessage(rec, "not json", "http://h:1")
 		voiceHandleMessage(rec, `{"type":`, "http://h:1")
@@ -362,14 +362,14 @@ func TestNonJSONPostMessageKeepsRingClean(t *testing.T) {
 	if js := rec.snapshot(); len(js) != 0 {
 		t.Fatalf("ExecJS = %q, want none", js)
 	}
-	if lines := ringLines(); len(lines) != 1 || lines[0] != "[10:00:00] capture: stop frames=1 silent=1 peak=0.000 dropped=0" {
+	if lines := ringLines(); len(lines) != 1 || lines[0] != "[10:00:00] capture: stop frames=1 silent=1 peak=0.000" {
 		t.Fatalf("ring = %q, want only the capture line", lines)
 	}
 }
 
 var (
 	prodOpenColdRe = regexp.MustCompile(`^capture: open cold (null|alsa|wasapi|coreaudio) "[^"]*" [0-9]+Hz [0-9]+ch (u8|s16|s24|s32|f32) -> (passthrough|16000Hz 1ch s16)$`)
-	prodStopRe     = regexp.MustCompile(`^capture: stop frames=\d+ silent=\d+ peak=[0-9.]+ dropped=\d+$`)
+	prodStopRe     = regexp.MustCompile(`^capture: stop frames=\d+ silent=\d+ peak=[0-9.]+$`)
 )
 
 // TestCaptureEventsReachRingThroughProductionBridge: newVoiceBridge wires

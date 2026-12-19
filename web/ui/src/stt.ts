@@ -240,6 +240,7 @@ export class SttSession {
   private pending: Uint8Array[] = []
   private pendingBytes = 0
   private socket: SttSocket | null = null
+  private dropLogCount = 0
   private ctx: AudioContext | null = null
   private stream: MediaStream | null = null
   private worklet: SttWorkletHandle | null = null
@@ -550,7 +551,11 @@ export class SttSession {
     if (bytes.length === 0) return
     const sock = this.socket
     if (!sock) return
-    if (sock.bufferedAmount > MAX_QUEUED_BYTES) return // backpressure drop
+    if (sock.bufferedAmount > MAX_QUEUED_BYTES) {
+      this.dropLogCount++
+      if (this.dropLogCount % 50 === 1) console.log('[stt] ' + `backpressure drop, buffered=${sock.bufferedAmount} drops=${this.dropLogCount}`)
+      return // backpressure drop
+    }
     if (!this.ready) {
       // Cold model load can delay ready; pending is bounded above.
       if (this.pendingBytes + bytes.length > MAX_QUEUED_BYTES) return
@@ -593,6 +598,7 @@ export class SttSession {
         this.fullTeardown()
         break
       case 'error':
+        console.log('[stt] ' + `error frame: ${msg.message ?? '?'}`)
         console.error('stt:', msg.message)
         this.opts.onStatus(t('sttTranscribeFailed'))
         this.fullTeardown()
