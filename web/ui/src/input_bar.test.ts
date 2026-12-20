@@ -779,16 +779,8 @@ describe('attach panel popover', () => {
   }
 
   function visibleAttachPanel(): HTMLElement | null {
-    // attachPanel uses anchoredPopup recipe (no modal-enter). Distinguish
-    // from editPopup by looking for the camera/image/doc buttons.
-    for (const p of document.body.querySelectorAll('div')) {
-      if (p.classList.contains('hidden')) continue
-      const hasCamera = !!p.querySelector('button[aria-label="Camera"]')
-        || !!p.querySelector('button[aria-label="Image"]')
-        || !!p.querySelector('button[aria-label="File"]')
-      if (hasCamera) return p as HTMLElement
-    }
-    return null
+    const p = document.body.querySelector('[data-attach-panel]') as HTMLElement | null
+    return p && !p.classList.contains('hidden') ? p : null
   }
 
   it('click plus opens attach panel and positions it (anchored to card)', () => {
@@ -819,13 +811,7 @@ describe('attach panel popover', () => {
     const panel = visibleAttachPanel()
     expect(panel).not.toBeNull()
     // Only one attach panel in body.
-    let count = 0
-    for (const p of document.body.querySelectorAll('div')) {
-      const hasAttach = !!p.querySelector('button[aria-label="Camera"]')
-        || !!p.querySelector('button[aria-label="Image"]')
-        || !!p.querySelector('button[aria-label="File"]')
-      if (hasAttach) count++
-    }
+    const count = document.body.querySelectorAll('[data-attach-panel]').length
     expect(count).toBe(1)
   })
 })
@@ -2249,15 +2235,8 @@ describe('input bar mutation kills: restored attachment metadata', () => {
 
 describe('input bar mutation kills: attach panel close on selection and disabled plus', () => {
   const visiblePanel = () => {
-    for (const p of document.body.querySelectorAll('div')) {
-      if (p.classList.contains('hidden')) continue
-      const hasAttach =
-        !!p.querySelector('button[aria-label="Camera"]')
-        || !!p.querySelector('button[aria-label="Image"]')
-        || !!p.querySelector('button[aria-label="File"]')
-      if (hasAttach) return p as HTMLElement
-    }
-    return null
+    const p = document.body.querySelector('[data-attach-panel]') as HTMLElement | null
+    return p && !p.classList.contains('hidden') ? p : null
   }
 
   it('picking any attach action closes the panel', () => {

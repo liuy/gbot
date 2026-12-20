@@ -140,9 +140,9 @@ describe('createInputBar attachments', () => {
       'button[aria-label="Attach file"]',
     )!
     plusBtn.click()
-    // Camera button's parentElement is the attach panel itself.
-    const panel = document.body.querySelector('button[aria-label="Camera"]')!
-      .parentElement as HTMLElement
+    const panel = document.body.querySelector(
+      'button[aria-label="Camera"]',
+    )!.closest('[data-attach-panel]') as HTMLElement
     expect(panel.classList.contains('hidden')).toBe(false)
     plusBtn.click()
     expect(panel.classList.contains('hidden')).toBe(true)
@@ -188,8 +188,9 @@ describe('createInputBar attachments', () => {
       'button[aria-label="Attach file"]',
     )!
     plusBtn.click()
-    const panel = document.body.querySelector('button[aria-label="Camera"]')!
-      .parentElement as HTMLElement
+    const panel = document.body.querySelector(
+      'button[aria-label="Camera"]',
+    )!.closest('[data-attach-panel]') as HTMLElement
     expect(panel.classList.contains('hidden')).toBe(false)
     // Click on something outside both + button and panel.
     document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
@@ -203,8 +204,9 @@ describe('createInputBar attachments', () => {
       'button[aria-label="Attach file"]',
     )!
     plusBtn.click()
-    const panel = document.body.querySelector('button[aria-label="Camera"]')!
-      .parentElement as HTMLElement
+    const panel = document.body.querySelector(
+      'button[aria-label="Camera"]',
+    )!.closest('[data-attach-panel]') as HTMLElement
     expect(panel.classList.contains('hidden')).toBe(false)
     handles.setUploading(true)
     expect(panel.classList.contains('hidden')).toBe(true)
@@ -217,8 +219,9 @@ describe('createInputBar attachments', () => {
       'button[aria-label="Attach file"]',
     )!
     plusBtn.click()
-    const panel = document.body.querySelector('button[aria-label="Camera"]')!
-      .parentElement as HTMLElement
+    const panel = document.body.querySelector(
+      'button[aria-label="Camera"]',
+    )!.closest('[data-attach-panel]') as HTMLElement
     expect(panel.classList.contains('hidden')).toBe(false)
     handles.setConnected(false)
     expect(panel.classList.contains('hidden')).toBe(true)

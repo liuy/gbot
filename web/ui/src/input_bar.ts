@@ -3,7 +3,7 @@ import { formatArtifactSize } from './artifact'
 import { createPopupPanel, createAnchoredPopup, positionAnchoredPopup, createPopupHost, isImeKeyEvent } from './utils'
 import { createElement, createNode, cx } from './dom'
 import { renderIcon } from './icons'
-import { createIconButton } from './buttons'
+import { createIconButton, type IconButtonOptions } from './buttons'
 import { joinSttText } from './stt'
 
 // AttachmentRef is the in-memory representation of a file the user has added
@@ -367,54 +367,47 @@ export function createInputBar(initial: {
   })
   plusBtn.disabled = !connected
 
-  // Attach popup — three icon buttons (camera/image/doc), each opening its
-  // own file picker. Anchored above the + button via positionAnchoredPopup.
-  const attachPanel = createAnchoredPopup('flex items-center gap-3 px-4 py-3')
+  // Attach popup — three picker entries (camera/image/doc), each an
+  // icon-over-label cell opening its own file picker. The visible label uses
+  // the same i18n key as the icon's aria-label, anchored via data-i18n so a
+  // mid-session locale switch rewrites it (i18n/index.ts rescan).
+  const attachPanel = createAnchoredPopup('flex items-center gap-4 px-5 py-3')
+  attachPanel.setAttribute('data-attach-panel', '')
 
-  const cameraBtn = createIconButton({
-    icon: 'camera',
-    label: t('camera'),
-    labelKey: 'camera',
-    variant: 'subtle',
-    size: 'lg',
-    iconSize: 20,
-    className: 'flex-shrink-0',
-    onClick: () => {
-      if (plusBtn.disabled) return
-      closeAttachPanel()
-      cameraInput.click()
-    },
-  })
+  const attachCell = (icon: IconButtonOptions['icon'], labelKey: NonNullable<IconButtonOptions['labelKey']>, onPick: () => void): HTMLElement => {
+    const cell = createElement('div', 'flex flex-col items-center gap-1')
+    const btn = createIconButton({
+      icon,
+      label: t(labelKey),
+      labelKey,
+      variant: 'subtle',
+      size: 'lg',
+      iconSize: 24,
+      // SVG stroke width is in viewBox units: at 24px the default 2 draws
+      // ~2px lines vs ~1.67px at the old 20px — the visible bold. Scale it
+      // back so the enlarged glyph keeps the same optical weight.
+      strokeWidth: 5 / 3,
+      className: 'flex-shrink-0',
+      onClick: () => {
+        if (plusBtn.disabled) return
+        closeAttachPanel()
+        onPick()
+      },
+    })
+    const text = createNode('span', {
+      className: 'text-[10px] text-t2 leading-none select-none',
+      text: t(labelKey),
+      attrs: { 'data-i18n': labelKey },
+    })
+    cell.append(btn, text)
+    return cell
+  }
 
-  const imageBtn = createIconButton({
-    icon: 'image',
-    label: t('image'),
-    labelKey: 'image',
-    variant: 'subtle',
-    size: 'lg',
-    iconSize: 20,
-    className: 'flex-shrink-0',
-    onClick: () => {
-      if (plusBtn.disabled) return
-      closeAttachPanel()
-      imageInput.click()
-    },
-  })
+  const cameraBtn = attachCell('camera', 'camera', () => cameraInput.click())
 
-  const docBtn = createIconButton({
-    icon: 'file',
-    label: t('file'),
-    labelKey: 'file',
-    variant: 'subtle',
-    size: 'lg',
-    iconSize: 20,
-    className: 'flex-shrink-0',
-    onClick: () => {
-      if (plusBtn.disabled) return
-      closeAttachPanel()
-      docInput.click()
-    },
-  })
+  const imageBtn = attachCell('image', 'image', () => imageInput.click())
+
+  const docBtn = attachCell('file', 'file', () => docInput.click())
 
   attachPanel.appendChild(cameraBtn)
   attachPanel.appendChild(imageBtn)
