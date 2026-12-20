@@ -37,8 +37,21 @@ globalThis.apps = {
 
   // Normalize one tool result to the envelope object. Plain-text (non-JSON)
   // results are thrown verbatim — they are the server's validation errors.
+  //
+  // The tool bridge can hand MCP text content back wrapped as {text:
+  // "<json>"} instead of pre-parsed; unwrap that container first (business
+  // payloads whose own text field is plain prose fail the parse and pass
+  // through untouched).
   _unwrap(raw) {
     let v = raw;
+    if (v && typeof v === "object" && typeof v.text === "string") {
+      try {
+        const inner = JSON.parse(v.text);
+        if (inner && typeof inner === "object") v = inner;
+      } catch (_) {
+        // plain-text payload — keep the wrapper as-is
+      }
+    }
     if (typeof v === "string") {
       try {
         v = JSON.parse(v);
@@ -63,6 +76,9 @@ globalThis.apps = {
     // Scalars and bare arrays (a result outside the {ok, data} envelope
     // contract) pass through untouched rather than collapsing to undefined.
     if (Array.isArray(v) || !v || typeof v !== "object") return v;
+    // Not an envelope either (e.g. a provider payload like {text: "..."}):
+    // reading .data here would silently collapse it to undefined.
+    if (v.nextCursor === undefined && v.data === undefined) return v;
     const data = v.data;
     if (v.nextCursor === undefined || data === null || typeof data !== "object") return data;
     if (!Array.isArray(data)) {

@@ -605,3 +605,35 @@ func TestReplScript_AppsHarnessMissingTool(t *testing.T) {
 		t.Errorf("missing tool must be named, output = %q", output)
 	}
 }
+
+// The bridge can hand MCP text content back wrapped as {text: "<json>"} —
+// observed live against the github provider, whose search_actions returns
+// the envelope as a JSON string inside the text field. The harness must
+// unwrap that container, and must NOT unwrap business payloads whose text
+// field is plain prose (e.g. a transcription result).
+func TestReplScript_AppsHarnessTextWrappedEnvelope(t *testing.T) {
+	inner := `{"ok":true,"data":[{"id":"github.create_pull_request","description":"Create a pull request","available":true}]}`
+	wrapped := `{"text":"` + strings.ReplaceAll(inner, `"`, `\"`) + `"}`
+	toolFn, _ := appsRecorder(t, map[string]string{
+		"mcp__plugin_apps_oc__search_actions": wrapped,
+		"mcp__plugin_apps_oc__execute_action": `{"text":"just a prose transcription, not json"}`,
+	})
+	s := newAppsHarnessSession(t)
+	output, _, err := s.Execute(context.Background(), `
+const hits = await apps.search("create pull request", "github");
+console.log("n:" + hits.length);
+console.log("id0:" + hits[0].id);
+console.log("avail0:" + hits[0].available);
+const run = await apps.run("github.create_pull_request", {title: "t"});
+console.log("textField:" + run.text);
+console.log("proseOk:" + (run.ok === undefined));
+`, "", toolFn, 10000, ocToolLister)
+	if err != nil {
+		t.Fatalf("execute: %v", err)
+	}
+	for _, want := range []string{"n:1", "id0:github.create_pull_request", "avail0:true", "textField:just a prose transcription, not json", "proseOk:true"} {
+		if !strings.Contains(output, want) {
+			t.Errorf("output missing %q: %s", want, output)
+		}
+	}
+}
