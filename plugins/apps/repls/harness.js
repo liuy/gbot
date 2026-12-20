@@ -7,11 +7,13 @@
 // action parameters, credential state) live inside Open Connector; when the
 // service changes its mind, fix the skill doc, not this file.
 //
-// Two wire shapes arrive from tools[...]: valid-JSON results reach JS as
-// real objects, non-JSON as strings (the engine mirrors JSON.parse), so
-// _unwrap accepts both. Input-validation failures come back as plain text
-// and surface verbatim; business failures carry {ok:false,error:{code,
-// message}} and throw as "code: message" so the conversation can see WHY.
+// Three wire shapes arrive from tools[...]: valid-JSON results reach JS as
+// real objects, non-JSON as strings (the engine mirrors JSON.parse), and
+// some providers wrap the whole envelope as {text: "<json>"} — _unwrap
+// accepts all three. Input-validation failures come back as plain text and
+// surface verbatim; business failures carry {ok:false,error:{code,message}}
+// and throw as "code: message". One deliberate non-throw: a prose payload
+// inside a {text} wrapper passes through as the wrapper (see _unwrap).
 //
 // list() is the one method off the MCP tools: the usable-app set is the
 // gateway's own /api/connections via the proxy port in the service's
@@ -39,9 +41,13 @@ globalThis.apps = {
   // results are thrown verbatim — they are the server's validation errors.
   //
   // The tool bridge can hand MCP text content back wrapped as {text:
-  // "<json>"} instead of pre-parsed; unwrap that container first (business
-  // payloads whose own text field is plain prose fail the parse and pass
-  // through untouched).
+  // "<json>"} instead of pre-parsed; unwrap that container first. Two honest
+  // limits, both observed shapes: (1) when the boundary delivers the
+  // combined {text, structuredContent} shape, structuredContent is dropped —
+  // the harness has never consumed it; (2) a prose payload inside the
+  // wrapper (its text field fails to parse) passes through as the wrapper
+  // object rather than throwing — prose errors and prose results are
+  // indistinguishable here, and passthrough beats swallowing.
   _unwrap(raw) {
     let v = raw;
     if (v && typeof v === "object" && typeof v.text === "string") {

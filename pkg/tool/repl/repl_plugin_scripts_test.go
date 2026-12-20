@@ -637,3 +637,31 @@ console.log("proseOk:" + (run.ok === undefined));
 		}
 	}
 }
+
+// The error twin of the fixed bug: an envelope wrapped in {text} with
+// ok:false must still throw "code: message", and a scalar JSON payload
+// inside the wrapper stays wrapped (no phantom envelope).
+func TestReplScript_AppsHarnessTextWrappedErrorAndScalar(t *testing.T) {
+	innerErr := `{"ok":false,"error":{"code":"invalid_request","message":"missing title"}}`
+	wrappedErr := `{"text":"` + strings.ReplaceAll(innerErr, `"`, `\"`) + `"}`
+	toolFn, _ := appsRecorder(t, map[string]string{
+		"mcp__plugin_apps_oc__execute_action": wrappedErr,
+		"mcp__plugin_apps_oc__search_actions": `{"text":"42"}`,
+	})
+	s := newAppsHarnessSession(t)
+	output, _, err := s.Execute(context.Background(), `
+let thrown = "";
+try { await apps.run("github.create_pull_request", {}); } catch (e) { thrown = e.message; }
+console.log("thrown:" + thrown);
+const hits = await apps.search("x");
+console.log("scalarStillWrapped:" + (hits.text === "42" && hits.data === undefined));
+`, "", toolFn, 10000, ocToolLister)
+	if err != nil {
+		t.Fatalf("execute: %v", err)
+	}
+	for _, want := range []string{"thrown:invalid_request: missing title", "scalarStillWrapped:true"} {
+		if !strings.Contains(output, want) {
+			t.Errorf("output missing %q: %s", want, output)
+		}
+	}
+}
