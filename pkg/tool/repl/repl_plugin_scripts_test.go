@@ -638,7 +638,7 @@ console.log("proseOk:" + (run.ok === undefined));
 	}
 }
 
-// The error twin of the fixed bug: an envelope wrapped in {text} with
+// The error twin of the fixed case: an envelope wrapped in {text} with
 // ok:false must still throw "code: message", and a scalar JSON payload
 // inside the wrapper stays wrapped (no phantom envelope).
 func TestReplScript_AppsHarnessTextWrappedErrorAndScalar(t *testing.T) {

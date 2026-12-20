@@ -4,6 +4,7 @@ import (
 	"log/slog"
 	"net/http"
 	"sync"
+	"time"
 )
 
 // AdminVersion is the build identity reported by the admin restart endpoint:
@@ -96,6 +97,10 @@ type AdminDeps struct {
 	// until TERM. Returns busy=true → the endpoint answers 409 and the
 	// lock stays held. Nil → 501 (nothing supervises this daemon).
 	Stepdown func() (busy bool, report BusyReport)
+	// Shutdown, when non-nil, triggers the daemon's SIGTERM exit chain
+	// (POST /api/admin/shutdown — `gbot stop`). Nil → 501 (this daemon has
+	// no shutdown trigger — TUI mode).
+	Shutdown func()
 }
 
 // Refusal codes for AdminDeps.UnsupportedCode — contract with the wui
@@ -186,11 +191,28 @@ func LaunchRestart(busy func() BusyReport, upgrade func() error) (outcome Restar
 	return outcome, report, false
 }
 
+// shutdownAckDelay separates the flushed 202 from the shutdown call: lets
+// the response reach the loopback client before os.Exit tears the socket
+// down. Var (not const) so tests can widen it.
+var shutdownAckDelay = 100 * time.Millisecond
+
+// shutdownAck is the POST /api/admin/shutdown body: the stop acknowledgement
+// plus the busy report — busy jobs are reported, never block (stop means
+// stop). BusyReport stays embedded so busy/items surface at top level.
+type shutdownAck struct {
+	Status string `json:"status"`
+	BusyReport
+}
+
 // RegisterAdminRoutes mounts:
 //
 //	GET  /api/admin/restart — current busy state + activity list + build identity
 //	POST /api/admin/restart — maps RequestRestart outcomes: Busy → 409 +
 //	     BusyReport, Unsupported → 501, Started → 202
+//	POST /api/admin/stepdown — supervised lock release: Busy → 409 +
+//	     BusyReport, Released → 200, no supervisor → 501
+//	POST /api/admin/shutdown — triggers the SIGTERM exit chain: 202 +
+//	     shutdownAck (busy jobs reported, never block), no trigger → 501
 //
 // The gating decision lives in RequestRestart alone — the handler (like
 // the signal path) only maps outcomes to transport.
@@ -221,6 +243,20 @@ func RegisterAdminRoutes(mux *http.ServeMux, deps AdminDeps) {
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"status": "stepped_down"})
+	})
+	mux.HandleFunc("POST /api/admin/shutdown", func(w http.ResponseWriter, r *http.Request) {
+		if deps.Shutdown == nil {
+			errorJSON(w, http.StatusNotImplemented, "shutdown not supported: this daemon has no shutdown trigger")
+			return
+		}
+		report := deps.Probe() // stop means stop: busy jobs are reported, never block (deliberate contrast to restart's 409)
+		writeJSON(w, http.StatusAccepted, shutdownAck{Status: "shutting_down", BusyReport: report})
+		// Small bodies sit in the server's 2KB buffer until the handler
+		// returns — past os.Exit there is no return. The explicit flush puts
+		// the 202 on the wire while this goroutine is still alive.
+		_ = http.NewResponseController(w).Flush()
+		time.Sleep(shutdownAckDelay)
+		deps.Shutdown()
 	})
 	mux.HandleFunc("POST /api/admin/restart", func(w http.ResponseWriter, r *http.Request) {
 		// A joined in-flight attempt reports RestartStarted like a fresh one —

@@ -41,6 +41,12 @@ func main() {
 	if code, ok := launch.RunShellLaunchHelper(); ok {
 		os.Exit(code)
 	}
+	// Attach the parent's console AFTER the shell-launch dispatch (that
+	// helper needs a pristine process — attach must not perturb it) and
+	// BEFORE printVersion (version output benefits from a console). Windows
+	// only; it skips daemon-bound invocations — a daemon owning the
+	// launcher's terminal would die when it closes.
+	attachParentConsole()
 	// Before app.ParseFlags: a bare gbot under an agent's bash has no tty
 	// stdin, so noConsoleDaemon boots a daemon and tableflip takes the port
 	// from the running GUI (12-04 incident). --version must stay a pure read.
@@ -90,12 +96,10 @@ func main() {
 		os.Exit(0)
 	}
 
-	// `gbot restart` subcommand: POST the admin restart endpoint. Checked
-	// before app.Start() so no PID file is created for this one-shot
-	// command. ParseFlags ignores the bare "restart" token, so -p works
-	// before or after it.
-	if slices.IndexFunc(os.Args[1:], func(a string) bool { return a == "restart" }) >= 0 {
-		os.Exit(runRestart(restartBaseURL(opts.WSPort), os.Stdout))
+	// One-shot lifecycle subcommands: checked before app.Start() so no PID
+	// file is created by the CLI itself. Routing + handlers: daemonctl.go.
+	if code, handled := dispatchLifecycle(os.Args[1:], opts.WSPort); handled {
+		os.Exit(code)
 	}
 
 	inst, err := app.Start(opts)
@@ -115,7 +119,12 @@ func main() {
 		runDaemon(inst, opts.WSPort)
 		return
 	}
-
+	// Windows: a windowsgui exe is never waited for by its launching shell,
+	// which keeps readline-ing the shared console — keystrokes split between
+	// the TUI and the shell (observed live; MS confirms it is by design).
+	// Give the TUI a console of its own: the window lives exactly as long
+	// as this process. Unix TUIs own their terminal by construction.
+	ownConsoleImpl()
 	if err := inst.RunTUI(); err != nil {
 		inst.Cleanup()
 		slog.Error("startup fatal", "error", err)

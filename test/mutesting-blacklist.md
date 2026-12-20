@@ -166,3 +166,32 @@ in). Two classes, neither assertable in a quiescent no-race mutate run:
 |---|---|---|
 | 6e2c6a39 | appsfolder_lookup.go:254 | the caller's permit.release on the success path: its only observable difference from the worker's deferred release is WHEN busy clears (same scheduling quantum vs after it). The gate-reopen test kills it ~79%/run under -race (the flake's own loaded interleaving, reproduced with churn + GOMAXPROCS=2), but mutate runs single-package without -race, where the worker's defer always wins the race — the load-flake shape by definition. Post-fix behavior is pinned deterministically (caller releases before returning). |
 | 8e4f4fcc / ba175093 / 59208be5 | discovery.go:282/:174/:348 | the `result == nil || len(...) == 0` empty-result guards in the three force fetches: the SDK never returns a nil result with a nil error (the nil arm is a contract-violation guard), and the len==0 arm falls through to an identical empty conversion. Equivalent for every producible input. |
+## 12. Daemonctl lifecycle subcommands (run of 2026-12-20, blacklisted above)
+
+Eleven checksums from the gbot start/stop/status + windows-restart diff pass,
+three classes. Every other escape of that pass closed with assertions (the
+runStop tail stop.go:69-109, unreachable by the tool on this box — see the
+deviation note in the pass log — was hand-swept mutant-by-mutant, each
+verified red).
+
+| checksum | site | class | why |
+|---|---|---|---|
+| b52d9735 / 2cc26fe0 | daemonctl.go:33/:32 (readDaemonPID's ReadFile error branch: branch/if removal + error-guard falsing) | 2 | Equivalent: a ReadFile error leaves data nil, so the Atoi branch returns (0, false) identically; the missing/garbage/live-value matrix in TestReadDaemonPID pins every observable. |
+| e265f910 / 5a308a75 | stop.go:66 (stopLadder stage-1 release: branch/if removal + return flip) | 2 | Equivalent: falling through to stage 2 only adds a KILL against a pid that already released (ESRCH ignored), and the second waitReleased returns the same verdict — every output byte is pinned by TestRunStop_AckedButWedged_UnixLadder / _LadderIneffective / _OldDaemon404_LadderReleases. |
+| 86edd739 | main.go:49 (attachParentConsole call) | 2/5 | The statement/remove there strips only comments (the call itself survived, verified by re-running the suite under a real call removal: TestMain_AttachConsolePlacement goes red and kills it). |
+| 90e0d6dc / d0583458 / 4a97fcce / 86b1b229 | main.go:101-102 (the dispatchLifecycle exit block) | 5 | Same class as the --version hook: no in-process test executes main(), so the os.Args slice, the handled branch and the os.Exit code are unobservable. Everything routable lives in dispatchLifecycle, whose routing table (supervised refusals, runRestart's 409 outcome, fall-through) is asserted in TestDispatchLifecycle. |
+| 4633b337 | start.go:82 (enrichment GET client) | 1 | Production magnitude of the 2s enrichment bound; the var startHTTPTimeout is pinned by TestPinStartHTTPTimeout, but a behavioral kill needs a real >2s stall server. |
+| 82da9849 | status.go:45 (state-probe GET client) | 1 | Same for the 3s statusHTTPTimeout (pinned by TestPinStatusHTTPTimeout). |
+## 13. Boot AdminDeps Upgrade/Stepdown field-clear (run of 2026-12-20)
+
+d583d3bd — start.go:922 composite/field-clear drops the Upgrade gate and the
+Stepdown closure from the boot's RegisterAdminRoutes literal. Class 5-adjacent
+(order-dependent resource): Upgrade is distinguishable only on a process's
+FIRST tableflip.New boot — one-upgrader-per-process means every later Start in
+the same test binary gets upg == nil, where the cleared gate answers 501
+identically to the wired one (verified: the single mutant escapes even with
+TestStart_AdminStateGETSurfacesWiring pinned; the first-boot position is
+claimed by start_listen_test.go's boots, alphabetically ahead of any
+shutdown-file test). Stepdown's route mapping is pinned in pkg/wui's fixture
+tests and supervisedStepdown's discipline in the supervised tests; no pkg/app
+test drives POST /api/admin/stepdown against the boot wiring.

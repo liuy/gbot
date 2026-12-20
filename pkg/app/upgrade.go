@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -55,6 +56,39 @@ func upgradeGate(upg Upgrader, daemonMode bool) func() error {
 		return nil
 	}
 }
+
+// restartGate picks the POST /api/admin/restart trigger: tableflip handover
+// where an upgrader exists (unix, unchanged), else the Windows spawn-and-wait.
+func restartGate(upg Upgrader, daemonMode bool, shutdown func()) func() error {
+	return restartGateSpawn(runtime.GOOS, upg, daemonMode, shutdown, spawnRestartSuccessor)
+}
+
+// restartGateSpawn is restartGate with the platform and spawn seam injected:
+// linux tests exercise the windows decision through the goos parameter
+// without faking the OS. An upgrader wins wherever one exists; the gap
+// (unix without upgrader, any TUI mode) and the no-shutdown wiring keep
+// nil — the same 501 surface as before.
+func restartGateSpawn(goos string, upg Upgrader, daemonMode bool, shutdown func(), spawn func() error) func() error {
+	if upg != nil {
+		return upgradeGate(upg, daemonMode)
+	}
+	if goos != "windows" || !daemonMode || shutdown == nil {
+		return nil
+	}
+	return func() error {
+		if err := spawn(); err != nil {
+			return err // successor never spawned: keep serving, phase=failed surfaces on GET
+		}
+		shutdown()
+		return nil
+	}
+}
+
+// newUpgraderFn is the constructor seam for tests that need Start's
+// upgrader-less platform state: newUpgrader returns nil only on unsupported
+// platforms (the Windows restart-successor path), which no Linux test can
+// produce with the real constructor.
+var newUpgraderFn = newUpgrader
 
 // newUpgrader returns nil on unsupported platforms/errors: the daemon then
 // takes the plain-listener path and the restart endpoint reports 501.

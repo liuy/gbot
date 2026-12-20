@@ -56,6 +56,12 @@ func buildModelThinking(cfg *config.Config) map[string]llm.Effort {
 	return cfg.BuildModelThinking()
 }
 
+// restartWaitModeFn is the successor-marker seam for the two boot gates
+// (preflight probe skip, final listen retry). Start captures its value once
+// at entry — before acquirePID clears the env marker — so the captured
+// value is what the gates see, in production and in tests alike.
+var restartWaitModeFn = restartWaitMode
+
 // Start performs full initialization: config loading, provider setup,
 // engine restore, WeChat connectors, and WUI wiring. It returns an
 // Instance holding everything RunTUI() or the Wails GUI needs.
@@ -123,7 +129,10 @@ func Start(opts Options) (*Instance, error) {
 
 	workingDir, _ := os.Getwd()
 	projectDir := project.Dir(workingDir)
-	if opts.DaemonMode {
+	// A --here instance keeps its cwd: its project dir is the cwd's (computed
+	// above), so `gbot start --here` pins one instance per directory alongside
+	// the global daemon — which is exactly why the chdir is gated here.
+	if opts.DaemonMode && !opts.HereDaemon {
 		// Chdir to a fixed location so daemon state (PID, memory, session)
 		// is isolated from project-specific gbot instances.
 		daemonDir := filepath.Join(home, ".gbot", "daemon")
@@ -151,8 +160,13 @@ func Start(opts Options) (*Instance, error) {
 	// gbot.log before any startup side effect runs; the child carries the
 	// GBOT_STDERR_LOGGED marker and skips this.
 	maybeReexecForStderrLog(runtime.GOOS, opts.DaemonMode, logPath)
-	upg := newUpgrader()
-	pidCleanup, err := acquirePID(projectDir, upg != nil && upg.HasParent())
+	// Capture the successor marker BEFORE acquirePID clears it: both
+	// restart-wait gates below run after that clear, so a fresh env read at
+	// gate time would always see false and the Windows restart successor
+	// would lose its probe skip and bind retry (EADDRINUSE boot failure).
+	restartWaitActive := restartWaitModeFn()
+	upg := newUpgraderFn()
+	pidCleanup, err := acquirePID(projectDir, wsPortNumber(opts.WSPort), opts.HereDaemon, upg != nil && upg.HasParent())
 	if err != nil {
 		slog.Error("app: acquirePID failed", "error", err)
 		return nil, err
@@ -160,6 +174,11 @@ func Start(opts Options) (*Instance, error) {
 
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
+	// One exit chain, three triggers: SIGINT/SIGTERM, the shutdown endpoint
+	// and the Windows restart gate all land here, so pidCleanup, the
+	// handedOver/steppedDown gate and the teardown order have exactly one
+	// definition (handleDaemonSignal).
+	shutdownTrigger := func() { sigCh <- syscall.SIGTERM }
 	var dreamCancel context.CancelFunc
 	var dreamDone chan struct{}
 	// Late-wired: the connector that must receive the 1012 close exists
@@ -348,8 +367,10 @@ func Start(opts Options) (*Instance, error) {
 		// conflict probe only makes sense on a cold boot. Also skipped in
 		// supervised mode: the whole point there is binding ALONGSIDE the
 		// still-draining predecessor (SO_REUSEPORT), which a plain probe
-		// bind would misread as a conflict.
-		if !supervisedMode() && (upg == nil || !upg.HasParent()) {
+		// bind would misread as a conflict. Same skip for a restart-wait
+		// successor: its predecessor holds the port mid-teardown, and the
+		// final listen below retries until it lets go.
+		if !supervisedMode() && !restartWaitActive && (upg == nil || !upg.HasParent()) {
 			if ln, err := net.Listen("tcp", wsListenAddr()); err != nil {
 				return nil, fmt.Errorf("ws server: %w", err)
 			} else {
@@ -905,7 +926,7 @@ func Start(opts Options) (*Instance, error) {
 		}
 		wui.RegisterAdminRoutes(wsMux, wui.AdminDeps{
 			Probe:              wc.BusyReport,
-			Upgrade:            upgradeGate(upg, opts.NoTUI),
+			Upgrade:            restartGate(upg, opts.NoTUI, shutdownTrigger),
 			UnsupportedCode:    refusalCode,
 			UnsupportedMessage: refusalMsg,
 			Version:            wui.AdminVersion{Build: VersionInfo()},
@@ -918,8 +939,11 @@ func Start(opts Options) (*Instance, error) {
 			Stepdown: func() (bool, wui.BusyReport) {
 				return supervisedStepdown(wc.BusyReport, pidCleanup, projectDir)
 			},
+			// Shutdown feeds the SIGTERM exit chain for `gbot stop` (POST
+			// /api/admin/shutdown): one exit path for signals and API calls.
+			Shutdown: shutdownTrigger,
 		})
-		notifyUpgradeSignal(upg, upgradeGate(upg, opts.NoTUI), wc.BusyReport, !opts.NoTUI)
+		notifyUpgradeSignal(upg, restartGate(upg, opts.NoTUI, shutdownTrigger), wc.BusyReport, !opts.NoTUI)
 		slog.Info("wui: mounted on ws mux", "engines", engineMgr.Count())
 
 		// All routes mounted — NOW open the port (see comment at wsMux
@@ -933,6 +957,11 @@ func Start(opts Options) (*Instance, error) {
 			// Overlap bind: the predecessor (if any) holds the port with
 			// SO_REUSEPORT too, so both serve during the handover window.
 			ln, err = listenTCPReuseport(wsAddr)
+		case restartWaitActive:
+			// Windows restart successor: the predecessor holds the listener
+			// until its os.Exit (no tableflip handover), so retry the bind
+			// until the port frees instead of failing with EADDRINUSE.
+			ln, err = listenAfterPredecessor("tcp", wsAddr)
 		default:
 			ln, err = net.Listen("tcp", wsAddr)
 		}
@@ -992,6 +1021,33 @@ func Start(opts Options) (*Instance, error) {
 		Services:           svcMgr,
 		CuaShutdown:        cuaShutdown,
 	}, nil
+}
+
+// listenRetryPause is the retry loop's pacing seam (pattern: startPollPause):
+// tests assert the loop actually sleeps between bind attempts — a hot spin
+// is invisible to every outcome-level assertion.
+var listenRetryPause = time.Sleep
+
+// listenAfterPredecessor retries the bind until the predecessor's teardown
+// releases the port, bounded by restartWaitTotal: a Windows restart successor
+// cold-binds while its predecessor holds the listener until os.Exit (no
+// tableflip handover), so a plain net.Listen would race it with EADDRINUSE.
+// The LAST bind error is returned so the caller's "ws server: %w" wrap
+// surfaces the real conflict once the window closes.
+func listenAfterPredecessor(network, addr string) (net.Listener, error) {
+	var lastErr error
+	deadline := time.Now().Add(restartWaitTotal)
+	for {
+		ln, err := net.Listen(network, addr)
+		if err == nil {
+			return ln, nil
+		}
+		lastErr = err
+		if !time.Now().Before(deadline) {
+			return nil, lastErr
+		}
+		listenRetryPause(pidWaitStep)
+	}
 }
 
 // bootSessionStartCtx pins the session-owning engine's REPL as the js hook

@@ -69,7 +69,10 @@ try {
     }
 
     Log 'stage=launch'
-    Start-Process $bin
+    # Explicit -d: Start-Process runs with PowerShell's console as parent, so
+    # a bare launch would AttachConsole-succeed and flip the daemon-mode gate
+    # into a hidden TUI (console-TUI is for interactive cmd runs only).
+    Start-Process $bin -ArgumentList '-d'
 
     Log "stage=health ports=$($HealthPorts -join ',')"
     $deadline = (Get-Date).AddSeconds(90)

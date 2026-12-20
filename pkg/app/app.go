@@ -23,6 +23,10 @@ type Options struct {
 	NoTUI      bool // no bubbletea loop: set by -d and -p; the only "headless" axis
 	WSPort     string
 	Verbose    bool
+	// HereDaemon marks a --here instance: it stays in its cwd instead of the
+	// global daemon's ~/.gbot/daemon chdir, so its project dir (and PID file)
+	// is the cwd's — a per-directory instance next to the global one.
+	HereDaemon bool
 }
 
 type Instance struct {

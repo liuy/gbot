@@ -63,6 +63,27 @@ func TestParseFlags_PortMissingValue(t *testing.T) {
 	}
 }
 
+// --here only marks the cwd-scoped instance (the chdir gate reads it);
+// DaemonMode/NoTUI stay governed by -d/-p, because the CLI's spawn always
+// composes --daemon --here and a bare `gbot --here` console boot is not a
+// supported entry.
+func TestParseFlags_Here(t *testing.T) {
+	opts := ParseFlags([]string{"--here"})
+	if !opts.HereDaemon {
+		t.Error("HereDaemon = false, want true for --here")
+	}
+	if opts.DaemonMode || opts.NoTUI {
+		t.Errorf("DaemonMode/NoTUI = %v/%v, want false/false (--here alone must not force headless)", opts.DaemonMode, opts.NoTUI)
+	}
+	opts = ParseFlags([]string{"--daemon", "--here", "-p", "9412"})
+	if !opts.HereDaemon || !opts.DaemonMode || !opts.NoTUI || opts.WSPort != "9412" {
+		t.Errorf("spawned composition = %+v, want here+daemon+NoTUI with port 9412", opts)
+	}
+	if opts := ParseFlags(nil); opts.HereDaemon {
+		t.Error("HereDaemon = true with no flags, want false")
+	}
+}
+
 func TestParseFlags_AllFlags(t *testing.T) {
 	opts := ParseFlags([]string{"-d", "-v", "-p", "3000"})
 	if !opts.DaemonMode {

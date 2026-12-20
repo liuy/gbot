@@ -958,3 +958,144 @@ func TestAdminRestartPOST_UnsupportedDefaultMessage(t *testing.T) {
 		t.Errorf("error = %q, want the default platform sentence", body.Error)
 	}
 }
+
+// --- shutdown (gbot stop's endpoint) ---
+
+// The 202 must be on the wire BEFORE the shutdown trigger fires: the client
+// sees its ack while the process is still alive. If the implementation
+// skipped the Flush or shut down first, the POST could not return before
+// shutdownCh closes, and the order assertions below flip red.
+func TestAdminShutdownPOST_AckBeforeShutdown(t *testing.T) {
+	old := shutdownAckDelay
+	shutdownAckDelay = 500 * time.Millisecond
+	t.Cleanup(func() { shutdownAckDelay = old })
+
+	shutdownCh := make(chan struct{})
+	srv := newAdminTestServerDeps(t, newTestConnector(t), AdminDeps{
+		Probe:    func() BusyReport { return BusyReport{} },
+		Shutdown: func() { close(shutdownCh) },
+	})
+	type ack struct {
+		status int
+		err    error
+	}
+	ackCh := make(chan ack, 1)
+	go func() {
+		resp, err := http.Post(srv.URL+"/api/admin/shutdown", "application/json", nil)
+		a := ack{err: err}
+		if err == nil {
+			a.status = resp.StatusCode
+			_ = resp.Body.Close()
+		}
+		ackCh <- a
+	}()
+
+	select {
+	case got := <-ackCh:
+		if got.err != nil {
+			t.Fatalf("POST shutdown: %v", got.err)
+		}
+		if got.status != http.StatusAccepted {
+			t.Fatalf("status = %d, want 202", got.status)
+		}
+	case <-time.After(2 * time.Second): // REAL-TIME: bounded wait for the flushed 202
+		t.Fatal("POST never returned — the 202 was never flushed")
+	}
+
+	select {
+	case <-shutdownCh:
+		t.Fatal("shutdown fired before the client got its 202 — the ack lost the race against os.Exit")
+	default:
+	}
+
+	select {
+	case <-shutdownCh:
+	case <-time.After(2 * time.Second): // REAL-TIME: bounded wait for the ack-delayed shutdown
+		t.Fatal("Shutdown was never invoked after the ack delay")
+	}
+}
+
+// Stop means stop: a busy daemon still answers 202 and reports the busy
+// jobs — the deliberate contrast to restart's 409 refusal, pinned here.
+func TestAdminShutdownPOST_BusyStill202AndReports(t *testing.T) {
+	shutdowns := 0
+	want := BusyReport{Busy: true, Items: []BusyItem{
+		{Kind: "query", Engine: "Main", EngineID: "main", Session: "debugging", Detail: "fix the scanner bug"},
+		{Kind: "job", Engine: "Side", EngineID: "side", Detail: "npm run build"},
+	}}
+	shutdownCh := make(chan struct{})
+	srv := newAdminTestServerDeps(t, newTestConnector(t), AdminDeps{
+		Probe:    func() BusyReport { return want },
+		Shutdown: func() { shutdowns++; close(shutdownCh) },
+	})
+	resp, err := http.Post(srv.URL+"/api/admin/shutdown", "application/json", nil)
+	if err != nil {
+		t.Fatalf("POST shutdown: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusAccepted {
+		t.Fatalf("status = %d, want 202 even when busy (stop must not be refused)", resp.StatusCode)
+	}
+	var body struct {
+		Status string     `json:"status"`
+		Busy   bool       `json:"busy"`
+		Items  []BusyItem `json:"items"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if body.Status != "shutting_down" {
+		t.Errorf("status = %q, want shutting_down", body.Status)
+	}
+	if !body.Busy {
+		t.Error("busy = false, want the busy report surfaced at top level")
+	}
+	if len(body.Items) != 2 {
+		t.Fatalf("items = %d, want both busy jobs reported", len(body.Items))
+	}
+	if body.Items[0] != want.Items[0] || body.Items[1] != want.Items[1] {
+		t.Errorf("items = %+v, want %+v", body.Items, want.Items)
+	}
+	// The ack delay keeps the handler alive briefly after the response; the
+	// trigger fires once it elapses.
+	select {
+	case <-shutdownCh:
+	case <-time.After(2 * time.Second): // REAL-TIME: bounded wait for the ack-delayed shutdown
+		t.Fatal("Shutdown never invoked")
+	}
+	if shutdowns != 1 {
+		t.Errorf("Shutdown called %d times, want exactly 1 (busy jobs are reported, never block)", shutdowns)
+	}
+}
+
+func TestAdminShutdownPOST_NilDep501(t *testing.T) {
+	srv := newAdminTestServerDeps(t, newTestConnector(t), AdminDeps{
+		Probe: func() BusyReport { return BusyReport{} },
+	})
+	resp, err := http.Post(srv.URL+"/api/admin/shutdown", "application/json", nil)
+	if err != nil {
+		t.Fatalf("POST shutdown: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusNotImplemented {
+		t.Fatalf("status = %d, want 501", resp.StatusCode)
+	}
+	var body struct {
+		Error string `json:"error"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		t.Fatal(err)
+	}
+	if body.Error != "shutdown not supported: this daemon has no shutdown trigger" {
+		t.Errorf("error = %q, want the no-trigger sentence", body.Error)
+	}
+}
+
+// The ack delay must stay wide enough for the flushed 202 to reach a
+// loopback client before the shutdown call, yet short enough not to stall
+// `gbot stop`; the default is pinned like the other package-var timers.
+func TestPinShutdownAckDelay(t *testing.T) {
+	if shutdownAckDelay != 100*time.Millisecond {
+		t.Errorf("shutdownAckDelay = %v, want 100ms", shutdownAckDelay)
+	}
+}

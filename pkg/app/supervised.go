@@ -55,3 +55,7 @@ func supervisedStepdown(busy func() wui.BusyReport, release func(), projectDir s
 // freshly handed-over daemons whenever the app's subprocess count ran high
 // (2026-09-25: restart blackouts of 26-43 s, twice).
 func supervisedMode() bool { return os.Getenv("GBOT_SUPERVISED") == "1" }
+
+// SupervisedMode reports the GBOT_SUPERVISED=1 Android-managed lifecycle for
+// CLI surfaces that must defer to the app.
+func SupervisedMode() bool { return supervisedMode() }

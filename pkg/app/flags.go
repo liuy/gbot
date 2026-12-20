@@ -32,6 +32,11 @@ func parseFlags(goos string, stdin *os.File, args []string) Options {
 			opts.NoTUI = true
 		case "-v", "--verbose":
 			opts.Verbose = true
+		case "--here":
+			// --here instance: skip the global daemon's ~/.gbot/daemon chdir
+			// so the project dir stays the cwd's. DaemonMode/NoTUI still come
+			// from -d/-p — the CLI's spawn always composes --daemon --here.
+			opts.HereDaemon = true
 		case "-p", "--port":
 			// Any explicit port flag = serve wui, no TUI. Bare -p keeps
 			// the default port — the presence is the intent signal, so
@@ -41,7 +46,7 @@ func parseFlags(goos string, stdin *os.File, args []string) Options {
 			// `-p -v` must stay verbose-and-default-port, and
 			// `-p restart` (subcommand typo) must not become a listen
 			// address of ":restart".
-			if i+1 < len(args) && isPortNumber(args[i+1]) {
+			if i+1 < len(args) && IsPortNumber(args[i+1]) {
 				opts.WSPort = args[i+1]
 				i++
 			}
@@ -62,9 +67,9 @@ func noConsoleDaemon(goos string, stdin *os.File) bool {
 	return goos == "windows" && !term.IsTerminal(int(stdin.Fd()))
 }
 
-// isPortNumber guards the -p consumer: only digits are a port, so a flag
+// IsPortNumber guards the -p consumer: only digits are a port, so a flag
 // (`-p -v`) or a subcommand typo (`-p restart`) leaves the default in place
 // instead of becoming the listen address ":"+token.
-func isPortNumber(s string) bool {
+func IsPortNumber(s string) bool {
 	return s != "" && strings.TrimLeft(s, "0123456789") == ""
 }

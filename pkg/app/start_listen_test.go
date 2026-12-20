@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/liuy/gbot/pkg/project"
 )
 
 func freeTCPPort(t *testing.T) string {
@@ -199,5 +200,138 @@ func TestStart_MountsSttSurface(t *testing.T) {
 			t.Fatalf("metadata config lacks stt:true: %s", data)
 		}
 		return
+	}
+}
+
+// A Windows restart successor cold-binds while its predecessor still holds
+// the listener (no tableflip handover): the bind must retry until the port
+// frees, not fail with EADDRINUSE.
+func TestListenAfterPredecessor_RetriesUntilFree(t *testing.T) {
+	oldTotal, oldStep := restartWaitTotal, pidWaitStep
+	restartWaitTotal, pidWaitStep = 2*time.Second, 10*time.Millisecond
+	defer func() { restartWaitTotal, pidWaitStep = oldTotal, oldStep }()
+
+	port := freeTCPPort(t)
+	ln, err := net.Listen("tcp", "127.0.0.1:"+port)
+	if err != nil {
+		t.Fatalf("hold port: %v", err)
+	}
+	go func() {
+		time.Sleep(50 * time.Millisecond) // REAL-TIME: the predecessor releases the listener mid-window
+		_ = ln.Close()
+	}()
+
+	got, err := listenAfterPredecessor("tcp", "127.0.0.1:"+port)
+	if err != nil {
+		t.Fatalf("listenAfterPredecessor: %v (must retry, not give up)", err)
+	}
+	defer got.Close()
+	// The returned listener must be live, not a half-open artifact.
+	c, err := net.Dial("tcp", got.Addr().String())
+	if err != nil {
+		t.Fatalf("dial the returned listener: %v", err)
+	}
+	_ = c.Close()
+}
+
+// A --here daemon must skip the ~/.gbot/daemon chdir: its project dir (and
+// the PID file's port + here marker) land in the CWD's project dir, so
+// `gbot start --here` pins one instance per directory alongside the global
+// daemon's own.
+func TestStart_HereDaemonStaysInCwd(t *testing.T) {
+	t.Setenv("HOME", minimalHome(t))
+	t.Setenv("GBOT_PPROF_ADDR", "off")
+	t.Setenv("GBOT_WS_ADDR", "")
+	port := freeTCPPort(t)
+	startInTempProject(t)
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("getwd: %v", err)
+	}
+	inst, err := Start(Options{DaemonMode: true, NoTUI: true, HereDaemon: true, WSPort: port})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	shutdownInstance(t, inst)
+
+	wantDir := project.Dir(cwd)
+	if inst.ProjectDir != wantDir {
+		t.Errorf("ProjectDir = %q, want the cwd project dir %q", inst.ProjectDir, wantDir)
+	}
+	daemonPID := project.PIDFile(project.Dir(filepath.Join(os.Getenv("HOME"), ".gbot", "daemon")))
+	if _, err := os.Stat(daemonPID); !os.IsNotExist(err) {
+		t.Errorf("global daemon PID file %s exists after a --here boot — the chdir gate leaked", daemonPID)
+	}
+	meta, ok := ReadInstanceMeta(project.PIDFile(wantDir))
+	if !ok {
+		t.Fatalf("PID file missing in the cwd project dir %s", wantDir)
+	}
+	if meta.PID != os.Getpid() || !meta.Here {
+		t.Errorf("metadata = %+v, want our pid %d with here:true", meta, os.Getpid())
+	}
+	if meta.Port != wsPortNumber(port) {
+		t.Errorf("metadata port = %d, want %d (the listen port is what restart --here reuses)", meta.Port, wsPortNumber(port))
+	}
+	if wsPortNumber(port) == 0 {
+		t.Errorf("freeTCPPort %q did not parse to a port number", port)
+	}
+}
+
+// A predecessor that never lets go must surface the LAST bind error once
+// the window closes — the caller wraps it in "ws server: %w".
+func TestListenAfterPredecessor_TimesOut(t *testing.T) {
+	oldTotal, oldStep := restartWaitTotal, pidWaitStep
+	restartWaitTotal, pidWaitStep = 100*time.Millisecond, 10*time.Millisecond
+	defer func() { restartWaitTotal, pidWaitStep = oldTotal, oldStep }()
+
+	port := freeTCPPort(t)
+	ln, err := net.Listen("tcp", "127.0.0.1:"+port)
+	if err != nil {
+		t.Fatalf("hold port: %v", err)
+	}
+	defer ln.Close()
+
+	got, err := listenAfterPredecessor("tcp", "127.0.0.1:"+port)
+	if err == nil {
+		_ = got.Close()
+		t.Fatal("bind succeeded while the port was held for the whole window, want the last bind error")
+	}
+	if got != nil {
+		t.Error("listener non-nil on the error path, want nil")
+	}
+	if !strings.Contains(err.Error(), "listen") {
+		t.Errorf("error = %v, want the raw bind error (the caller adds the ws server wrap)", err)
+	}
+}
+
+// The retry loop must PACED between bind attempts: the pause seam fires at
+// least once per retry, so the wait is a sleep, not a hot spin.
+func TestListenAfterPredecessor_RetriesPauseBetweenAttempts(t *testing.T) {
+	oldTotal, oldStep := restartWaitTotal, pidWaitStep
+	restartWaitTotal, pidWaitStep = 2*time.Second, 10*time.Millisecond
+	defer func() { restartWaitTotal, pidWaitStep = oldTotal, oldStep }()
+
+	port := freeTCPPort(t)
+	ln, err := net.Listen("tcp", "127.0.0.1:"+port)
+	if err != nil {
+		t.Fatalf("hold port: %v", err)
+	}
+	go func() {
+		time.Sleep(50 * time.Millisecond) // REAL-TIME: the predecessor releases the listener mid-window
+		_ = ln.Close()
+	}()
+
+	pauses := 0
+	prevPause := listenRetryPause
+	listenRetryPause = func(d time.Duration) { pauses++ }
+	t.Cleanup(func() { listenRetryPause = prevPause })
+
+	got, err := listenAfterPredecessor("tcp", "127.0.0.1:"+port)
+	if err != nil {
+		t.Fatalf("listenAfterPredecessor: %v", err)
+	}
+	defer got.Close()
+	if pauses < 2 {
+		t.Errorf("retry loop paused %d times, want >= 2 (each failed bind must be followed by a paced sleep)", pauses)
 	}
 }
