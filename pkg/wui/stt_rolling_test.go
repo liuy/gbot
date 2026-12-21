@@ -302,8 +302,8 @@ func TestSttRollingTickSingleFlight(t *testing.T) {
 	if m := f.models[0]; m != "Qwen3-ASR-0.6B" {
 		t.Errorf("multipart model = %q, want Qwen3-ASR-0.6B", m)
 	}
-	if v := f.vads[0]; v != "server_vad" {
-		t.Errorf("chunking_strategy[type] = %q, want server_vad", v)
+	if v := f.vads[0]; v != "" {
+		t.Errorf("chunking_strategy[type] = %q, want none — VAD is the server's capability, asked for by no one", v)
 	}
 	if a := f.auths[0]; a != "Bearer sk-rt" {
 		t.Errorf("Authorization = %q, want Bearer sk-rt", a)

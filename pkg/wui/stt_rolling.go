@@ -329,14 +329,10 @@ func (c *sttConn) rbPost(ctx context.Context, pcm []byte) (text string, status i
 			return "", 0, err
 		}
 	}
-	// server_vad: regions the Silero VAD model finds silent stay out of the
-	// decode — ambient noise during a pause otherwise hallucinates text
-	// (English filler words on a quiet street, real-device report). The
-	// upstream joins the recognized regions in order, so the whole-window
-	// replacement semantics here are unchanged.
-	if err = mw.WriteField("chunking_strategy[type]", "server_vad"); err != nil {
-		return "", 0, err
-	}
+	// No chunking_strategy: VAD is the server's capability, not this
+	// client's choice — a server that holds the detection model segments by
+	// it (its own default), one that does not transcribes the whole file.
+	// The old hard-coded server_vad turned the second case into a 400.
 	if c.prompt != "" {
 		if err = mw.WriteField("prompt", c.prompt); err != nil {
 			return "", 0, err
@@ -365,6 +361,11 @@ func (c *sttConn) rbPost(ctx context.Context, pcm []byte) (text string, status i
 	}
 	if resp.StatusCode != http.StatusOK {
 		return "", resp.StatusCode, errors.New(sttUpstreamError(resp.StatusCode, data))
+	}
+	// The server transcribed the whole file where the client asked for VAD
+	// regions it cannot honor; say so once, or the silence reads as health.
+	if w := resp.Header.Get("X-Speech-Warning"); w != "" {
+		slog.Warn("stt: server degraded the transcription", "warning", w)
 	}
 	var parsed struct {
 		Text string `json:"text"`
