@@ -265,10 +265,16 @@ func TestSpeechHostAPIFaces(t *testing.T) {
 		// assertions cover the daemon's real environment, not the VM's.
 		{"setenv-noargs", `host.setenv()`, "throw:setenv: (name, value) are both required"},
 		{"setenv-onearg", `host.setenv('GBOT_SETENV_PROBE')`, "throw:setenv: (name, value) are both required"},
-		{"setenv-undef-value", `host.setenv('GBOT_SETENV_PROBE', undefined)`, "throw:setenv: (name, value) are both required"},
+		{"setenv-undef-name", `host.setenv(undefined, 'v')`, "throw:setenv: (name, value) are both required"},
+		// The trailing value makes a shifted argument index visible: a
+		// variant that reads past the undefined argument would run on.
+		{"setenv-undef-value", `host.setenv('GBOT_SETENV_PROBE', undefined, 'tail')`, "throw:setenv: (name, value) are both required"},
 		{"setenv-empty-name", `host.setenv('', 'v')`, `throw:setenv: name must be non-empty`},
 		{"setenv-set", `host.setenv('GBOT_SETENV_PROBE', 'kept')`, "ok:undefined"},
 		{"setenv-unset", `host.setenv('GBOT_SETENV_PROBE', '')`, "ok:undefined"},
+		// A third argument is ignored: the guard reads exactly the first
+		// two, so a variant that shifts its index turns this into a throw.
+		{"setenv-three-args", `host.setenv('GBOT_SETENV_PROBE', 'kept', 'extra')`, "ok:undefined"},
 	}
 	var sb strings.Builder
 	sb.WriteString(`

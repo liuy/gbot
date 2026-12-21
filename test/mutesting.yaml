@@ -58,6 +58,11 @@ exclude_dirs:
 # 4. Platform no-ops on the build host (HideWindow on linux — its Windows
 #    effect is asserted by TestStartServiceProc_HidesConsole on the
 #    orchestrator's harness).
+# 6. host.go setenv's return goja.Undefined() (2026-12-22): dropping the
+#    return yields nil, which crashes the loader tests through goja's
+#    nil-value panic instead of failing them cleanly; the runner counts
+#    a panic as neither kill nor pass, so the mutant always shows
+#    escaped. Its checksum is the trailing entry of the blacklist.
 # 5. cmd/gbot/main.go:40-41, the --version hook in main() (run of
 #    2026-12-04): no in-process test executes main() (test/ has no exec
 #    harness), so the os.Args index, the os.Exit code and the if body are
