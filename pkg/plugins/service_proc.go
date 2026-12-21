@@ -104,19 +104,6 @@ func stopProc(p *serviceProc, grace time.Duration) {
 	}
 }
 
-// waitPIDGone polls until pid is gone or the budget runs out; false on
-// timeout.
-func waitPIDGone(pid int, budget time.Duration) bool {
-	deadline := time.Now().Add(budget)
-	for pidAlive(pid) {
-		if !time.Now().Before(deadline) {
-			return false
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-	return true
-}
-
 // mergeEnv is os.Environ plus the overrides with the overrides winning: the
 // base entries an override sets are dropped instead of shadowed, so the child
 // sees each key exactly once.
