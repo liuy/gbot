@@ -2530,7 +2530,10 @@ func TestEstimateSystemPromptSections_ExpandsRequestStubs(t *testing.T) {
 	got := e.estimateSystemPromptSections(spec, claims, "claude-test", nil)
 
 	soulWrapped := "\n\n---\n\nEmbody the persona and tone defined below. Follow its guidance unless higher-priority instructions override it.\n\n" + context.DefaultSoulPrompt()
-	wantText := "You are claude-test. " + context.DefaultBasePrompt() + soulWrapped
+	// The raw's own "{{SYSTEM}}\n\n{{SOUL}}" separator is real wire content:
+	// the expansion replaces stubs in place, so it survives alongside the
+	// wrapper's leading newlines.
+	wantText := "You are claude-test. " + context.DefaultBasePrompt() + "\n\n" + soulWrapped
 	wantBase := e.EstimateTokensCalibrated(wantText)
 	if got.base != wantBase {
 		t.Errorf("base = %d, want %d (stub form estimates at %d — the default base+soul were invisible)",
@@ -2562,7 +2565,10 @@ func TestEstimateSystemPromptSections_ExpandsSystemAndSoulFiles(t *testing.T) {
 	claims := context.ClaimPromptSources(spec.BlockTexts(), spec)
 	got := e.estimateSystemPromptSections(spec, claims, "claude-test", nil)
 
+	// Mirror the raw's "{{SYSTEM}}\n\n{{SOUL}}" separator: stub replacement
+	// is in-place, so the joiner survives next to the wrapper's newlines.
 	wantText := strings.TrimSpace(systemMd) +
+		"\n\n" +
 		"\n\n---\n\nEmbody the persona and tone defined below. Follow its guidance unless higher-priority instructions override it.\n\n" +
 		strings.TrimSpace(soulMd)
 	wantBase := e.EstimateTokensCalibrated(wantText)

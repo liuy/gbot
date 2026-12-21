@@ -135,6 +135,16 @@ func TestDefaultBasePrompt_ContainsStubs(t *testing.T) {
 	}
 }
 
+func TestDefaultBasePrompt_EmDashDiscipline(t *testing.T) {
+	t.Parallel()
+	// The Output format rule names the em dash character once; any other
+	// occurrence is prose usage, and the prompt is the strongest style
+	// example the model sees.
+	if n := strings.Count(DefaultBasePrompt(), "—"); n != 1 {
+		t.Fatalf("DefaultBasePrompt contains %d em dashes, want exactly 1 (the Output format rule naming the character)", n)
+	}
+}
+
 func TestLoadSoulFile_NoFile(t *testing.T) {
 	homeDir := t.TempDir()
 	origHome := os.Getenv("HOME")
