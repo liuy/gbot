@@ -147,6 +147,7 @@ cp -r "${NODE_TMP}/node-${NODE_VERSION}-win-x64"/{node.exe,npm,npm.cmd,npx,npx.c
 mkdir -p "${STAGING}/plugins"
 cp -r "${ROOT}/plugins/apps" "${STAGING}/plugins/apps"
 cp -r "${ROOT}/plugins/terminal" "${STAGING}/plugins/terminal"
+cp -r "${ROOT}/plugins/speech" "${STAGING}/plugins/speech"
 cp -r "${ROOT}/plugins/browser" "${STAGING}/plugins/browser"
 # Symlinks makensis would follow (and resolve to the build host's paths).
 rm -rf "${STAGING}/plugins/browser/node_modules/.bin"
@@ -155,7 +156,7 @@ rm -rf "${STAGING}/plugins/browser/node_modules/.bin"
 echo "Verifying bundle contents..."
 for f in homebin/gbot.exe git/bin/bash.exe git/bin/git.exe git/usr/bin/ls.exe git/mingw64/bin/git.exe \
     homebin/node.exe homebin/npm homebin/npm.cmd homebin/npx homebin/npx.cmd homebin/LICENSE homebin/rg.exe \
-    plugins/apps/plugin.json plugins/terminal/plugin.json plugins/browser/plugin.json \
+    plugins/apps/plugin.json plugins/terminal/plugin.json plugins/speech/plugin.json plugins/browser/plugin.json \
     plugins/browser/node_modules/@playwright/mcp/cli.js; do
     [ -f "${STAGING}/${f}" ] || { echo "ERROR: missing ${f}" >&2; exit 1; }
 done
