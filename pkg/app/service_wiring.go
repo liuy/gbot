@@ -76,6 +76,7 @@ func wireServices(runner plugins.CommandRunner, holder *reload.EnvHolder, reg *p
 		reg.Notify(plugin, string(frame))
 	})
 	reg.SetServiceStateFn(mgr.State)
+	reg.SetServiceLogTailFn(mgr.ServiceLogTail)
 	return mgr
 }
 

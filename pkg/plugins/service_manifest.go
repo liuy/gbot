@@ -74,6 +74,11 @@ func (m *PluginManifest) validate(pluginRoot string) error {
 		if spec == nil {
 			return fmt.Errorf("service %s: empty declaration", id)
 		}
+		// argsFile drives the binary spawn; beside an image it is dead config
+		// the daemon would silently ignore.
+		if spec.ArgsFile && spec.Binary == nil {
+			return fmt.Errorf("service %s: argsFile belongs to the binary shape, not an image", id)
+		}
 		// Exactly one kind per service: a binary runs as a local process, an
 		// image runs under docker compose.
 		switch {
@@ -194,7 +199,17 @@ func validateBinary(id string, b *ServiceBinary) error {
 	if !binaryNameRe.MatchString(b.Version) {
 		return fmt.Errorf("service %s: binary.version must be a file name, got %q", id, b.Version)
 	}
+	// url/sha256sums are the release-download pair: either both present or
+	// both absent (a locally built binary has neither and is only looked up
+	// in the bin dir). One without the other would make an installer fetch
+	// unverifiable bytes or verify against a missing list.
+	if (b.URL == "") != (b.SHA256Sums == "") {
+		return fmt.Errorf("service %s: binary.url and binary.sha256sums must be given together", id)
+	}
 	for _, field := range []struct{ key, raw string }{{"url", b.URL}, {"sha256sums", b.SHA256Sums}} {
+		if field.raw == "" {
+			continue
+		}
 		u, err := url.Parse(field.raw)
 		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 			return fmt.Errorf("service %s: binary.%s must be an http(s) URL", id, field.key)

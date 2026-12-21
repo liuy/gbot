@@ -84,20 +84,20 @@ func TestInventoryOf_RealPlugins(t *testing.T) {
 		t.Fatalf("DiscoverPluginsFromDir: %v", err)
 	}
 	inv := InventoryOf(list)
-	if len(inv) != 3 {
-		t.Fatalf("len(inventory) = %d, want 3: %+v", len(inv), inv)
+	if len(inv) != 4 {
+		t.Fatalf("len(inventory) = %d, want 4: %+v", len(inv), inv)
 	}
-	for i, want := range []string{"apps", "browser", "terminal"} {
+	for i, want := range []string{"apps", "browser", "speech", "terminal"} {
 		if inv[i].Name != want {
 			t.Errorf("inv[%d].Name = %q, want %q", i, inv[i].Name, want)
 		}
 	}
-	for i, want := range []string{"Apps", "Browser", "Terminal"} {
+	for i, want := range []string{"Apps", "Browser", "Speech", "Terminal"} {
 		if inv[i].DisplayName != want {
 			t.Errorf("inv[%d].DisplayName = %q, want %q", i, inv[i].DisplayName, want)
 		}
 	}
-	for i, want := range []string{"0.3.0", "0.5.0", "0.1.0"} {
+	for i, want := range []string{"0.3.0", "0.5.0", "0.1.0", "0.1.0"} {
 		if inv[i].Version != want {
 			t.Errorf("inv[%d].Version = %q, want %q", i, inv[i].Version, want)
 		}
@@ -105,6 +105,7 @@ func TestInventoryOf_RealPlugins(t *testing.T) {
 	wantDesc := []string{
 		"Open Connector app gateway: search, inspect and run connected SaaS actions",
 		"Structured browser control: accessibility-first snapshots, ref-based interaction, session persistence, live view",
+		"speech.cpp serve manager: model picker, server config and live monitor card",
 		"Interactive local bash sessions in the wui (xterm.js over host.spawn)",
 	}
 	for i, want := range wantDesc {
@@ -156,7 +157,17 @@ func TestInventoryOf_RealPlugins(t *testing.T) {
 		t.Errorf("browser.Services = %+v, want none", browser.Services)
 	}
 
-	terminal := inv[2]
+	speech := inv[2]
+	if len(speech.Skills) != 0 || len(speech.Agents) != 0 || len(speech.Hooks) != 0 ||
+		len(speech.ReplHelpers) != 0 {
+		t.Errorf("speech inventory = %+v, want every but Services empty", speech)
+	}
+	// The locally built speech binary is a managed service now: its one
+	// argsFile service shows under its bin-dir name and manifest version.
+	if want := []InventoryService{{ID: "speech", Binary: "speech", Version: "0.20.0"}}; !reflect.DeepEqual(speech.Services, want) {
+		t.Errorf("speech.Services = %+v, want %+v", speech.Services, want)
+	}
+	terminal := inv[3]
 	if len(terminal.Skills) != 0 || len(terminal.Agents) != 0 || len(terminal.Hooks) != 0 ||
 		len(terminal.ReplHelpers) != 0 || len(terminal.Services) != 0 {
 		t.Errorf("terminal inventory = %+v, want every section empty", terminal)

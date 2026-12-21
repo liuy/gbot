@@ -338,9 +338,21 @@ func TestWireServices_ColdStartInstallsRegistryLate(t *testing.T) {
 	}
 
 	// host.serviceState serves the Manager's row under the JSON tag names,
-	// env included (the module strips it before the card).
+	// env included (the module strips it before the card) and the live
+	// process facts beside them: a positive resident set and a fresh unix
+	// start stamp, the card's uptime anchor.
 	e.hub.ChannelSend(e.id, []byte(`{"type":"__probe"}`))
 	probe := e.serviceFrames(t, 3)[2]
+	rss, _ := probe["rssBytes"].(float64)
+	if rss <= 0 {
+		t.Errorf("host.serviceState rssBytes = %v, want the live resident set", probe["rssBytes"])
+	}
+	startedAt, _ := probe["startedAt"].(float64)
+	if startedAt <= 0 || startedAt > float64(time.Now().Unix()) { // REAL-TIME: the unix stamp is only sane against the wall clock
+		t.Errorf("host.serviceState startedAt = %v, want a fresh unix stamp", probe["startedAt"])
+	}
+	delete(probe, "rssBytes")
+	delete(probe, "startedAt")
 	wantProbe := map[string]any{"id": "oc", "state": "ready", "hostPort": float64(port), "proxyPort": proxyPort, "env": map[string]any{
 		"OOMOL_CONNECT_ADMIN_TOKEN": adminToken, "OOMOL_CONNECT_RUNTIME_TOKEN": runtimeToken,
 		"OOMOL_CONNECT_ORIGIN": "http://127.0.0.1:" + strconv.Itoa(int(proxyPort)),

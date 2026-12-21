@@ -132,7 +132,7 @@ globalThis.apps = {
     if (!web) throw new Error("tool missing: Web");
     let state;
     try {
-      state = this._unwrap(await read({ file_path: "~/.gbot/plugins/data/apps/services/oc/state.json" }));
+      state = this._unwrap(await read({ file_path: "~/.gbot/plugins/data/apps/state.json" }));
     } catch (e) {
       throw new Error("connector service not ready: " + (e.message || e));
     }

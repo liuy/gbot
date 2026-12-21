@@ -221,7 +221,7 @@ func resolveManifestVars(raw, dataDir string) (string, []string) {
 		if m[2] != "" {
 			value, ok = readSecret(dataDir, m[2])
 		} else {
-			value, ok = serviceVar(dataDir, m[3], m[4])
+			value, ok = serviceVar(dataDir, m[4])
 		}
 		if ok {
 			// Spliced into JSON text like the ${GBOT_*} values above; a
@@ -239,8 +239,10 @@ func resolveManifestVars(raw, dataDir string) (string, []string) {
 // serviceVar reads one field of the service's persisted state. A missing or
 // unreadable state.json yields the zero value, which no field accepts (ports
 // are positive, dataDir non-empty), so the read error needs no separate branch.
-func serviceVar(dataDir, id, field string) (string, bool) {
-	st, _ := readServiceState(dataDir, id)
+// The state file lives in the plugin data dir, so the placeholder's service id
+// plays no part in the lookup.
+func serviceVar(dataDir, field string) (string, bool) {
+	st, _ := readServiceState(dataDir)
 	switch field {
 	case "hostPort":
 		if st.HostPort > 0 {

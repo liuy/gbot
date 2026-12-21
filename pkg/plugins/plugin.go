@@ -57,11 +57,25 @@ type ServiceSpec struct {
 	DataDir  string            `json:"dataDir,omitempty"` // relative to the plugin data dir (binary shape)
 	Console  *ServiceConsole   `json:"console,omitempty"`
 	KeepData bool              `json:"keepData,omitempty"` // false: disable/uninstall deletes dataDir/volume.from
+	// ArgsFile (binary shape) points the spawn at <plugin data dir>/args:
+	// one arg per line, blank lines and #-comments skipped, appended after
+	// the static Args. The file is how a config route (the speech card's
+	// PUT) feeds per-user arguments to a manifest it cannot edit; a missing
+	// or args-less file means the service is not wanted right now, so the
+	// Manager skips the spawn instead of starting a headless process.
+	ArgsFile bool `json:"argsFile,omitempty"`
 }
 
+// ServiceArgsFileName is the args file an ArgsFile service reads at spawn,
+// inside the plugin data dir (the file the wui config route writes).
+const ServiceArgsFileName = "args"
+
 // ServiceBinary is the release artifact installed once into the bin dir
-// (~/.gbot/bin) and then runs; url carries ${OS}/${ARCH}/${EXE}
-// for the installer and make install, which are the only fetchers.
+// (~/.gbot/bin) and then runs. A binary with url/sha256sums is fetched by the
+// Windows installer, make install or the runtime installer, which are the
+// only fetchers; with both empty it is a locally built one the user placed
+// in the bin dir themselves (the daemon only ever looks it up there). url
+// carries ${OS}/${ARCH}/${EXE} for those installers.
 type ServiceBinary struct {
 	Name       string `json:"name"`
 	Version    string `json:"version"`

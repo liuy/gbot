@@ -320,8 +320,14 @@ func (c *sttConn) rbPost(ctx context.Context, pcm []byte) (text string, status i
 	if _, err = fw.Write(stt.EncodeWavPCM16(pcm, rbSampleRate, 1)); err != nil {
 		return "", 0, err
 	}
-	if err = mw.WriteField("model", c.model); err != nil {
-		return "", 0, err
+	// model: the settings default resolves empty for "auto" (the backend
+	// answers with whatever it has mounted), and a mounted-model name
+	// otherwise — an empty form field is what makes the single mounted
+	// model the unambiguous target.
+	if c.model != "" {
+		if err = mw.WriteField("model", c.model); err != nil {
+			return "", 0, err
+		}
 	}
 	// server_vad: regions the Silero VAD model finds silent stay out of the
 	// decode — ambient noise during a pause otherwise hallucinates text

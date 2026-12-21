@@ -28,6 +28,8 @@ type ProtocolRegistry struct {
 	// by a late reload must answer host.serviceState exactly like the
 	// startup ones (Manager.State is safe for concurrent use).
 	stateFn func(plugin, id string) (ServiceState, bool)
+	// logTailFn backs host.serviceLogTail with the same wiring rules.
+	logTailFn func(plugin, id string, offset int64) (string, int64, bool)
 }
 
 // NewProtocolRegistry builds the registry over hub. The hub is created by the
@@ -54,6 +56,21 @@ func (reg *ProtocolRegistry) SetServiceStateFn(fn func(plugin, id string) (Servi
 	}
 }
 
+// SetServiceLogTailFn wires host.serviceLogTail with the same discipline as
+// SetServiceStateFn.
+func (reg *ProtocolRegistry) SetServiceLogTailFn(fn func(plugin, id string, offset int64) (string, int64, bool)) {
+	reg.mu.Lock()
+	reg.logTailFn = fn
+	present := make([]*ProtocolRunner, 0, len(reg.runners))
+	for _, r := range reg.runners {
+		present = append(present, r)
+	}
+	reg.mu.Unlock()
+	for _, r := range present {
+		r.SetServiceLogTailFn(fn)
+	}
+}
+
 // Boot loads mod into a fresh runner and tracks it. A load failure returns
 // the error untouched — the caller owns the logging.
 func (reg *ProtocolRegistry) Boot(mod ProtocolModule) (*ProtocolRunner, error) {
@@ -64,9 +81,13 @@ func (reg *ProtocolRegistry) Boot(mod ProtocolModule) (*ProtocolRunner, error) {
 	reg.mu.Lock()
 	reg.runners[mod.Plugin] = r
 	fn := reg.stateFn
+	lfn := reg.logTailFn
 	reg.mu.Unlock()
 	if fn != nil {
 		r.SetServiceStateFn(fn)
+	}
+	if lfn != nil {
+		r.SetServiceLogTailFn(lfn)
 	}
 	return r, nil
 }

@@ -77,6 +77,85 @@ ch.onMessage(function(m) { ch.send(JSON.stringify(host.serviceState(m.slice(6)))
 	if got := nthPayload(t, e, 5); got != "null" {
 		t.Errorf("unknown serviceState = %q, want null", got)
 	}
+
+	// The live-process facts ride under their JSON names and stay omitted
+	// when zero (Windows, or a dead process — the card reads "no number").
+	e.runner.SetServiceStateFn(func(plugin, id string) (ServiceState, bool) {
+		switch id {
+		case "live":
+			return ServiceState{ID: "live", State: "ready", RSS: 2656 * 1024, StartedAt: 1700000000}, true
+		case "dead":
+			return ServiceState{ID: "dead", State: "ready"}, true
+		}
+		return ServiceState{}, false
+	})
+	e.send("probe:live")
+	if got := parseJSONObject(t, nthPayload(t, e, 6)); !reflect.DeepEqual(got, map[string]any{"id": "live", "state": "ready", "rssBytes": float64(2656 * 1024), "startedAt": float64(1700000000)}) {
+		t.Errorf("live serviceState = %v, want rssBytes and startedAt", got)
+	}
+	e.send("probe:dead")
+	if got := parseJSONObject(t, nthPayload(t, e, 7)); !reflect.DeepEqual(got, map[string]any{"id": "dead", "state": "ready"}) {
+		t.Errorf("dead serviceState = %v, want the live facts omitted", got)
+	}
+}
+
+// host.serviceLogTail is null while unwired and for a log-less service; once
+// wired it answers {data, nextOffset} — the Monitor's incremental source.
+func TestHostServiceLogTailShape(t *testing.T) {
+	e := loadWith(t, `
+var ch = host.channel('plug')
+ch.onMessage(function(m) { var o = JSON.parse(m); ch.send(JSON.stringify(host.serviceLogTail(o.id, o.offset))) })
+`)
+	e.send(`{"id":"oc","offset":0}`)
+	e.want(t, "null")
+
+	e.runner.SetServiceLogTailFn(func(plugin, id string, offset int64) (string, int64, bool) {
+		if plugin != "plug" {
+			t.Errorf("serviceLogTailFn plugin = %q, want plug", plugin)
+		}
+		if id != "oc" {
+			t.Errorf("serviceLogTailFn id = %q, want oc", id)
+		}
+		if offset > 10 {
+			return "", 0, false
+		}
+		if offset != 7 {
+			t.Errorf("offset = %d, want 7", offset)
+		}
+		return "body", 12, true
+	})
+	e.send(`{"id":"oc","offset":7}`)
+	if got := parseJSONObject(t, nthPayload(t, e, 2)); !reflect.DeepEqual(got, map[string]any{"data": "body", "nextOffset": float64(12)}) {
+		t.Errorf("serviceLogTail = %v, want {data, nextOffset}", got)
+	}
+	e.send(`{"id":"oc","offset":11}`)
+	if got := nthPayload(t, e, 3); got != "null" {
+		t.Errorf("log-less serviceLogTail = %q, want null", got)
+	}
+}
+
+// A non-integer or negative offset is a module error: it throws, like the
+// other host APIs whose argument the module computed itself.
+func TestHostServiceLogTailOffsetValidation(t *testing.T) {
+	e := loadWith(t, `
+var ch = host.channel()
+var EXPR = {}
+EXPR.frac = function () { return host.serviceLogTail('oc', 1.5) }
+EXPR.neg = function () { return host.serviceLogTail('oc', -1) }
+EXPR.str = function () { return host.serviceLogTail('oc', '7') }
+ch.onMessage(function (m) {
+  try { ch.send('ok:' + String(EXPR[m]())) } catch (e) { ch.send('throw:' + e.message) }
+})
+`)
+	e.runner.SetServiceLogTailFn(func(string, string, int64) (string, int64, bool) { return "", 0, true })
+	for i, want := range []string{
+		`throw:serviceLogTail: offset must be a non-negative integer, got 1.5`,
+		`throw:serviceLogTail: offset must be a non-negative integer, got -1`,
+		`throw:serviceLogTail: offset must be a non-negative integer, got string`,
+	} {
+		e.send([]string{"frac", "neg", "str"}[i])
+		e.wantNth(t, i+1, want)
+	}
 }
 
 // Notify delivers a daemon-authored frame through the same loop entry the hub

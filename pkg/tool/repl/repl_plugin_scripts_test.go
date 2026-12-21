@@ -273,7 +273,7 @@ func appsListToolLister() []ToolMeta {
 	return append(ocToolLister(), ToolMeta{Name: "Read"}, ToolMeta{Name: "Web"})
 }
 
-// appsStateJSON mirrors ~/.gbot/plugins/data/apps/services/oc/state.json;
+// appsStateJSON mirrors ~/.gbot/plugins/data/apps/state.json;
 // the harness consumes proxyPort only.
 const appsStateJSON = `{"hostPort":34567,"proxyPort":41001,"image":"ghcr.io/oomol-lab/open-connector:v1.11.0","keepData":true,"volumeFrom":"/home/u/.gbot/plugins/data/apps/oc-data","updatedAt":"2026-11-28T14:40:01Z"}`
 
@@ -385,14 +385,14 @@ func TestReplScript_AppsHarnessListNotReady(t *testing.T) {
 			if name != "Read" {
 				t.Fatalf("unexpected tool call %s (args %s): list must not fall back to the catalog", name, argsJSON)
 			}
-			return "", errors.New("file does not exist: /home/u/.gbot/plugins/data/apps/services/oc/state.json")
+			return "", errors.New("file does not exist: /home/u/.gbot/plugins/data/apps/state.json")
 		}
 		s := newAppsHarnessSession(t)
 		output, _, err := s.Execute(context.Background(), `await apps.list()`, "", toolFn, 10000, appsListToolLister)
 		if err != nil {
 			t.Fatalf("Execute: %v", err)
 		}
-		want := "connector service not ready: file does not exist: /home/u/.gbot/plugins/data/apps/services/oc/state.json"
+		want := "connector service not ready: file does not exist: /home/u/.gbot/plugins/data/apps/state.json"
 		if got := jsErrorMessage(output); got != want {
 			t.Errorf("missing state error = %q, want %q (output %q)", got, want, output)
 		}
@@ -456,7 +456,7 @@ func TestReplScript_AppsHarnessListBadConnections(t *testing.T) {
 func assertReadThenWeb(t *testing.T, gotCalls []string) {
 	t.Helper()
 	wantCalls := []string{
-		`Read {"file_path":"~/.gbot/plugins/data/apps/services/oc/state.json"}`,
+		`Read {"file_path":"~/.gbot/plugins/data/apps/state.json"}`,
 		`Web {"query":"http://127.0.0.1:41001/api/connections"}`,
 	}
 	if len(gotCalls) != len(wantCalls) {

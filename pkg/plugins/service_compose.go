@@ -50,7 +50,7 @@ func renderCompose(project, plugin, id string, spec *ServiceSpec, dataDir string
 		ContainerName: project + "-" + id,
 		User:          yamlQuoted(fmt.Sprintf("%d:%d", uid, gid)),
 		Restart:       "unless-stopped",
-		EnvFile:       []string{filepath.Join(dataDir, "services", id, "compose.env")},
+		EnvFile:       []string{filepath.Join(dataDir, "compose.env")},
 		Ports:         renderPorts(spec.Ports),
 		Labels:        map[string]string{labelPlugin: plugin, labelService: id},
 	}

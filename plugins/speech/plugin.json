@@ -1,0 +1,21 @@
+{
+  "name": "speech",
+  "version": "0.1.0",
+  "description": "speech.cpp serve manager: model picker, server config and live monitor card",
+  "ui": "./ui.js",
+  "protocol": "./protocol.js",
+  "services": {
+    "speech": {
+      "binary": {
+        "name": "speech",
+        "version": "0.20.0"
+      },
+      "argsFile": true,
+      "health": "/health",
+      "keepData": true,
+      "env": {
+        "SPEECH_MODEL_DIR": "${GBOT_PLUGIN_DATA}/models"
+      }
+    }
+  }
+}

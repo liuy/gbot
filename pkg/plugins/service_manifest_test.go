@@ -155,6 +155,52 @@ func TestManifestValidate_AcceptsProcessShape(t *testing.T) {
 	}
 }
 
+// A locally built binary has no release pair: both url and sha256sums empty
+// validate (the daemon only ever looks the binary up in the bin dir), an
+// argsFile is binary-shape only, and half a pair is a typo no installer
+// should fetch.
+func TestManifestValidate_LocalBinaryAndArgsFile(t *testing.T) {
+	setHome(t, t.TempDir())
+	local := validServiceManifest()
+	local.Services["oc"].Binary = &ServiceBinary{Name: "speech", Version: "0.20.0"}
+	if err := local.validate(appsRootDir(t)); err != nil {
+		t.Fatalf("validate(url-less binary) = %v, want nil", err)
+	}
+	local.Services["oc"].ArgsFile = true
+	if err := local.validate(appsRootDir(t)); err != nil {
+		t.Fatalf("validate(argsFile) = %v, want nil", err)
+	}
+	for _, tc := range []struct {
+		name   string
+		mutate func(m *PluginManifest)
+		want   string
+	}{
+		{"url without sums", func(m *PluginManifest) {
+			m.Services["oc"].Binary.URL = "https://x/oc"
+		}, "binary.url and binary.sha256sums must be given together"},
+		{"sums without url", func(m *PluginManifest) {
+			m.Services["oc"].Binary.SHA256Sums = "https://x/S"
+		}, "binary.url and binary.sha256sums must be given together"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := validServiceManifest()
+			m.Services["oc"].Binary = &ServiceBinary{Name: "speech", Version: "0.20.0"}
+			tc.mutate(m)
+			err := m.validate(appsRootDir(t))
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("validate = %v, want error containing %q", err, tc.want)
+			}
+		})
+	}
+	// argsFile beside an image is dead config: rejected at load, like the
+	// other image-shape fields on a binary declaration.
+	compose := validComposeManifest()
+	compose.Services["oc"].ArgsFile = true
+	if err := compose.validate(appsRootDir(t)); err == nil || !strings.Contains(err.Error(), "argsFile belongs to the binary shape") {
+		t.Errorf("validate(image+argsFile) = %v, want the shape error", err)
+	}
+}
+
 func TestManifestValidate_Rejects(t *testing.T) {
 	setHome(t, t.TempDir())
 	cases := []struct {

@@ -194,6 +194,11 @@ func (p *PluginPieces) ResolveMcpServers() map[string]mcp.ScopedMcpServerConfig 
 // file must be stopped at the system boundary, not inside the VM.
 const maxPluginConfigBytes = 1 << 20
 
+// MaxPluginConfigBytes is the write-side name of the same ceiling: the wui's
+// config PUT must bound the body by the byte count the load path enforces,
+// and two literals would drift.
+const MaxPluginConfigBytes = maxPluginConfigBytes
+
 // loadPluginConfig reads the plugin's private config from
 // PluginDataDir(name)/config.json. A missing or blank file means "no
 // config" (nil) — most plugins have none. A present file that cannot be

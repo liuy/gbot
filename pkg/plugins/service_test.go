@@ -430,7 +430,7 @@ func TestServiceProxyReuse(t *testing.T) {
 		t.Fatalf("Reconcile: %v", err)
 	}
 	first := requireReady(t, mgr)
-	statePath := serviceStatePath(mgr.dataDir("apps"), "oc")
+	statePath := serviceStatePath(mgr.dataDir("apps"))
 	stateBefore := readBytes(t, statePath)
 	if lis.count() != 1 {
 		t.Fatalf("listen calls = %d, want 1", lis.count())
@@ -455,7 +455,7 @@ func TestServiceProxyReuse_ColdStartPreferredTaken(t *testing.T) {
 	}
 	defer func() { _ = occupied.Close() }()
 	P := occupied.Addr().(*net.TCPAddr).Port
-	writeServiceStateFile(t, "apps", "oc", fmt.Sprintf(`{"hostPort":34567,"proxyPort":%d}`, P))
+	writeServiceStateFile(t, "apps", fmt.Sprintf(`{"hostPort":34567,"proxyPort":%d}`, P))
 
 	if err := mgr.Reconcile(context.Background(), piece); err != nil {
 		t.Fatalf("Reconcile: %v", err)
@@ -1009,6 +1009,17 @@ func TestResolveServiceEnv_Unresolvable(t *testing.T) {
 	}
 	if originEnv["X"] != "http://127.0.0.1:41001" {
 		t.Errorf("proxyOrigin = %q, want http://127.0.0.1:41001", originEnv["X"])
+	}
+	// ${GBOT_PLUGIN_DATA} is a straight replace with the plugin data dir —
+	// it must not survive unexpanded like the manifest-context placeholders.
+	dataSpec := *spec
+	dataSpec.Env = map[string]string{"M": "${GBOT_PLUGIN_DATA}/models"}
+	dataEnv, err := resolveServiceEnv(PluginDataDir("apps"), "oc", &dataSpec, 34567, 41001, "/d/oc-data")
+	if err != nil {
+		t.Fatalf("resolveServiceEnv(GBOT_PLUGIN_DATA): %v", err)
+	}
+	if dataEnv["M"] != PluginDataDir("apps")+"/models" {
+		t.Errorf("GBOT_PLUGIN_DATA = %q, want %s/models", dataEnv["M"], PluginDataDir("apps"))
 	}
 	// The bare proxyPort placeholder under the same no-proxy condition is the
 	// case the guard exists for: it fails on zero, not only on negatives.

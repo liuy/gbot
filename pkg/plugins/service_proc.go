@@ -12,42 +12,50 @@ import (
 	"github.com/liuy/gbot/pkg/utils/proc"
 )
 
-// serviceProc is one running service binary: the command, its log and the
-// exit its one Wait goroutine records.
+// serviceProc is one managed service process spawned by this Manager.
 type serviceProc struct {
-	cmd     *exec.Cmd
-	log     *cappedLog
-	port    int
-	done    chan struct{} // closed by wait(); the process is reaped by then
-	exitErr error         // written before done closes, read after
-	mu      sync.Mutex
-	exited  bool
+	cmd       *exec.Cmd
+	pid       int
+	port      int
+	startedAt time.Time
+	log       *cappedLog
+	done      chan struct{} // closed by wait(); the process is reaped by then
+	exitErr   error         // written before done closes, read after
+	mu        sync.Mutex
+	exited    bool
 }
 
 // startServiceProc spawns binPath with args, env and cwd, both output streams
-// on log, stdin the null device, in its own process group, hidden on Windows.
+// on the log file, stdin the null device, in its own process group, hidden on
+// Windows. The child gets the log file descriptor itself, not a pipe with a
+// daemon-side copier: a daemon that dies without cleanup must leave the
+// service writing its log on its own — a pipe would tie every later output
+// line to the dying daemon's fd table, and adoption could never re-wire
+// another process's stdout. Stdout and Stderr being the same *os.File makes
+// exec give both streams that one descriptor, so the child's own write order
+// is preserved.
 func startServiceProc(binPath string, args []string, env []string, cwd string, log *cappedLog) (*serviceProc, error) {
 	cmd := exec.Command(binPath, args...)
 	cmd.Dir = cwd
 	cmd.Env = mergeEnv(os.Environ(), env)
 	mcp.SetProcessGroup(cmd)
 	proc.HideWindow(cmd)
-	// One writer for both streams: exec then uses one pipe and one copier, so
-	// the log keeps the child's own output order.
-	cmd.Stdout = log
-	cmd.Stderr = log
+	f := log.file()
+	cmd.Stdout = f
+	cmd.Stderr = f
 	cmd.Stdin = nil
 	if err := cmd.Start(); err != nil {
 		return nil, fmt.Errorf("start %s: %w", binPath, err)
 	}
-	p := &serviceProc{cmd: cmd, log: log, done: make(chan struct{})}
+	p := &serviceProc{cmd: cmd, pid: cmd.Process.Pid, port: 0, startedAt: time.Now(), log: log, done: make(chan struct{})}
 	go p.wait()
 	return p, nil
 }
 
-// wait reaps the process and records its exit. The log closes after done, and
-// by then cmd.Wait has joined exec's copiers, so the file on disk is complete
-// the moment a reader sees done closed.
+// wait reaps the process and records its exit. The child holds the log
+// descriptor itself, so by the time Wait returns nothing is in flight and the
+// daemon's copy can close; the file on disk is complete the moment a reader
+// sees done closed.
 func (p *serviceProc) wait() {
 	defer p.log.Close()
 	err := p.cmd.Wait()
@@ -94,6 +102,19 @@ func stopProc(p *serviceProc, grace time.Duration) {
 		killGroup(p.cmd.Process.Pid)
 		<-p.done
 	}
+}
+
+// waitPIDGone polls until pid is gone or the budget runs out; false on
+// timeout.
+func waitPIDGone(pid int, budget time.Duration) bool {
+	deadline := time.Now().Add(budget)
+	for pidAlive(pid) {
+		if !time.Now().Before(deadline) {
+			return false
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	return true
 }
 
 // mergeEnv is os.Environ plus the overrides with the overrides winning: the

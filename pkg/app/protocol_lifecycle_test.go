@@ -127,6 +127,18 @@ func TestStart_ReloadEnableDisableCyclesProtocolRunner(t *testing.T) {
 	}
 	// The reload-booted runner must carry the Manager's serviceState lookup:
 	// a missing SetServiceStateFn shows up as a null or truncated reply here.
+	// The live facts (rssBytes/startedAt) are the query path's; their values
+	// are asserted as such and dropped before the canonical comparison.
+	rss, _ := reply["rssBytes"].(float64)
+	if rss <= 0 {
+		t.Fatalf("probe reply rssBytes = %v, want the live resident set", reply["rssBytes"])
+	}
+	startedAt, _ := reply["startedAt"].(float64)
+	if startedAt <= 0 || startedAt > float64(time.Now().Unix()) { // REAL-TIME: the unix stamp is only sane against the wall clock
+		t.Fatalf("probe reply startedAt = %v, want a fresh unix stamp", reply["startedAt"])
+	}
+	delete(reply, "rssBytes")
+	delete(reply, "startedAt")
 	adminToken, runtimeToken := readSecrets(t, home)
 	want := map[string]any{
 		"id": "oc", "state": "ready",

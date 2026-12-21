@@ -70,18 +70,18 @@ func TestServiceLifecycle_ColdStart_HotPath_Recovery(t *testing.T) {
 	if fi, err := os.Stat(wantData); err != nil || !fi.IsDir() {
 		t.Errorf("data dir %s: %v, %v; want an existing directory", wantData, fi, err)
 	}
-	st, err := readServiceState(mgr.dataDir("apps"), "oc")
+	st, err := readServiceState(mgr.dataDir("apps"))
 	if err != nil {
 		t.Fatalf("readServiceState: %v", err)
 	}
 	if st.HostPort != port || st.ProxyPort != ready.ProxyPort || st.DataDir != wantData {
 		t.Errorf("state.json = %+v, want hostPort %d proxyPort %d dataDir %q", st, port, ready.ProxyPort, wantData)
 	}
-	stateJSON := serviceStatePath(mgr.dataDir("apps"), "oc")
+	stateJSON := serviceStatePath(mgr.dataDir("apps"))
 	if got := string(readBytes(t, stateJSON)); !strings.HasPrefix(got, `{"hostPort":`+strconv.Itoa(port)+`,"proxyPort":`+strconv.Itoa(ready.ProxyPort)+`,"dataDir":`) {
 		t.Errorf("state.json = %s, want the three fields in order", got)
 	}
-	log := string(readBytes(t, filepath.Join(mgr.dataDir("apps"), "services", "oc", "service.log")))
+	log := string(readBytes(t, filepath.Join(mgr.dataDir("apps"), "service.log")))
 	if !strings.Contains(log, "fakesvc listening on "+strconv.Itoa(port)+"\n") {
 		t.Errorf("service.log = %q, want the helper's startup line", log)
 	}
@@ -160,7 +160,7 @@ func TestServiceLifecycle_RestartFromDisk(t *testing.T) {
 	if got := rec.states(); len(got) != 4 || !reflect.DeepEqual(got[2:], []string{stateStarting, stateReady}) {
 		t.Errorf("frames = %v, want the new Manager's [starting ready] after the first cold start", got)
 	}
-	st, err := readServiceState(m2.dataDir("apps"), "oc")
+	st, err := readServiceState(m2.dataDir("apps"))
 	if err != nil {
 		t.Fatalf("readServiceState: %v", err)
 	}
@@ -417,7 +417,7 @@ func TestServiceLifecycle_Failures(t *testing.T) {
 
 	t.Run("service log path is a directory", func(t *testing.T) {
 		mgr, rec, _, piece, statePath := newServiceFixture(t, "")
-		logDir := filepath.Join(mgr.dataDir("apps"), "services", "oc", "service.log")
+		logDir := filepath.Join(mgr.dataDir("apps"), "service.log")
 		if err := os.MkdirAll(logDir, 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -459,7 +459,7 @@ func TestServiceLifecycle_Failures(t *testing.T) {
 	// ends the reconcile in crashed instead of ready.
 	t.Run("state.json is a directory", func(t *testing.T) {
 		mgr, rec, _, piece, _ := newServiceFixture(t, "")
-		stateJSON := serviceStatePath(mgr.dataDir("apps"), "oc")
+		stateJSON := serviceStatePath(mgr.dataDir("apps"))
 		if err := os.MkdirAll(stateJSON, 0o755); err != nil {
 			t.Fatal(err)
 		}

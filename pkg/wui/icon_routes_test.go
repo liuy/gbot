@@ -126,7 +126,7 @@ func setupIconMirror(t *testing.T, handler http.HandlerFunc) (*httptest.Server, 
 	}))
 	t.Cleanup(up.srv.Close)
 	mux := http.NewServeMux()
-	RegisterPluginRoutes(mux, nil)
+	RegisterPluginRoutes(mux, nil, nil)
 	mirror := httptest.NewServer(mux)
 	t.Cleanup(mirror.Close)
 	return mirror, up

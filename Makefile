@@ -310,6 +310,9 @@ install-plugin: plugins-deps
 	@rm -rf $(GBOT_HOME)/plugins/terminal
 	@cp -r plugins/terminal $(GBOT_HOME)/plugins/terminal
 	@echo "Installed terminal plugin to $(GBOT_HOME)/plugins/terminal"
+	@rm -rf $(GBOT_HOME)/plugins/speech
+	@cp -r plugins/speech $(GBOT_HOME)/plugins/speech
+	@echo "Installed speech plugin to $(GBOT_HOME)/plugins/speech"
 	@if command -v python3 >/dev/null 2>&1; then \
 	  mkdir -p $(GBOT_HOME)/bin; \
 	  oc_version=$$(python3 -c "import json;print(json.load(open('plugins/apps/plugin.json'))['services']['oc']['binary']['version'])"); \

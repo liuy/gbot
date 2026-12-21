@@ -441,6 +441,13 @@ func (c *Config) ResolveSTT() (*Provider, string, error) {
 		if p.ProviderType() != ProviderTypeAudio {
 			return nil, "", ErrNotAudioProvider
 		}
+		// "auto" delegates the model choice to the serving backend (speech.cpp
+		// answers with whatever it has mounted), so no catalog match is done
+		// and the model name resolves empty — the rolling client omits the
+		// form field entirely in that case.
+		if modelName == "auto" {
+			return p, "", nil
+		}
 		matched := FindClosestMatch(modelName, p.ModelNames())
 		if matched == "" {
 			return nil, "", fmt.Errorf("stt: model %q not found in provider %q", modelName, p.Name)
@@ -1014,6 +1021,71 @@ func SaveDefaultModel(provider, model string) error {
 	return os.Rename(tmpPath, path)
 }
 
+// UpsertAudioProvider adds or replaces one audio provider in settings.json's
+// providers array, preserving every other key. Same file lock and backup
+// then atomic rename contract as SaveSTTDefault below.
+func UpsertAudioProvider(p Provider) error {
+	settingsFileMu.Lock()
+	defer settingsFileMu.Unlock()
+	configDir, err := ConfigDir()
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(configDir, 0755); err != nil {
+		return err
+	}
+	path := filepath.Join(configDir, "settings.json")
+	existing, readErr := os.ReadFile(path)
+	if readErr != nil && !os.IsNotExist(readErr) {
+		return readErr
+	}
+	raw := make(map[string]json.RawMessage)
+	if readErr == nil {
+		_ = json.Unmarshal(existing, &raw)
+	}
+	var providers []Provider
+	if pj, ok := raw["providers"]; ok {
+		if err := json.Unmarshal(pj, &providers); err != nil {
+			providers = nil
+		}
+	}
+	replaced := false
+	for i := range providers {
+		if providers[i].Name == p.Name {
+			providers[i] = p
+			replaced = true
+			break
+		}
+	}
+	if !replaced {
+		providers = append(providers, p)
+	}
+	providersJSON, err := json.Marshal(providers)
+	if err != nil {
+		return err
+	}
+	raw["providers"] = providersJSON
+	data, err := json.MarshalIndent(raw, "", "  ")
+	if err != nil {
+		return err
+	}
+	mode := os.FileMode(0o600)
+	if info, err := os.Stat(path); err == nil {
+		mode = info.Mode().Perm()
+	}
+	if err := os.WriteFile(path+".bak", existing, mode); err != nil {
+		return err
+	}
+	tmpPath := path + ".tmp"
+	if err := os.WriteFile(tmpPath, data, mode); err != nil {
+		return err
+	}
+	if err := os.Chmod(tmpPath, mode); err != nil {
+		return err
+	}
+	return os.Rename(tmpPath, path)
+}
+
 // SaveSTTDefault sets stt.default in the user settings file, preserving every
 // other key (including the rest of the stt object) verbatim. Same safety
 // contract as SaveDefaultModel: validation inside the file lock, backup first,
@@ -1052,7 +1124,9 @@ func SaveSTTDefault(provider, model string) error {
 		if p.ProviderType() != ProviderTypeAudio {
 			return ErrNotAudioProvider
 		}
-		if !p.Models.Has(model) {
+		// "auto" is a sentinel, not a catalog entry: the backend picks the
+		// mounted model, so the Models.Has check does not apply.
+		if model != "auto" && !p.Models.Has(model) {
 			return ErrUnknownModel
 		}
 		known = true

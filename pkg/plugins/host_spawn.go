@@ -345,9 +345,18 @@ func (r *ProtocolRunner) spawnPipes(opts spawnOpts) (*hostProc, error) {
 	}
 	cmd := exec.Command(opts.cmd, opts.args...)
 	cmd.Dir = opts.cwd
-	// nil inherits (exec's rule), a non-nil empty slice is an empty
-	// environment; no TERM here — nothing has a terminal to render.
-	cmd.Env = opts.env
+	// nil inherits (exec's rule); an empty object is an explicit empty
+	// environment; a non-empty object overlays the inherited base key by
+	// key — a module setting one variable must not orphan HOME/PATH. No
+	// TERM here — nothing has a terminal to render.
+	switch {
+	case opts.env == nil:
+		cmd.Env = os.Environ()
+	case len(opts.env) == 0:
+		cmd.Env = opts.env
+	default:
+		cmd.Env = mergeEnv(os.Environ(), opts.env)
+	}
 	// pid == pgid is what lets killGroup(-pid) reach the whole tree.
 	mcp.SetProcessGroup(cmd)
 	// Pipes-only child under the windowsgui parent: without CREATE_NO_WINDOW

@@ -58,7 +58,7 @@ func TestManagerDataRootPinnedAcrossHomeChanges(t *testing.T) {
 	}
 
 	dataA := filepath.Join(rootA, "apps")
-	stateA := filepath.Join(dataA, "services", "oc", "state.json")
+	stateA := filepath.Join(dataA, "state.json")
 
 	mgr.ReconcileAllAsync([]*PluginPieces{piece})
 	waitFor(t, "the first state.json under rootA", func() bool {
@@ -98,7 +98,7 @@ func TestManagerDataRootPinnedAcrossHomeChanges(t *testing.T) {
 		t.Errorf("dataDir = %q, want the captured root %q", got, want)
 	}
 	mgr.ReconcileAllAsync([]*PluginPieces{piece})
-	stateC := filepath.Join(homeC, ".gbot", "plugins", "data", "apps", "services", "oc", "state.json")
+	stateC := filepath.Join(homeC, ".gbot", "plugins", "data", "apps", "state.json")
 	waitFor(t, "stateA to reappear (or, broken, stateC to appear)", func() bool {
 		if _, err := os.Stat(stateC); err == nil {
 			return true

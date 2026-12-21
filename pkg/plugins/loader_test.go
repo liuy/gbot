@@ -1900,7 +1900,7 @@ func TestLoadMcpServers_AppsManifest(t *testing.T) {
 	}
 
 	writeSecret(t, "apps", "runtimeToken", "R")
-	writeServiceStateFile(t, "apps", "oc", `{"hostPort":34567}`)
+	writeServiceStateFile(t, "apps", `{"hostPort":34567}`)
 	servers := loadMcpServers(plugin)
 	if len(servers) != 1 {
 		t.Fatalf("servers count = %d, want 1 (%v)", len(servers), servers)

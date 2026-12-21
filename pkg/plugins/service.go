@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"maps"
 	"net"
@@ -61,6 +62,12 @@ type ServiceState struct {
 	// Env is the resolved env the process runs with; only the ready frame
 	// carries it and only the protocol module reads it (it strips it before the card).
 	Env map[string]string `json:"env,omitempty"`
+	// RSS is the live process's resident set, stamped from /proc when the row
+	// holds one (0 on Windows and for a dead process — omitted by the JSON
+	// tag either way). StartedAt is the process's start in unix seconds, the
+	// uptime anchor for a card that polls.
+	RSS       uint64 `json:"rssBytes,omitempty"`
+	StartedAt int64  `json:"startedAt,omitempty"`
 }
 
 type serviceRuntime struct {
@@ -76,10 +83,21 @@ type pluginRuntime struct {
 	services map[string]*serviceRuntime
 }
 
-// pendingJob is one all-job waiting for the drain. A pointer, because a nil
-// snapshot (stop everything tracked) is a real job and must not read as "none".
+// pendingJob is one drain job. An all-job (all=true) sweeps, stops tracked
+// plugins absent from its snapshot (nil = stop everything tracked) and
+// reconciles every piece; svcJobs are per-service operations, run after the
+// all-job part so they always see the rows the snapshot left behind.
 type pendingJob struct {
-	pieces []*PluginPieces
+	all     bool
+	pieces  []*PluginPieces
+	svcJobs []*serviceJob
+}
+
+// serviceJob is one Restart or per-service Stop, executed by the drain so it
+// serializes against the reconciles touching the same rows.
+type serviceJob struct {
+	plugin, id string
+	stop       bool
 }
 
 // ManagerOpts carries the compose naming, the container user and the data
@@ -168,13 +186,14 @@ func (m *Manager) cacheDir() string {
 
 // healedState reads the service's state.json with a foreign volumeFrom
 // dropped (dropForeignVolumeFrom); ok=false for a missing or unreadable file.
-func (m *Manager) healedState(plugin, id string) (serviceStateFile, bool) {
+// The state file is plugin-level, so no service id participates here.
+func (m *Manager) healedState(plugin string) (serviceStateFile, bool) {
 	dataDir := m.dataDir(plugin)
-	st, err := readServiceState(dataDir, id)
+	st, err := readServiceState(dataDir)
 	if err != nil {
 		return serviceStateFile{}, false
 	}
-	return dropForeignVolumeFrom(plugin, id, dataDir, st), true
+	return dropForeignVolumeFrom(plugin, dataDir, st), true
 }
 
 // OnState registers the per-change callback. Called without m.mu held.
@@ -209,7 +228,7 @@ func (m *Manager) ReconcileAll(ctx context.Context, pieces []*PluginPieces) erro
 		return ErrReconcileInFlight
 	}
 	defer m.endSync()
-	m.runJob(ctx, pieces)
+	m.runJob(ctx, &pendingJob{all: true, pieces: pieces})
 	return nil
 }
 
@@ -222,6 +241,78 @@ func (m *Manager) Stop(ctx context.Context, plugin string) error {
 	defer m.endSync()
 	m.stopPlugin(ctx, plugin)
 	return nil
+}
+
+// ---------------------------------------------------------------------------
+// Per-service control: Restart and one-service Stop, queued onto the drain so
+// they serialize with the reconciles touching the same rows.
+// ---------------------------------------------------------------------------
+
+// Restart stops one service's running process (its whole group) and brings it
+// up again through the reconcile path, so a rewritten args file takes effect.
+// Idempotent: a row without a running process goes straight to the spawn —
+// the same as Start. The job runs on the drain goroutine, so the error return
+// covers only the queueing (a closed manager, an unknown service); a failed
+// spawn surfaces as the crashed state on the usual channel.
+func (m *Manager) Restart(plugin, id string) error {
+	return m.queueServiceJob(&serviceJob{plugin: plugin, id: id})
+}
+
+// StopService stops one service's process and marks the row stopped, keeping
+// its data whatever keepData says: this is the "the config no longer wants a
+// running serve" path, and the models on disk must survive it.
+func (m *Manager) StopService(plugin, id string) error {
+	return m.queueServiceJob(&serviceJob{plugin: plugin, id: id, stop: true})
+}
+
+// queueServiceJob validates and queues one per-service job. A pending
+// all-job keeps its queued service jobs when a newer snapshot supersedes it —
+// a queued restart must survive a reload, and it stays ordered after whatever
+// reconcile lands first.
+func (m *Manager) queueServiceJob(j *serviceJob) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed {
+		return errors.New("plugins: service manager is closed")
+	}
+	rt := m.managed[j.plugin]
+	if rt == nil || rt.services[j.id] == nil {
+		return fmt.Errorf("plugins: service %s/%s is not managed", j.plugin, j.id)
+	}
+	if m.pending == nil {
+		m.pending = &pendingJob{}
+	}
+	m.pending.svcJobs = append(m.pending.svcJobs, j)
+	m.pumpLocked()
+	return nil
+}
+
+// runServiceJob executes one queued Restart or per-service Stop.
+func (m *Manager) runServiceJob(ctx context.Context, j *serviceJob) {
+	svc := m.row(j.plugin, j.id)
+	if svc == nil {
+		return // forgotten between queueing and running
+	}
+	m.stopRow(ctx, j.plugin, j.id, svc)
+	if j.stop {
+		m.emit(ctx, j.plugin, svc, ServiceState{ID: j.id, State: stateStopped})
+		return
+	}
+	// The pieces of the last reconcile are the spawn spec's source: the
+	// manifest on disk may have changed underneath without a reconcile.
+	m.mu.Lock()
+	var p *PluginPieces
+	if rt := m.managed[j.plugin]; rt != nil {
+		p = rt.pieces
+	}
+	m.mu.Unlock()
+	if p == nil || p.Manifest == nil || p.Manifest.Services[j.id] == nil {
+		slog.Warn("plugins: service restart skipped, no current declaration", "plugin", j.plugin, "service", j.id)
+		return
+	}
+	if err := m.reconcileService(ctx, p, j.id); err != nil {
+		slog.Warn("plugins: service restart failed", "plugin", j.plugin, "service", j.id, "error", err)
+	}
 }
 
 func (m *Manager) beginSync(ctx context.Context) (context.Context, bool) {
@@ -249,16 +340,21 @@ func (m *Manager) endSync() {
 // ---------------------------------------------------------------------------
 
 // ReconcileAllAsync queues one all-job (sweep + stopTrackedNotIn + every
-// piece); the whole job runs inside the drain. One slot, not a queue: a job still waiting
-// is replaced, because a later all-job's snapshot supersedes the earlier one's
-// (a nil snapshot included).
+// piece); the whole job runs inside the drain. One slot, not a queue: a
+// waiting all-job's snapshot is replaced, because a later all-job's snapshot
+// supersedes the earlier one's (a nil snapshot included). Service jobs queued
+// while a snapshot waited ride along and run after it.
 func (m *Manager) ReconcileAllAsync(pieces []*PluginPieces) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.closed {
 		return
 	}
-	m.pending = &pendingJob{pieces: pieces}
+	var svc []*serviceJob
+	if m.pending != nil {
+		svc = m.pending.svcJobs
+	}
+	m.pending = &pendingJob{all: true, pieces: pieces, svcJobs: svc}
 	m.pumpLocked()
 }
 
@@ -287,17 +383,22 @@ func (m *Manager) drain(ctx context.Context) {
 		if ctx.Err() != nil {
 			return // Close() cancelled us; nothing else may be queued.
 		}
-		m.runJob(ctx, job.pieces)
+		m.runJob(ctx, job)
 	}
 }
 
-func (m *Manager) runJob(ctx context.Context, pieces []*PluginPieces) {
-	m.sweepOrphans(ctx, pieces)
-	m.stopTrackedNotIn(ctx, pieces)
-	for _, p := range pieces {
-		if err := m.reconcileOne(ctx, p); err != nil {
-			slog.Warn("plugins: service reconcile failed", "plugin", pieceName(p), "error", err)
+func (m *Manager) runJob(ctx context.Context, job *pendingJob) {
+	if job.all {
+		m.sweepOrphans(ctx, job.pieces)
+		m.stopTrackedNotIn(ctx, job.pieces)
+		for _, p := range job.pieces {
+			if err := m.reconcileOne(ctx, p); err != nil {
+				slog.Warn("plugins: service reconcile failed", "plugin", pieceName(p), "error", err)
+			}
 		}
+	}
+	for _, j := range job.svcJobs {
+		m.runServiceJob(ctx, j)
 	}
 }
 
@@ -313,7 +414,9 @@ func pieceName(p *PluginPieces) string {
 // ---------------------------------------------------------------------------
 
 // State returns the last reported state of one service. A tracked plugin's
-// service that has not reported yet reads as "starting".
+// service that has not reported yet reads as "starting". A live process's RSS
+// and start stamp are composed in fresh on every read: the card polls through
+// here, and a number frozen at emit time would be stale within seconds.
 func (m *Manager) State(plugin, id string) (ServiceState, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -325,7 +428,14 @@ func (m *Manager) State(plugin, id string) (ServiceState, bool) {
 	if svc == nil || svc.state.State == "" {
 		return ServiceState{ID: id, State: stateStarting}, true
 	}
-	return svc.state, true
+	st := svc.state
+	if svc.proc != nil {
+		st.StartedAt = svc.proc.startedAt.Unix()
+		if rss, ok := procStatusRSS(svc.proc.pid); ok {
+			st.RSS = uint64(rss)
+		}
+	}
+	return st, true
 }
 
 // Pieces returns the pieces the plugin was last reconciled with.
@@ -396,7 +506,11 @@ func (m *Manager) Close() {
 
 // emit is the only way a state reaches listeners: dedupe on the whole
 // struct, write under mu, notify outside mu and never after Close()/cancel
-// (the daemon is exiting and the module loop may already be gone).
+// (the daemon is exiting and the module loop may already be gone). The
+// emitted state is the Manager's canonical one — no live process facts
+// (RSS, start stamp), which live only in the State() query: a hot-path
+// re-reconcile of an unchanged service must dedupe to silence, and a fresh
+// RSS read would defeat that on every pass.
 func (m *Manager) emit(ctx context.Context, plugin string, rt *serviceRuntime, st ServiceState) {
 	m.mu.Lock()
 	if reflect.DeepEqual(rt.state, st) {
@@ -494,11 +608,7 @@ func (m *Manager) preparePlugin(ctx context.Context, plugin string, p *PluginPie
 	err := errors.Join(
 		os.MkdirAll(dataDir, 0o700),
 		os.MkdirAll(filepath.Join(dataDir, "secrets"), 0o700),
-		os.MkdirAll(filepath.Join(dataDir, "services"), 0o700),
 	)
-	for _, id := range ids {
-		err = errors.Join(err, os.MkdirAll(filepath.Join(dataDir, "services", id), 0o700))
-	}
 	if err == nil {
 		err = ensureSecrets(dataDir, p.Manifest.SecretRefs())
 	}
@@ -681,8 +791,9 @@ func (m *Manager) reconcileProcService(ctx context.Context, p *PluginPieces, id 
 	}
 
 	// Reuse the listener across reconciles so the origin stays put (OAuth
-	// callback URLs are registered against it).
-	prev, _ := readServiceState(m.dataDir(plugin), id)
+	// callback URLs are registered against it). state.json is read here too:
+	// its PID is the adoption witness for a process a previous daemon left.
+	prev, _ := readServiceState(m.dataDir(plugin))
 	proxyPort = 0
 	var created *ConsoleProxy
 	if spec.Console != nil {
@@ -705,16 +816,52 @@ func (m *Manager) reconcileProcService(ctx context.Context, p *PluginPieces, id 
 		}
 	}
 
+	// No adoption here: a leftover process from a previous daemon dies with
+	// that daemon's Close, and this spawn is the only way a service comes
+	// back. Adopting a live pid would skip the spawn below, and the parent's
+	// exit close would then kill the adopted process with nothing left to
+	// respawn it — the December 21 morning incident, three dictation
+	// failures in a row. Kill and respawn stays the single recovery line.
+	slog.Info("plugins: boot reconcile", "plugin", plugin, "service", id, "statePid", prev.PID, "statePort", prev.HostPort)
+
+	// An argsFile service runs only what its args file asks for: an empty or
+	// missing file means the config no longer wants this serve, and spawning
+	// the bare binary would just exit on its own and flap as crashed.
+	var args []string
+	if spec.ArgsFile {
+		fileArgs, err := m.argsFileArgs(plugin)
+		if err != nil {
+			return m.crash(ctx, plugin, svc, created, fmt.Errorf("service %s: %w", id, err))
+		}
+		slog.Info("plugins: args file read", "plugin", plugin, "service", id, "args", len(fileArgs))
+		if len(fileArgs) == 0 {
+			slog.Info("plugins: args file empty; service stays stopped", "plugin", plugin, "service", id)
+			m.emit(ctx, plugin, svc, ServiceState{ID: id, State: stateStopped})
+			return nil
+		}
+		args = append(slices.Clone(spec.Binary.Args), fileArgs...)
+	} else {
+		args = spec.Binary.Args
+	}
+
 	m.emit(ctx, plugin, svc, ServiceState{ID: id, State: stateStarting})
-	port, err := freeLoopbackPort()
-	if err != nil {
-		return m.crash(ctx, plugin, svc, created, fmt.Errorf("service %s: %w", id, err))
+	port := 0
+	if fixed := portFromArgs(args); fixed > 0 {
+		// The args bind a fixed port (a --port in the file): probe and report
+		// that one — a free pick would answer nothing for such a service.
+		port = fixed
+	} else {
+		picked, ferr := freeLoopbackPort()
+		if ferr != nil {
+			return m.crash(ctx, plugin, svc, created, fmt.Errorf("service %s: %w", id, ferr))
+		}
+		port = picked
 	}
 	env, err := resolveServiceEnv(m.dataDir(plugin), id, spec, port, proxyPort, dataDirPath)
 	if err != nil {
 		return m.crash(ctx, plugin, svc, created, fmt.Errorf("service %s: %w", id, err))
 	}
-	proc, log, err := m.spawnService(plugin, id, svc, binPath, spec.Binary.Args, port, env)
+	proc, log, err := m.spawnService(plugin, id, svc, binPath, args, port, env)
 	if err != nil {
 		return m.crash(ctx, plugin, svc, created, fmt.Errorf("service %s: %w", id, err))
 	}
@@ -758,8 +905,7 @@ func (m *Manager) reconcileComposeService(ctx context.Context, p *PluginPieces, 
 	plugin := p.Name
 	spec := p.Manifest.Services[id]
 	dataDir := m.dataDir(plugin)
-	svcDir := filepath.Join(dataDir, "services", id)
-	composePath := filepath.Join(svcDir, "compose.yml")
+	composePath := filepath.Join(dataDir, "compose.yml")
 	project := m.project(plugin)
 	svc := m.row(plugin, id)
 
@@ -773,7 +919,7 @@ func (m *Manager) reconcileComposeService(ctx context.Context, p *PluginPieces, 
 	}
 
 	// Reuse the listener across reconciles so the origin stays put.
-	prev, _ := m.healedState(plugin, id)
+	prev, _ := m.healedState(plugin)
 	proxyPort := 0
 	var created *ConsoleProxy
 	if spec.Console != nil {
@@ -798,7 +944,7 @@ func (m *Manager) reconcileComposeService(ctx context.Context, p *PluginPieces, 
 
 	env, err := resolveServiceEnv(m.dataDir(plugin), id, spec, 0, proxyPort, m.dataDirPath(plugin, id, spec))
 	if err == nil {
-		err = writeIfChanged(filepath.Join(svcDir, "compose.env"), renderEnvFile(spec, env), 0o600)
+		err = writeIfChanged(filepath.Join(dataDir, "compose.env"), renderEnvFile(spec, env), 0o600)
 	}
 	if err != nil {
 		return m.crash(ctx, plugin, svc, created, fmt.Errorf("service %s: %w", id, err))
@@ -848,12 +994,12 @@ func (m *Manager) reconcileComposeService(ctx context.Context, p *PluginPieces, 
 // spawnService starts the binary with its args and env and records it on the
 // row; the process's exit is reported from its own goroutine.
 func (m *Manager) spawnService(plugin, id string, svc *serviceRuntime, binPath string, args []string, port int, env map[string]string) (*serviceProc, *cappedLog, error) {
-	svcDir := filepath.Join(m.dataDir(plugin), "services", id)
-	log, err := openCappedLog(filepath.Join(svcDir, "service.log"))
+	dataDir := m.dataDir(plugin)
+	log, err := openCappedLog(filepath.Join(dataDir, "service.log"))
 	if err != nil {
 		return nil, nil, err
 	}
-	proc, err := startServiceProc(binPath, args, envMapToSlice(env), svcDir, log)
+	proc, err := startServiceProc(binPath, args, envMapToSlice(env), dataDir, log)
 	if err != nil {
 		_ = log.Close()
 		return nil, nil, err
@@ -921,7 +1067,14 @@ func (m *Manager) stopRow(_ context.Context, plugin, id string, svc *serviceRunt
 // finishReady is the tail of a ready reconcile: persist state, point the proxy
 // at the service, start serving once, report ready with the resolved env.
 func (m *Manager) finishReady(ctx context.Context, plugin, id string, spec *ServiceSpec, svc *serviceRuntime, port, proxyPort int, dataDirPath, volumeFrom string, env map[string]string) error {
-	if err := writeServiceState(m.dataDir(plugin), id, serviceStateFile{HostPort: port, ProxyPort: proxyPort, DataDir: dataDirPath, Image: spec.Image, KeepData: spec.KeepData, VolumeFrom: volumeFrom}); err != nil {
+	st := serviceStateFile{HostPort: port, ProxyPort: proxyPort, DataDir: dataDirPath, Image: spec.Image, KeepData: spec.KeepData, VolumeFrom: volumeFrom}
+	// The adoption witness: pid, port and start stamp are what a freshly
+	// booted Manager needs to manage this process in place.
+	if svc.proc != nil {
+		st.PID = svc.proc.pid
+		st.StartedAt = svc.proc.startedAt.Unix()
+	}
+	if err := writeServiceState(m.dataDir(plugin), st); err != nil {
 		return m.crash(ctx, plugin, svc, nil, err)
 	}
 	start := false
@@ -970,6 +1123,93 @@ func (m *Manager) crash(ctx context.Context, plugin string, svc *serviceRuntime,
 	return err
 }
 
+// argsFileArgs reads the plugin's args file (ServiceArgsFileName in the
+// plugin data dir): one arg per line, trimmed, blank lines and #-comments
+// skipped. A missing file is no args — with ArgsFile declared that is the
+// "service not wanted right now" signal the reconcile skips the spawn on.
+func (m *Manager) argsFileArgs(plugin string) ([]string, error) {
+	data, err := os.ReadFile(filepath.Join(m.dataDir(plugin), ServiceArgsFileName))
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("read args file: %w", err)
+	}
+	return argsFileLines(data), nil
+}
+
+// argsFileLines splits the args file content into arguments.
+func argsFileLines(data []byte) []string {
+	var out []string
+	for line := range strings.SplitSeq(string(data), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		out = append(out, line)
+	}
+	return out
+}
+
+// portFromArgs reports the fixed port an args list binds via --port N
+// ("--port=N" too): the health-probe port for a service that takes its
+// endpoint from its arguments instead of the injected PORT env. 0 means no
+// usable fixed port and the caller picks a free one.
+func portFromArgs(args []string) int {
+	for i, arg := range args {
+		if arg == "--port" && i+1 < len(args) {
+			return atoiPort(args[i+1])
+		}
+		if v, ok := strings.CutPrefix(arg, "--port="); ok {
+			return atoiPort(v)
+		}
+	}
+	return 0
+}
+
+func atoiPort(s string) int {
+	n, err := strconv.Atoi(strings.TrimSpace(s))
+	if err != nil || n <= 0 || n > 65535 {
+		return 0
+	}
+	return n
+}
+
+// serviceLogFallbackBytes bounds the tail read when the caller's offset sits
+// past the file's end (a rotation, or the log recreated since the last poll).
+const serviceLogFallbackBytes = 8 << 10
+
+// ServiceLogTail reads one service's service.log from offset; next is where
+// the following read should start (the file's current size). An offset past
+// the end falls back to the last serviceLogFallbackBytes so a polling module
+// keeps seeing lines after a rotation; ok is false when there is no log file
+// at all (never spawned). The log lives in the plugin data dir, so id plays
+// no part in the path — it stays in the signature because the protocol host
+// passes it through.
+func (m *Manager) ServiceLogTail(plugin, id string, offset int64) (data string, next int64, ok bool) {
+	f, err := os.Open(filepath.Join(m.dataDir(plugin), "service.log"))
+	if err != nil {
+		return "", 0, false
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return "", 0, false
+	}
+	size := fi.Size()
+	if offset < 0 {
+		offset = 0
+	}
+	if offset > size {
+		offset = max(size-serviceLogFallbackBytes, 0)
+	}
+	buf := make([]byte, size-offset)
+	if _, err := f.ReadAt(buf, offset); err != nil && err != io.EOF {
+		return "", 0, false
+	}
+	return string(buf), size, true
+}
+
 // resolveServiceEnv fills the placeholders in the service's env: secrets from
 // disk, the service's own coordinates (the port picked for this spawn, the
 // proxy port from the reused listener, the data dir). Anything else failed
@@ -978,6 +1218,9 @@ func resolveServiceEnv(secretsDir, id string, spec *ServiceSpec, port, proxyPort
 	out := make(map[string]string, len(spec.Env))
 	for key, value := range spec.Env {
 		var unresolved error
+		// ${GBOT_PLUGIN_DATA} predates the per-service dataDir variable and
+		// needs no manifest context: straight replace before the regex pass.
+		value = strings.ReplaceAll(value, "${GBOT_PLUGIN_DATA}", secretsDir)
 		resolved := manifestVarRe.ReplaceAllStringFunc(value, func(ph string) string {
 			m := manifestVarRe.FindStringSubmatch(ph)
 			if m[2] != "" { // ${secret:name}
@@ -1074,7 +1317,7 @@ func (m *Manager) stopPlugin(ctx context.Context, plugin string) {
 			if spec.Volume != nil {
 				stop.volumeFrom = substitutePluginVars(spec.Volume.From, rt.pieces.RootPath, m.dataDir(plugin), m.cacheDir(), WebProxy())
 			}
-		} else if st, ok := m.healedState(plugin, id); ok {
+		} else if st, ok := m.healedState(plugin); ok {
 			// The declaration is gone: state.json is the only witness left
 			// for keepData and the bind-mount source.
 			stop.keepData = st.KeepData
@@ -1114,7 +1357,7 @@ func (m *Manager) stopPlugin(ctx context.Context, plugin string) {
 // downService runs `compose down` when the file exists; without it there is
 // nothing compose could stop (a service that never came up has no file).
 func (m *Manager) downService(ctx context.Context, plugin, id string, keepData bool) {
-	composePath := filepath.Join(m.dataDir(plugin), "services", id, "compose.yml")
+	composePath := filepath.Join(m.dataDir(plugin), "compose.yml")
 	if _, err := os.Stat(composePath); err != nil {
 		if !os.IsNotExist(err) {
 			slog.Warn("plugins: stat compose.yml", "path", composePath, "error", err)
@@ -1219,24 +1462,15 @@ func (m *Manager) removeOrphan(ctx context.Context, plugin, project string) {
 	dataDir := m.dataDir(plugin)
 	keepData := true
 	var volumes []string
-	states, _ := filepath.Glob(filepath.Join(dataDir, "services", "*", "state.json"))
-	for _, path := range states {
-		st, err := readServiceStateFile(path)
-		if err != nil {
-			keepData = true
-			continue
-		}
-		st = dropForeignVolumeFrom(plugin, filepath.Base(filepath.Dir(path)), dataDir, st)
-		keepData = keepData && st.KeepData
+	if st, err := readServiceState(dataDir); err == nil {
+		st = dropForeignVolumeFrom(plugin, dataDir, st)
+		keepData = st.KeepData
 		if st.VolumeFrom != "" {
 			volumes = append(volumes, st.VolumeFrom)
 		}
 	}
-	for _, path := range states {
-		composePath := filepath.Join(filepath.Dir(path), "compose.yml")
-		if _, err := os.Stat(composePath); err != nil {
-			continue
-		}
+	composePath := filepath.Join(dataDir, "compose.yml")
+	if _, err := os.Stat(composePath); err == nil {
 		args := []string{"compose", "-p", project, "-f", composePath, "down"}
 		if !keepData {
 			args = append(args, "-v")
@@ -1244,7 +1478,6 @@ func (m *Manager) removeOrphan(ctx context.Context, plugin, project string) {
 		if _, stderr, err := m.runner.Run(ctx, "docker", args...); err != nil {
 			slog.Warn("plugins: orphan compose down", "plugin", plugin, "error", cmdFailure(stderr, err))
 		}
-		break
 	}
 	m.removeMatching(ctx, plugin, "containers", []string{"ps", "-aq", "--filter", "label=" + labelProject + "=" + project}, "rm", "-f")
 	m.removeMatching(ctx, plugin, "networks", []string{"network", "ls", "-q", "--filter", "label=" + labelProject + "=" + project}, "network", "rm")

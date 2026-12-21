@@ -1,0 +1,1 @@
+../../../plugins/speech/protocol.js

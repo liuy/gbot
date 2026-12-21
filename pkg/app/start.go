@@ -897,7 +897,7 @@ func Start(opts Options) (*Instance, error) {
 		if transportHub != nil {
 			wc.SetTransport(transportHub)
 		}
-		wui.RegisterPluginRoutes(wsMux, transportHub)
+		wui.RegisterPluginRoutes(wsMux, transportHub, svcMgr)
 		wui.RegisterPluginSettingsRoutes(wsMux, svcMgr.State)
 		wui.RegisterArtifactRoutes(wsMux, filepath.Join(projectDir, tool.ArtifactDirName), wc.ObserveLLM)
 		wui.RegisterSettingsRoutes(wsMux)

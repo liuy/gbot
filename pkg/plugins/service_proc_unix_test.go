@@ -5,6 +5,7 @@ package plugins
 import (
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -97,5 +98,39 @@ func TestStopProc_HardKill(t *testing.T) {
 	stopProc(p, 200*time.Millisecond) // REAL-TIME: the grace period is the thing under test
 	if got := p.exitStatus(); got != killedStatus {
 		t.Errorf("exitStatus() = %q, want %s after the grace period", got, killedStatus)
+	}
+}
+
+func TestPidRunsBinary_ResolvesSymlinkedBinPath(t *testing.T) {
+	// A compiled binary is required: /proc/exe points at the ELF itself, so a
+	// shell script would report its interpreter and never match. /bin/sleep is
+	// a stable ELF; the copy keeps the temp dir self-contained.
+	real := filepath.Join(t.TempDir(), "real-speech")
+	if b, err := os.ReadFile("/bin/sleep"); err != nil {
+		t.Fatal(err)
+	} else if err := os.WriteFile(real, b, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(t.TempDir(), "bin", "speech")
+	if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+	// /bin/sleep is a real ELF whose /proc/exe is itself; argv is the duration.
+	cmd := exec.Command(real, "5")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = cmd.Process.Kill() }()
+	// Start() returns after execve, so /proc/<pid>/exe is the real image now.
+	// The kernel's /proc exe is the resolved path; a wrapped binPath must match
+	// it or every adoption on a symlinked install silently degrades to respawn.
+	if !pidRunsBinary(cmd.Process.Pid, link) {
+		t.Fatalf("pidRunsBinary(pid, %q) = false through a symlink wrapper", link)
+	}
+	if pidRunsBinary(cmd.Process.Pid, filepath.Join(t.TempDir(), "other")) {
+		t.Error("pidRunsBinary matched an unrelated path")
 	}
 }

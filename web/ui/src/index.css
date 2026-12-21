@@ -4,6 +4,15 @@
    model-viewer tree (SVG/CSS-in-TS assets) must not influence app CSS. */
 @source not "./model-viewer";
 
+/* Plugin UI modules sit outside web/ui (repo-root plugins/) — v4's auto
+   scan does not follow the web/ui/plugins-* symlinks, so their utility
+   classes never reach the bundle. Scan the real files explicitly; browser
+   is a single-file source so its node_modules stays out. */
+@source "../plugins/apps/";
+@source "../plugins/speech/";
+@source "../plugins/terminal/";
+@source "../plugins/browser/ui.js";
+
 @custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
 
 @theme {

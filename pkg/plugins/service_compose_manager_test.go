@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -384,7 +385,7 @@ func TestServiceStateMachine_PullPathFrames(t *testing.T) {
 		}
 	}
 	proj := testProjectPrefix + "apps"
-	composePath := filepath.Join(dataDirOf("apps"), "services", "oc", "compose.yml")
+	composePath := filepath.Join(dataDirOf("apps"), "compose.yml")
 	want := [][]string{
 		{"docker info", "compose version", "image inspect"},
 		{"docker info", "compose version", "image inspect", "pull"},
@@ -450,7 +451,7 @@ func TestServiceStateMachine_ImagePresentAndReadyFrame(t *testing.T) {
 	}
 
 	// state.json is exact and the env file is what compose will read.
-	statePath := serviceStatePath(PluginDataDir("apps"), "oc")
+	statePath := serviceStatePath(PluginDataDir("apps"))
 	var persisted serviceStateFile
 	if err := json.Unmarshal(readBytes(t, statePath), &persisted); err != nil {
 		t.Fatalf("state.json: %v", err)
@@ -462,7 +463,7 @@ func TestServiceStateMachine_ImagePresentAndReadyFrame(t *testing.T) {
 	if filePerm(t, statePath) != 0o600 {
 		t.Errorf("state.json mode = %o, want 600", filePerm(t, statePath))
 	}
-	envPath := filepath.Join(dataDirOf("apps"), "services", "oc", "compose.env")
+	envPath := filepath.Join(dataDirOf("apps"), "compose.env")
 	wantEnv := fmt.Sprintf("OOMOL_CONNECT_ADMIN_TOKEN='%s'\nOOMOL_CONNECT_ORIGIN='http://127.0.0.1:%d'\nOOMOL_CONNECT_RUNTIME_TOKEN='%s'\n",
 		admin, ready.ProxyPort, strings.TrimSpace(string(readBytes(t, secretPath(PluginDataDir("apps"), "runtimeToken")))))
 	if got := string(readBytes(t, envPath)); got != wantEnv {
@@ -471,7 +472,7 @@ func TestServiceStateMachine_ImagePresentAndReadyFrame(t *testing.T) {
 	if filePerm(t, envPath) != 0o600 {
 		t.Errorf("compose.env mode = %o, want 600", filePerm(t, envPath))
 	}
-	composePath := filepath.Join(dataDirOf("apps"), "services", "oc", "compose.yml")
+	composePath := filepath.Join(dataDirOf("apps"), "compose.yml")
 	if filePerm(t, composePath) != 0o600 {
 		t.Errorf("compose.yml mode = %o, want 600", filePerm(t, composePath))
 	}
@@ -552,7 +553,7 @@ func TestServiceStateMachine_Failures(t *testing.T) {
 					t.Errorf("frame %d = %+v, want the oc service", i, fr.st)
 				}
 			}
-			if _, err := os.Stat(serviceStatePath(PluginDataDir("apps"), "oc")); !os.IsNotExist(err) {
+			if _, err := os.Stat(serviceStatePath(PluginDataDir("apps"))); !os.IsNotExist(err) {
 				t.Errorf("state.json must not be written for a crashed service")
 			}
 			// A listener created in the failed pass is closed and forgotten,
@@ -648,8 +649,8 @@ func TestComposeServiceProxyReuse(t *testing.T) {
 		t.Fatalf("Reconcile: %v", err)
 	}
 	first := requireReady(t, mgr)
-	envPath := filepath.Join(dataDirOf("apps"), "services", "oc", "compose.env")
-	statePath := serviceStatePath(PluginDataDir("apps"), "oc")
+	envPath := filepath.Join(dataDirOf("apps"), "compose.env")
+	statePath := serviceStatePath(PluginDataDir("apps"))
 	envBefore, stateBefore := readBytes(t, envPath), readBytes(t, statePath)
 	if lis.count() != 1 {
 		t.Fatalf("listen calls = %d, want 1", lis.count())
@@ -684,7 +685,7 @@ func TestComposeServiceProxyReuse_ColdStartPreferredTaken(t *testing.T) {
 	}
 	defer func() { _ = occupied.Close() }()
 	P := occupied.Addr().(*net.TCPAddr).Port
-	writeServiceStateFile(t, "apps", "oc", fmt.Sprintf(`{"hostPort":34567,"proxyPort":%d}`, P))
+	writeServiceStateFile(t, "apps", fmt.Sprintf(`{"hostPort":34567,"proxyPort":%d}`, P))
 
 	if err := mgr.Reconcile(context.Background(), pieceFromManifest(t, "apps", "", nil)); err != nil {
 		t.Fatalf("Reconcile: %v", err)
@@ -696,7 +697,7 @@ func TestComposeServiceProxyReuse_ColdStartPreferredTaken(t *testing.T) {
 	if st.ProxyPort == P || st.ProxyPort <= 0 {
 		t.Errorf("ProxyPort = %d, want a fallback other than %d", st.ProxyPort, P)
 	}
-	env := string(readBytes(t, filepath.Join(dataDirOf("apps"), "services", "oc", "compose.env")))
+	env := string(readBytes(t, filepath.Join(dataDirOf("apps"), "compose.env")))
 	if !strings.Contains(env, fmt.Sprintf("OOMOL_CONNECT_ORIGIN='http://127.0.0.1:%d'", st.ProxyPort)) {
 		t.Errorf("compose.env = %q, want the new origin (the container will be recreated once)", env)
 	}
@@ -708,7 +709,7 @@ func TestComposeServiceProxyReuse_ColdStartPreferredTaken(t *testing.T) {
 
 func writeStateAndData(t *testing.T, plugin, stateJSON string, withData bool) string {
 	t.Helper()
-	writeServiceStateFile(t, plugin, "oc", stateJSON)
+	writeServiceStateFile(t, plugin, stateJSON)
 	vol := filepath.Join(dataDirOf(plugin), "oc-data")
 	if withData {
 		if err := os.MkdirAll(vol, 0o700); err != nil {
@@ -763,19 +764,44 @@ func TestServiceOrphanSweep(t *testing.T) {
 		fake.reply("ps -a --filter label=gbot.plugin", "id2\told\toc\tgbot-plugin-test-old\n", nil)
 		fake.reply("ps -aq --filter label=com.docker.compose.project=gbot-plugin-test-old", "", nil)
 		vol := writeStateAndData(t, "old", fmt.Sprintf(`{"keepData":false,"volumeFrom":%q}`, filepath.Join(dataDirOf("old"), "oc-data")), true)
-		writePluginFixture(t, dataDirOf("old"), "services/oc", map[string]string{"compose.yml": "services: {}\n"})
+		writePluginFixture(t, dataDirOf("old"), ".", map[string]string{"compose.yml": "services: {}\n"})
 		if err := mgr.ReconcileAll(context.Background(), nil); err != nil {
 			t.Fatalf("ReconcileAll: %v", err)
 		}
 		want := []string{
 			"docker ps -a --filter label=gbot.plugin --format ",
-			"docker compose -p gbot-plugin-test-old -f " + filepath.Join(dataDirOf("old"), "services", "oc", "compose.yml") + " down -v",
+			"docker compose -p gbot-plugin-test-old -f " + filepath.Join(dataDirOf("old"), "compose.yml") + " down -v",
 			"docker ps -aq --filter label=com.docker.compose.project=gbot-plugin-test-old",
 			"docker network ls -q --filter label=com.docker.compose.project=gbot-plugin-test-old",
 		}
 		requireCallPrefixes(t, fake, want)
 		if _, err := os.Stat(vol); !os.IsNotExist(err) {
 			t.Errorf("keepData:false data still present at %s", vol)
+		}
+	})
+
+	// A foreign volumeFrom is dropped at the sweep's state read, not carried
+	// into removeVolume: the drop warning is the visible half (the volume
+	// itself survives behind removeVolume's own refusal either way).
+	t.Run("drops a foreign volumeFrom in the sweep", func(t *testing.T) {
+		fake := newFakeRunner()
+		mgr, _, _ := newManager(t, fake)
+		fake.reply("ps -a --filter label=gbot.plugin", "id2\told\toc\tgbot-plugin-test-old\n", nil)
+		outside := t.TempDir()
+		marker := filepath.Join(outside, "keep")
+		if err := os.WriteFile(marker, []byte("data"), 0o600); err != nil {
+			t.Fatalf("write marker: %v", err)
+		}
+		writeServiceStateFile(t, "old", fmt.Sprintf(`{"hostPort":1,"keepData":false,"volumeFrom":%q}`, outside))
+		buf := captureSlog(t)
+		if err := mgr.ReconcileAll(context.Background(), nil); err != nil {
+			t.Fatalf("ReconcileAll: %v", err)
+		}
+		if _, err := os.Stat(marker); err != nil {
+			t.Errorf("the out-of-tree volume was touched: %v", err)
+		}
+		if !strings.Contains(buf.String(), "outside the plugin data dir, dropping it") {
+			t.Errorf("log missing the sweep's foreign-volumeFrom drop; got:\n%s", buf.String())
 		}
 	})
 
@@ -974,7 +1000,7 @@ func TestComposeServiceStopIsIdempotent(t *testing.T) {
 			}
 			first := requireReady(t, mgr)
 			if !withCompose {
-				if err := os.Remove(filepath.Join(dataDirOf("apps"), "services", "oc", "compose.yml")); err != nil {
+				if err := os.Remove(filepath.Join(dataDirOf("apps"), "compose.yml")); err != nil {
 					t.Fatalf("remove compose.yml: %v", err)
 				}
 			}
@@ -1108,7 +1134,7 @@ func TestServiceStopRefusesOutOfTreeVolume(t *testing.T) {
 	mgr.mu.Lock()
 	mgr.managed["apps"].pieces = nil
 	mgr.mu.Unlock()
-	writeServiceStateFile(t, "apps", "oc", fmt.Sprintf(`{"hostPort":34567,"keepData":false,"volumeFrom":%q}`, outside))
+	writeServiceStateFile(t, "apps", fmt.Sprintf(`{"hostPort":34567,"keepData":false,"volumeFrom":%q}`, outside))
 	buf := captureSlog(t)
 	if err := mgr.Stop(context.Background(), "apps"); err != nil {
 		t.Fatalf("Stop: %v", err)
@@ -1261,7 +1287,7 @@ func TestComposeServiceNoConsoleHasNoProxy(t *testing.T) {
 		t.Errorf("listen calls = %d, want none without a console", lis.count())
 	}
 	var persisted serviceStateFile
-	if err := json.Unmarshal(readBytes(t, serviceStatePath(PluginDataDir("apps"), "oc")), &persisted); err != nil {
+	if err := json.Unmarshal(readBytes(t, serviceStatePath(PluginDataDir("apps"))), &persisted); err != nil {
 		t.Fatalf("state.json: %v", err)
 	}
 	if persisted.ProxyPort != 0 {
@@ -1293,21 +1319,19 @@ func TestComposeServiceComposeFileWriteFailureCrashes(t *testing.T) {
 	if _, _, err := mgr.runner.Run(context.Background(), "docker", "info", "--format", "{{.ServerVersion}}"); err != nil {
 		t.Fatalf("precondition: the fake must answer docker info: %v", err)
 	}
-	svcDir := filepath.Join(dataDirOf("apps"), "services", "oc")
-	if err := os.MkdirAll(svcDir, 0o700); err != nil {
-		t.Fatalf("mkdir svc dir: %v", err)
+	composePath := filepath.Join(dataDirOf("apps"), "compose.yml")
+	// A directory sitting on the path makes the atomic write's rename fail;
+	// nothing the reconcile does earlier touches that path.
+	if err := os.MkdirAll(composePath, 0o700); err != nil {
+		t.Fatalf("mkdir compose path: %v", err)
 	}
-	if err := os.Chmod(svcDir, 0o500); err != nil {
-		t.Fatalf("chmod svc dir: %v", err)
-	}
-	t.Cleanup(func() { _ = os.Chmod(svcDir, 0o700) })
 	err := mgr.Reconcile(context.Background(), pieceFromManifest(t, "apps", "", nil))
 	if err == nil || !strings.Contains(err.Error(), "service oc:") {
 		t.Fatalf("Reconcile = %v, want the compose.yml write failure", err)
 	}
 	// The write error stays unwrappable: the caller classifies it by cause.
-	if !errors.Is(err, os.ErrPermission) {
-		t.Errorf("Reconcile = %v, want the permission error unwrappable", err)
+	if !errors.Is(err, syscall.EEXIST) {
+		t.Errorf("Reconcile = %v, want the cause unwrappable", err)
 	}
 	if got := rec.states(); !reflect.DeepEqual(got, []string{stateCrashed}) {
 		t.Errorf("frames = %v, want exactly [crashed]", got)

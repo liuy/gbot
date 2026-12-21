@@ -43,17 +43,21 @@ var discoverPluginsFn = plugins.DiscoverPlugins
 //	GET /plugins/icon?src=…                → an http(s) icon mirrored same-origin through the disk cache
 //	GET  /api/plugins/apps/runtimes        → the apps connector's install state (see plugins_runtime.go)
 //	POST /api/plugins/apps/runtimes/install → start the on-demand connector install
+//	PUT /api/plugins/{name}/config         → write the plugin's private config.json (see plugins_config_route.go)
 //
 // Both re-scan the plugin dir per request so a manual plugin reload needs no
 // daemon restart. Only plugins declaring service processes are listed; the
-// running bit comes from the transport hub (process up AND wired).
-func RegisterPluginRoutes(mux *http.ServeMux, hub *transport.Hub) {
+// running bit comes from the transport hub (process up AND wired). services
+// carries the Manager calls the config PUT uses to apply an argsFile
+// service's config (Restart/StopService); nil is allowed and skips them.
+func RegisterPluginRoutes(mux *http.ServeMux, hub *transport.Hub, services ServiceControl) {
 	mux.HandleFunc("GET /api/plugins", servePluginList(hub))
 	mux.HandleFunc("GET /plugins/{name}/ui", servePluginUI)
 	mux.HandleFunc("GET /plugins/{name}/assets/{path...}", servePluginAsset)
 	mux.HandleFunc("GET /plugins/icon", serveIcon)
 	mux.HandleFunc("GET /api/plugins/apps/runtimes", serveAppsRuntime)
 	mux.HandleFunc("POST /api/plugins/apps/runtimes/install", serveAppsRuntimeInstall)
+	mux.HandleFunc("PUT /api/plugins/{name}/config", servePluginConfigPut(services))
 }
 
 func servePluginList(hub *transport.Hub) http.HandlerFunc {

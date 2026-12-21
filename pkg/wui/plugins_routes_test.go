@@ -80,7 +80,7 @@ func setupPluginFixture(t *testing.T) *httptest.Server {
 	}
 
 	mux := http.NewServeMux()
-	RegisterPluginRoutes(mux, nil)
+	RegisterPluginRoutes(mux, nil, nil)
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 	return srv
@@ -385,7 +385,7 @@ func TestPluginListDiscoveryFailure(t *testing.T) {
 	t.Cleanup(func() { discoverPluginsFn = old })
 
 	mux := http.NewServeMux()
-	RegisterPluginRoutes(mux, nil)
+	RegisterPluginRoutes(mux, nil, nil)
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 
@@ -453,7 +453,7 @@ func TestPluginRoutesWriteFailureLogsAndSurvives(t *testing.T) {
 	rec := mutCCaptureSlog(t)
 
 	mux := http.NewServeMux()
-	RegisterPluginRoutes(mux, nil)
+	RegisterPluginRoutes(mux, nil, nil)
 
 	// servePluginList: Encode fails → warn, no panic.
 	w1 := &failWriterRecorder{ResponseRecorder: httptest.NewRecorder()}

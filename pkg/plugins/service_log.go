@@ -15,7 +15,10 @@ const serviceLogTailBytes = 400
 
 // cappedLog is one service's stdout+stderr sink: appends to path, rotates to
 // path+".1" (one previous generation) at max bytes, and never fails a write
-// once open — a failed copy would fill the child's pipe and block it.
+// once open. The spawn hands the file descriptor itself to the child, so the
+// child's output survives the daemon that spawned it; that also means the cap
+// only bounds writers through this type, not the child — a serve adopted by a
+// later daemon can pass max bytes until its next spawn.
 type cappedLog struct {
 	mu   sync.Mutex
 	path string
@@ -35,6 +38,15 @@ func openCappedLog(path string) (*cappedLog, error) {
 		return nil, fmt.Errorf("plugins: size service log %s: %w", path, err)
 	}
 	return &cappedLog{path: path, max: serviceLogMaxBytes, f: f, n: fi.Size()}, nil
+}
+
+// file is the descriptor startServiceProc wires into the child. Locking
+// because Close runs on the Wait goroutine while everything else happens on
+// the drain.
+func (l *cappedLog) file() *os.File {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.f
 }
 
 func (l *cappedLog) Write(p []byte) (int, error) {

@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net"
 	"net/http"
 	"os"
@@ -54,6 +55,9 @@ type ProtocolRunner struct {
 	// serviceStateFn backs host.serviceState. Set after load by the app
 	// wiring (it needs the runners first) and read on the loop, hence under mu.
 	serviceStateFn func(plugin, id string) (ServiceState, bool)
+
+	// serviceLogTailFn backs host.serviceLogTail, wired like serviceStateFn.
+	serviceLogTailFn func(plugin, id string, offset int64) (string, int64, bool)
 
 	mu    sync.Mutex
 	conns map[*hostConn]struct{}
@@ -379,6 +383,21 @@ func (r *ProtocolRunner) registerGlobals(vm *goja.Runtime, config map[string]any
 	// panics), hence the discard like the channel/conn setters above.
 	_ = hostObj.Set("config", vm.ToValue(config))
 
+	// dataDir: the plugin's private data directory. A string snapshot taken
+	// at load, not a function — PluginDataDir resolves HOME synchronously,
+	// which the load path may do (the reload re-runs it on every plugin
+	// change, so the value never goes stale past a reload).
+	_ = hostObj.Set("dataDir", PluginDataDir(r.Plugin))
+
+	// bin(name) → path|null: where a managed binary lives (~/.gbot/bin),
+	// without launching it — a module must be able to say "not installed"
+	// before it promises anything. See host_paths.go.
+	_ = hostObj.Set("bin", r.hostBin)
+
+	// procRSS(pid) → bytes|null: the resident set of a pid, read on demand
+	// (never polled from here). See host_paths.go.
+	_ = hostObj.Set("procRSS", r.hostProcRSS)
+
 	// serviceState(id) → the managed service's last reported state as a
 	// plain object (json tag names), or null when unwired or unknown. The
 	// module re-reads it on every status instead of a load-time snapshot:
@@ -386,6 +405,24 @@ func (r *ProtocolRunner) registerGlobals(vm *goja.Runtime, config map[string]any
 	// fail on the fresh host object (same as config above).
 	_ = hostObj.Set("serviceState", func(call goja.FunctionCall) goja.Value {
 		return r.serviceState(call.Argument(0).String())
+	})
+
+	// serviceLogTail(id, offset) → {data, nextOffset}|null: the managed
+	// service's log content from offset — the Monitor's data source, read
+	// incrementally so a poll never re-parses lines it already saw. A bad
+	// offset type throws like procRSS: a module passing it has a bug its
+	// author should see.
+	_ = hostObj.Set("serviceLogTail", func(call goja.FunctionCall) goja.Value {
+		id := call.Argument(0).String()
+		offV := call.Argument(1)
+		if t := jsTypeOf(offV); t != "number" {
+			panic(r.vm.NewTypeError("serviceLogTail: offset must be a non-negative integer, got " + t))
+		}
+		f := offV.ToFloat()
+		if f != math.Trunc(f) || f < 0 || f > math.MaxInt64 {
+			panic(r.vm.NewTypeError("serviceLogTail: offset must be a non-negative integer, got " + fmt.Sprintf("%g", f)))
+		}
+		return r.serviceLogTail(id, int64(f))
 	})
 
 	if err := vm.Set("host", hostObj); err != nil {

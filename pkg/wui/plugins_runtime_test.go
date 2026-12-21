@@ -32,7 +32,7 @@ func setupRuntimeFixture(t *testing.T) *httptest.Server {
 	t.Cleanup(func() { appsRuntime = oldInst })
 	appsRuntime = nil
 	mux := http.NewServeMux()
-	RegisterPluginRoutes(mux, nil)
+	RegisterPluginRoutes(mux, nil, nil)
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 	return srv

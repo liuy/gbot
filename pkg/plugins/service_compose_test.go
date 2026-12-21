@@ -23,7 +23,7 @@ services:
         user: "1000:1000"
         restart: unless-stopped
         env_file:
-            - /home/u/.gbot/plugins/data/apps/services/oc/compose.env
+            - /home/u/.gbot/plugins/data/apps/compose.env
         ports:
             - 127.0.0.1::3000
         volumes:
@@ -87,7 +87,7 @@ func TestRenderCompose_D1Shape(t *testing.T) {
 	if svc.User != "1000:1000" || svc.Restart != "unless-stopped" || svc.ContainerName != "gbot-plugin-test-apps-oc" {
 		t.Errorf("user/restart/container_name = %q/%q/%q", svc.User, svc.Restart, svc.ContainerName)
 	}
-	if want := []string{filepath.Join(dataDir, "services", "oc", "compose.env")}; !reflect.DeepEqual(svc.EnvFile, want) {
+	if want := []string{filepath.Join(dataDir, "compose.env")}; !reflect.DeepEqual(svc.EnvFile, want) {
 		t.Errorf("EnvFile = %v, want %v", svc.EnvFile, want)
 	}
 	if want := []string{"127.0.0.1::3000"}; !reflect.DeepEqual(svc.Ports, want) {

@@ -34,7 +34,18 @@ func main() {
 	}
 	mode := flag.String("mode", "ok", "ok|exit|hang|unhealthy|slow|gate|flip|stubborn")
 	gate := flag.String("gate", "", "gate/flip modes key their verdict on this file's existence")
+	// The log-continuity tests need output written AFTER the spawning daemon
+	// is gone, and the only writes then are the requests the next daemon
+	// itself makes — so each request can add its line to service.log.
+	logRequests := flag.Bool("log-requests", false, "write one stdout line per request")
+	// The fixed-port vocabulary: an argsFile service takes its endpoint from
+	// --port in its arguments (the Manager probes exactly that port), so the
+	// fake must honor it like the real speech binary does.
+	portFlag := flag.String("port", "", "bind this port instead of the PORT env")
 	flag.Parse()
+	if *portFlag != "" {
+		port = *portFlag
+	}
 
 	switch *mode {
 	case "exit":
@@ -108,6 +119,11 @@ func main() {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
+		if *logRequests {
+			// Printed before the response: a probe whose 200 the Manager saw
+			// has always already added its line to the output stream.
+			fmt.Println("fakesvc health " + time.Now().Format("15:04:05.000000"))
+		}
 		unhealthy := false
 		switch *mode {
 		case "unhealthy":
