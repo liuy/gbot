@@ -457,12 +457,32 @@ func TestSttRollingReleaseCancelsInflight(t *testing.T) {
 	}
 }
 
+// syncLogBuffer is a bytes.Buffer safe against the session goroutines that
+// slog uses as writers: the test reads the captured text while the server
+// side may still be logging.
+type syncLogBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (l *syncLogBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.Write(p)
+}
+
+func (l *syncLogBuffer) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.String()
+}
+
 // TestSttRollingWarningLogged: the server's degradation announcement (a VAD
 // the server cannot honor) lands in the log — silence there reads as health.
 func TestSttRollingWarningLogged(t *testing.T) {
-	var buf bytes.Buffer
+	var logBuf syncLogBuffer
 	old := slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logBuf, nil)))
 	t.Cleanup(func() { slog.SetDefault(old) })
 
 	f := newRbFakeUpstream(t, []string{"读数", "读数"})
@@ -473,8 +493,8 @@ func TestSttRollingWarningLogged(t *testing.T) {
 	sttSendJSON(t, ws, rbStopMsg{Type: "stop"})
 	f.waitPosts(t, 2)
 	rbExpectDone(t, ws, "读数")
-	if !strings.Contains(buf.String(), "no detection model is loaded") {
-		t.Fatalf("X-Speech-Warning never logged: %q", buf.String())
+	if !strings.Contains(logBuf.String(), "no detection model is loaded") {
+		t.Fatalf("X-Speech-Warning never logged: %q", logBuf.String())
 	}
 }
 
