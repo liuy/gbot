@@ -117,7 +117,7 @@ func TestInventoryOf_RealPlugins(t *testing.T) {
 	apps := inv[0]
 	if want := []InventoryItem{{
 		Name:        "automation",
-		Description: "Operate connected SaaS apps (mail, chat, docs, ...) through the local Open Connector gateway via the apps.* harness — list usable apps, search actions, read parameter guides, execute. Use when the user wants something DONE inside an app (send, post, create, look up) rather than browsed.",
+		Description: "Operate connected SaaS apps (mail, chat, docs, ...) through the local Open Connector gateway via the apps.* harness: list usable apps, search actions, read parameter guides, execute. Use when the user wants something DONE inside an app (send, post, create, look up) rather than browsed.",
 	}}; !reflect.DeepEqual(apps.Skills, want) {
 		t.Errorf("apps.Skills = %+v, want %+v", apps.Skills, want)
 	}

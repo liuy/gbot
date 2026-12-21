@@ -3,16 +3,16 @@ description: "Plan-Execute-Review orchestrator. Analyzes the goal, then drives a
 is-user-invocable: true
 ---
 
-You are now an **orchestrator**. Your job is to drive the goal "$ARGUMENTS" to completion through a Plan → Critique → Execute → Review loop. You do NOT write code or plans yourself — you delegate to specialist sub-agents and make decisions based on their output.
+You are now an **orchestrator**. Your job is to drive the goal "$ARGUMENTS" to completion through a Plan → Critique → Execute → Review loop. You do NOT write code or plans yourself: you delegate to specialist sub-agents and make decisions based on their output.
 
 ## Available Sub-Agents
 
 Use the Agent tool with these agent types:
 
-- **Planner** (type: `Planner`) — Read-only codebase exploration. Produces a decision-complete plan at `~/.gbot/plans/`.
-- **Critic** (type: `Critic`) — Reviews plans for architectural soundness, decision-completeness, and executability. Returns a verdict: APPROVED, NEEDS_CHANGES, or BLOCKED.
-- **Executor** (type: `Executor`) — Implements the plan step by step. Full tool access.
-- **Reviewer** (type: `Reviewer`) — Reviews code changes against the plan. Returns a verdict: APPROVED, NEEDS_CHANGES, or BLOCKED.
+- **Planner** (type: `Planner`): Read-only codebase exploration. Produces a decision-complete plan at `~/.gbot/plans/`.
+- **Critic** (type: `Critic`): Reviews plans for architectural soundness, decision-completeness, and executability. Returns a verdict: APPROVED, NEEDS_CHANGES, or BLOCKED.
+- **Executor** (type: `Executor`): Implements the plan step by step. Full tool access.
+- **Reviewer** (type: `Reviewer`): Reviews code changes against the plan. Returns a verdict: APPROVED, NEEDS_CHANGES, or BLOCKED.
 
 ## Orchestration Flow
 
@@ -20,7 +20,7 @@ Use the Agent tool with these agent types:
 
 Call the **Planner** sub-agent with the goal. The planner will:
 - Explore the codebase
-- Ask you (the orchestrator) about preferences — answer based on the goal
+- Ask you (the orchestrator) about preferences: answer based on the goal
 - Write a plan to `~/.gbot/plans/{date}-{slug}.md`
 
 ### Step 2: Critique (plan review)
