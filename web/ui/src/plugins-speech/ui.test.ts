@@ -212,14 +212,14 @@ function modelRow(m: Mounted, name: string): HTMLElement {
   if (!row) throw new Error('no model row ' + name)
   return row
 }
-const badgeOf = (row: HTMLElement): HTMLElement => row.children[3] as HTMLElement
+const badgeOf = (row: HTMLElement): HTMLElement => row.children[2] as HTMLElement
 
 // The monitor's three cards, in order (an error row would sit before them).
 function monCards(m: Mounted): HTMLElement[] {
   return Array.from(m.monBody.children).filter((c) => c.classList.contains('rounded-xl')) as HTMLElement[]
 }
 
-// The four-row card's values: Model, Device, Uptime, Memory.
+// The card's value column: Model, Device, Uptime.
 function monRowValues(m: Mounted): string[] {
   return Array.from(monCards(m)[0].children).map((r) => (r.children[1] as HTMLElement).textContent || '')
 }
@@ -269,12 +269,12 @@ describe('speech card', () => {
     expect(badgeOf(modelRow(m, 'qwen3-asr-1.7b')).textContent).toBe('Serving')
     expect(badgeOf(modelRow(m, 'reazonspeech-v2')).textContent).toBe('Download')
     // 840000000 / 1e9 = 0.84; a 2^30 base would render 0.78 here.
-    expect((modelRow(m, 'qwen3-asr-0.6b').children[2] as HTMLElement).textContent).toBe('0.84 GB')
+    expect((modelRow(m, 'qwen3-asr-0.6b').children[1] as HTMLElement).textContent).toBe('0.84 GB')
     // The synthesis tab carries its own rows and counts.
     ;(m.chipRow.children[1] as HTMLElement).click()
     expect(m.chipRow.children[1].textContent).toBe('Synthesis 2')
-    expect((modelRow(m, 'qwen3-tts-0.6b').children[2] as HTMLElement).textContent).toBe('1.21 GB')
-    expect((modelRow(m, 'irodori-tts').children[2] as HTMLElement).textContent).toBe('—')
+    expect((modelRow(m, 'qwen3-tts-0.6b').children[1] as HTMLElement).textContent).toBe('1.21 GB')
+    expect((modelRow(m, 'irodori-tts').children[1] as HTMLElement).textContent).toBe('—')
   })
 
   it('backends without a device are disabled; the Device row needs 2+ devices', async () => {
@@ -365,6 +365,23 @@ describe('speech card', () => {
     await tick()
     expect((globalThis as { fetch: Mock }).fetch).not.toHaveBeenCalled()
     expect(sentFrames(m)).toEqual([{ type: 'init' }])
+  })
+
+  it('a failed pull names its loss in the badge title', async () => {
+    const m = await mountCard()
+    await feed(m, stateFrame())
+    await feed(m, { type: 'pullDone', model: 'qwen3-asr-0.6b', ok: false, error: ['speech: catalog has no nemotron-3.5-transcribe'] })
+    const b = badgeOf(modelRow(m, 'qwen3-asr-0.6b'))
+    expect(b.textContent).toBe('Failed')
+    expect(b.title).toContain('no nemotron-3.5-transcribe')
+  })
+
+  it('the HF endpoint row shows the probe result without the scheme', async () => {
+    const m = await mountCard()
+    await feed(m, stateFrame({ hfEndpoint: 'https://hf-mirror.com' }))
+    const key = Array.from(m.pgCfg.querySelectorAll('span')).find((s) => s.textContent === 'HF Endpoint')
+    expect(key).toBeTruthy()
+    expect(key!.nextElementSibling!.textContent).toBe('hf-mirror.com')
   })
 
   it('a downloaded synthesis row neither PUTs nor pulls', async () => {

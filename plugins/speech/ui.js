@@ -69,7 +69,8 @@ function badgeOf(m, config, pulls, failedPulls, servePhase) {
     return { cls: 'text-blue bg-blue/10 border-blue/40 min-w-[118px] text-center tabular-nums', text: p.pct + '%' + (p.rate ? ' · ' + p.rate : '') }
   }
   if (failedPulls[m.name]) {
-    return { cls: 'text-red bg-red/10 border-red/40 ' + W, text: 'Failed' }
+    const e = failedPulls[m.name]
+    return { cls: 'text-red bg-red/10 border-red/40 ' + W, text: 'Failed', title: typeof e === 'string' ? e : '' }
   }
   if (m.downloaded) {
     return { cls: 'text-t2 bg-ink3 border-transparent ' + W, text: 'Ready' }
@@ -410,15 +411,14 @@ export function mount(container, ctx) {
       )
       const name = el('span', 'font-mono text-[12px] flex-1 min-w-0 truncate')
       name.textContent = m.name
-      const desc = el('span', 'text-t3 text-[11px] flex-1 min-w-0 truncate hidden')
-      desc.textContent = m.desc || ''
       if (m.desc) row.title = m.name + ' — ' + m.desc
       const size = el('span', 'font-mono text-[11px] text-t3 w-[62px] text-right flex-none')
       size.textContent = typeof m.sizeBytes === 'number' ? fmtGB(m.sizeBytes) : '—'
       const badge = badgeOf(m, config, pulls, failedPulls, serve.phase)
       const b = el('span', 'text-[10px] px-1.5 py-px rounded-lg flex-none border ' + badge.cls)
       b.textContent = badge.text
-      row.append(name, desc, size, b)
+      if (badge.title) b.title = badge.title
+      row.append(name, size, b)
       row.addEventListener('click', () => onModelRow(m))
       mlist.append(row)
     }
@@ -640,7 +640,10 @@ export function mount(container, ctx) {
           delete failedPulls[msg.model]
           if (Array.isArray(msg.models)) models = msg.models
         } else {
-          failedPulls[msg.model] = true
+          // The tail rides in the badge's title: "Failed" alone sends the
+          // user to the daemon log, which the card exists to spare them.
+          const e = msg.error
+          failedPulls[msg.model] = Array.isArray(e) ? e.join('\n') : e || true
         }
       }
       renderModels()

@@ -161,7 +161,11 @@ function makeHost(
       // and always fails fast, so business spawn assertions stay clean.
       if (spawnOpts.cmd === 'curl') {
         const probe = makeProc(++pidSeq)
-        probe.exitedCode = opts.probeOk ? 0 : 1
+        // probeOk: only the official endpoint answers. With both answering
+        // on the same millisecond the tie is ordered by microtask scheduling,
+        // which a loaded runner flips - not a race this pin can own.
+        const official = ((spawnOpts.args ?? []) as string[])[3]?.includes('huggingface.co') ?? false
+        probe.exitedCode = opts.probeOk && official ? 0 : 1
         return Promise.resolve(probe)
       }
       host.spawnLog.push(spawnOpts)
@@ -226,10 +230,18 @@ describe('speech protocol bridge', () => {
     delete (globalThis as Record<string, unknown>).host
   })
 
-  it('the mirror probe publishes its winner as the process HF_ENDPOINT', async () => {
+  it('a reachable official endpoint is published as the process HF_ENDPOINT', async () => {
     const host = await load({ model: 'qwen3-asr-0.6b' }, { probeOk: true })
     await flush(6)
     expect(host.setenv).toHaveBeenCalledWith('HF_ENDPOINT', 'https://huggingface.co')
+  })
+  it('a pull with no speech binary reports the loss instead of hanging at 0%', async () => {
+    const host = await load({ model: 'qwen3-asr-0.6b' })
+    host.bin.mockReturnValueOnce(null) // the binary vanished since boot
+    host.onMessage!(JSON.stringify({ type: 'pull', model: 'nemotron-3.5-transcribe' }))
+    await flush(4)
+    const done = host.chLog.map((s) => JSON.parse(s) as Record<string, unknown>).find((r) => r.type === 'pullDone')
+    expect(done).toMatchObject({ model: 'nemotron-3.5-transcribe', ok: false, error: 'the speech binary is missing' })
   })
   it('a probe where nothing answers publishes no endpoint at all', async () => {
     // The default curl mock fails both endpoints: the winner stays unset and

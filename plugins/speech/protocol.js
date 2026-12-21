@@ -401,7 +401,12 @@ function queryModels() {
 function startPull(name) {
   if (pulls[name]) return
   var bin = host.bin('speech')
-  if (!bin) return
+  if (!bin) {
+    // An optimistic 0% badge with no process behind it hangs forever; the
+    // done frame clears it and names the loss instead.
+    reply({ type: 'pullDone', model: name, ok: false, error: 'the speech binary is missing' })
+    return
+  }
   pulls[name] = { pct: 0, rate: '' }
   host.spawn({ cmd: bin, args: ['pull', name], env: modelSpawnEnv().env }).then(
     function (h) {
