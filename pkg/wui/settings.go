@@ -93,6 +93,12 @@ func handleGetProviders(w http.ResponseWriter, r *http.Request) {
 	var sttDef *settingsDefault
 	if p, m, err := cfg.ResolveSTT(); err == nil {
 		sttDef = &settingsDefault{Provider: p.Name, Model: m}
+		// The card shows the configured choice, not the wire resolution: an
+		// "auto" default resolves to an empty model for the rolling client,
+		// but the user picked provider/auto and the row must say so.
+		if strings.HasSuffix(cfg.STT.Default, "/auto") {
+			sttDef.Model = "auto"
+		}
 	}
 	var ttsDef *settingsDefault
 	if p, m, err := cfg.ResolveTTS(); err == nil {
