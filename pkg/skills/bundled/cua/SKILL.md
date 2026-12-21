@@ -1,6 +1,6 @@
 ---
 name: cua
-description: Desktop automation from Repl calls via the native `cua` global — drive apps, windows, keyboard, mouse and vision on the local machine or a remote daemon.
+description: Desktop automation from Repl calls via the native `cua` global: drive apps, windows, keyboard, mouse and vision on the local machine or a remote daemon.
 ---
 # Desktop Control
 

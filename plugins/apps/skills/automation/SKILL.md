@@ -1,6 +1,6 @@
 ---
 name: automation
-description: Operate connected SaaS apps (mail, chat, docs, ...) through the local Open Connector gateway via the apps.* harness — list usable apps, search actions, read parameter guides, execute. Use when the user wants something DONE inside an app (send, post, create, look up) rather than browsed.
+description: Operate connected SaaS apps (mail, chat, docs, ...) through the local Open Connector gateway via the apps.* harness: list usable apps, search actions, read parameter guides, execute. Use when the user wants something DONE inside an app (send, post, create, look up) rather than browsed.
 ---
 
 # Connected Apps (Open Connector)

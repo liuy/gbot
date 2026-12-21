@@ -1,6 +1,6 @@
 ---
 name: automation
-description: Browser structured-operation discipline — AX snapshot first, ref-based targeting, code-orchestrated loops. Attach modes: references/env-setup.md; edge-case rules: references/rules.md
+description: Browser structured-operation discipline: AX snapshot first, ref-based targeting, code-orchestrated loops. Attach modes: references/env-setup.md; edge-case rules: references/rules.md
 ---
 
 # Browser Automation
