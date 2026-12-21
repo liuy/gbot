@@ -18,6 +18,7 @@ interface FakeProc {
   killed: boolean
   dataCb: ((b: Buffer) => void) | null
   exitCb: ((code: number) => void) | null
+  exitedCode: number | null
   onData: (cb: (b: Buffer) => void) => void
   onExit: (cb: (code: number) => void) => void
   kill: () => void
@@ -95,10 +96,18 @@ function makeProc(pid: number): FakeProc {
     killed: false,
     dataCb: null,
     exitCb: null,
+    exitedCode: null,
     onData: (cb) => {
       proc.dataCb = cb
     },
     onExit: (cb) => {
+      // The real host.onExit delivers at once for an already-exited proc;
+      // a preset exitedCode makes the registration itself the exit event,
+      // with no timers to race the test's flush window.
+      if (proc.exitedCode !== null) {
+        cb(proc.exitedCode)
+        return
+      }
       proc.exitCb = cb
     },
     kill: () => {
@@ -152,9 +161,7 @@ function makeHost(
       // and always fails fast, so business spawn assertions stay clean.
       if (spawnOpts.cmd === 'curl') {
         const probe = makeProc(++pidSeq)
-        // The module registers onExit inside the spawn .then, so the exit
-        // signal must wait one tick for that registration to land.
-        setTimeout(() => probe.exitCb?.(opts.probeOk ? 0 : 1), 0)
+        probe.exitedCode = opts.probeOk ? 0 : 1
         return Promise.resolve(probe)
       }
       host.spawnLog.push(spawnOpts)
@@ -568,9 +575,13 @@ describe('speech protocol bridge', () => {
       const proc = host.procs[0]
       feed(proc, 'Fetching qwen3-asr-1.7b, qwen3-asr-1.7b-q8_0.gguf (2.18 GB), from https://huggingface.co/Qwen\n')
       feed(proc, '    5 MB of 39 MB, 12%, 1.2 MB/s\n')
+      // A Windows CRT in text mode ships every line with a trailing \r; the
+      // reader strips it, so the same shape parses on both platforms.
+      feed(proc, '   21 MB of 39 MB, 54%, 3.3 MB/s\r\n')
       feed(proc, '   37 MB of 39 MB, 95%, 5.8 MB/s\n')
       expect(repliesOf(host, 'pullProgress')).toEqual([
         { type: 'pullProgress', model: 'qwen3-asr-1.7b', pct: 12, rate: '1.2 MB/s' },
+        { type: 'pullProgress', model: 'qwen3-asr-1.7b', pct: 54, rate: '3.3 MB/s' },
         { type: 'pullProgress', model: 'qwen3-asr-1.7b', pct: 95, rate: '5.8 MB/s' },
       ])
       proc.exitCb(0)

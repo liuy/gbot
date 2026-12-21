@@ -225,6 +225,8 @@ function pollLog() {
   while ((i = tailBuf.indexOf('\n')) >= 0) {
     var line = tailBuf.slice(0, i)
     tailBuf = tailBuf.slice(i + 1)
+    // Windows CRT text mode: the serve writes \r\n into the log.
+    if (line.charCodeAt(line.length - 1) === 13) line = line.slice(0, -1)
     handleServeLine(line)
   }
 }
@@ -413,6 +415,9 @@ function startPull(name) {
         while ((i = buf.indexOf('\n')) >= 0) {
           var line = buf.slice(0, i)
           buf = buf.slice(i + 1)
+          // A Windows CRT in text mode turns the exe's \n into \r\n; the
+          // line readers below match line ends exactly, so drop the \r.
+          if (line.charCodeAt(line.length - 1) === 13) line = line.slice(0, -1)
           var m = PROG.exec(line)
           if (m) {
             pulls[name] = { pct: Number(m[5]), rate: m[6] }

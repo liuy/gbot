@@ -139,6 +139,7 @@ func TestPluginConfigPutArgsDefaults(t *testing.T) {
 		t.Fatalf("control calls = %v, want [restart speech/speech]", calls)
 	}
 }
+
 // The settings' stt entry carries the display form (Qwen3-ASR-1.7B) while the
 // args file must carry the catalog's lower-case name — a display-form line
 // aborts the serve at startup (real incident), so the route normalizes it.

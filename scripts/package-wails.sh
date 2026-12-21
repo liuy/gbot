@@ -149,6 +149,14 @@ cp -r "${ROOT}/plugins/apps" "${STAGING}/plugins/apps"
 cp -r "${ROOT}/plugins/terminal" "${STAGING}/plugins/terminal"
 cp -r "${ROOT}/plugins/speech" "${STAGING}/plugins/speech"
 cp -r "${ROOT}/plugins/browser" "${STAGING}/plugins/browser"
+# The Windows speech backend is built out-of-tree (MinGW cross today, a CI
+# job eventually); the speech plugin's Manager resolves it from ~/.gbot/bin.
+SPEECH_WIN_EXE="${SPEECH_WIN_EXE:-$HOME/apps/voice-demo/speech.cpp/build-win/speech.exe}"
+if [ -f "${SPEECH_WIN_EXE}" ]; then
+    cp "${SPEECH_WIN_EXE}" "${STAGING}/homebin/speech.exe"
+else
+    echo "NOTE: speech.exe not built (${SPEECH_WIN_EXE}) - the speech card installs without its backend" >&2
+fi
 # Symlinks makensis would follow (and resolve to the build host's paths).
 rm -rf "${STAGING}/plugins/browser/node_modules/.bin"
 
@@ -156,6 +164,7 @@ rm -rf "${STAGING}/plugins/browser/node_modules/.bin"
 echo "Verifying bundle contents..."
 for f in homebin/gbot.exe git/bin/bash.exe git/bin/git.exe git/usr/bin/ls.exe git/mingw64/bin/git.exe \
     homebin/node.exe homebin/npm homebin/npm.cmd homebin/npx homebin/npx.cmd homebin/LICENSE homebin/rg.exe \
+    homebin/speech.exe \
     plugins/apps/plugin.json plugins/terminal/plugin.json plugins/speech/plugin.json plugins/browser/plugin.json \
     plugins/browser/node_modules/@playwright/mcp/cli.js; do
     [ -f "${STAGING}/${f}" ] || { echo "ERROR: missing ${f}" >&2; exit 1; }
@@ -181,7 +190,7 @@ makensis -V2 -DOC_VERSION="${OC_VERSION}" -DOC_NAME="${OC_NAME}" "${ROOT}/script
 # (LICENSE, NOTICE) under node_modules fails the count by thousands.
 echo "Checking installer contents..."
 ENTRIES="$(7z l "${DIST}/gbot.exe" | awk '/ [0-9]+ files?$/ {print $(NF-1)}' | tail -1)"
-STAGED="$(find "${STAGING}"/{homebin,git/bin,git/usr,git/mingw64,git/etc,plugins/apps,plugins/terminal,plugins/browser} -type f | wc -l)"
+STAGED="$(find "${STAGING}"/{homebin,git/bin,git/usr,git/mingw64,git/etc,plugins/apps,plugins/terminal,plugins/speech,plugins/browser} -type f | wc -l)"
 if [ "${ENTRIES}" -ne $((STAGED + 1)) ]; then
     echo "ERROR: installer lists ${ENTRIES} files, want ${STAGED} staged + 1 (EnVar.dll)" >&2
     exit 1
