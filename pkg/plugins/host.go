@@ -398,6 +398,31 @@ func (r *ProtocolRunner) registerGlobals(vm *goja.Runtime, config map[string]any
 	// (never polled from here). See host_paths.go.
 	_ = hostObj.Set("procRSS", r.hostProcRSS)
 
+	// setenv(name, value): sets the daemon's own process environment, so
+	// every later child spawn (the Manager's included — its env is
+	// mergeEnv(os.Environ(), manifest)) inherits the value. This is how a
+	// plugin's load-time probe (the speech card's HF mirror race) reaches
+	// processes it does not spawn itself: the serve fetches models inside
+	// its own process, and honor HF_ENDPOINT only if it is in the
+	// environment. Value must be a string; empty deletes the variable.
+	_ = hostObj.Set("setenv", func(call goja.FunctionCall) goja.Value {
+		name := call.Argument(0).String()
+		value := call.Argument(1).String()
+		if name == "" {
+			panic(r.vm.NewTypeError("setenv: name must be non-empty"))
+		}
+		var err error
+		if value == "" {
+			err = os.Unsetenv(name)
+		} else {
+			err = os.Setenv(name, value)
+		}
+		if err != nil {
+			panic(r.vm.NewTypeError("setenv: " + err.Error()))
+		}
+		return goja.Undefined()
+	})
+
 	// serviceState(id) → the managed service's last reported state as a
 	// plain object (json tag names), or null when unwired or unknown. The
 	// module re-reads it on every status instead of a load-time snapshot:

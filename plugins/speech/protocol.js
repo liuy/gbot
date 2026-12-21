@@ -130,6 +130,11 @@ function probeHf() {
         good.sort(function (a, b) { return a.ms - b.ms })
         // Official wins ties: the sort is stable and it is first in bases.
         hfEndpoint = good[0].base
+        // Beyond the pulls this module spawns itself, the serve fetches
+        // models inside its own process (the VAD on first mount); Manager
+        // children merge os.Environ(), so publishing the probe result as a
+        // real environment variable makes every download honor it.
+        host.setenv('HF_ENDPOINT', hfEndpoint)
       }
     }
     host.spawn({ cmd: 'curl', args: ['-m', '3', '-sI', base + '/api/models'] }).then(

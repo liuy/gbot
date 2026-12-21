@@ -408,6 +408,7 @@ func TestSpeechFreshBootWithArgs(t *testing.T) {
 		t.Fatalf("argv = %q, want the exact serve invocation", argv)
 	}
 }
+
 // The hot path: the args file the config route writes is what spawns, the
 // Manager's health wait ends ready with the fixed port, the module mirrors
 // it into serveState (live rss, unix-sec start), the service log's request

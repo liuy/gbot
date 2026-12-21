@@ -41,6 +41,7 @@ interface HostStub {
   channel: (name: string) => { send: (s: string) => void; onMessage: (cb: (m: string) => void) => void }
   bin: Mock
   procRSS: Mock
+  setenv: Mock
   spawn: (opts: SpawnOpts) => Promise<FakeProc>
 }
 
@@ -109,7 +110,7 @@ function makeProc(pid: number): FakeProc {
 
 function makeHost(
   config: Record<string, unknown> | null,
-  opts: { binPath?: string | null; state?: Record<string, unknown> | null } = {},
+  opts: { binPath?: string | null; state?: Record<string, unknown> | null; probeOk?: boolean } = {},
 ): HostStub {
   let pidSeq = 100
   const host: HostStub = {
@@ -145,12 +146,15 @@ function makeHost(
     bin: vi.fn((name: string) => (name === 'speech' ? host.binPath : null)),
     dataDir: '/data',
     procRSS: vi.fn(() => 2656 * 1024),
+    setenv: vi.fn(),
     spawn: (spawnOpts: SpawnOpts) => {
       // The HF endpoint probe is internal noise: it never enters spawnLog
       // and always fails fast, so business spawn assertions stay clean.
       if (spawnOpts.cmd === 'curl') {
         const probe = makeProc(++pidSeq)
-        probe.exitCb?.(1)
+        // The module registers onExit inside the spawn .then, so the exit
+        // signal must wait one tick for that registration to land.
+        setTimeout(() => probe.exitCb?.(opts.probeOk ? 0 : 1), 0)
         return Promise.resolve(probe)
       }
       host.spawnLog.push(spawnOpts)
@@ -215,6 +219,11 @@ describe('speech protocol bridge', () => {
     delete (globalThis as Record<string, unknown>).host
   })
 
+  it('the mirror probe publishes its winner as the process HF_ENDPOINT', async () => {
+    const host = await load({ model: 'qwen3-asr-0.6b' }, { probeOk: true })
+    await flush(6)
+    expect(host.setenv).toHaveBeenCalledWith('HF_ENDPOINT', 'https://huggingface.co')
+  })
   it('opens one channel and never spawns a serve', async () => {
     const host = await load({ model: 'qwen3-asr-0.6b' })
     expect(host.channelNames).toEqual(['speech'])
