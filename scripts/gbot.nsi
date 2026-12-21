@@ -51,6 +51,11 @@ Section "Install"
     ; running, and none of that is an install failure.
     ExecWait "schtasks /Delete /TN gbot-daemon /F"
     ExecWait "taskkill /IM gbot.exe /F"
+    ; The daemon's managed services (speech serve) are children that can
+    ; outlive it; an exe left running holds bin\speech.exe and File over it
+    ; silently fails, so an upgrade would keep serving the old binary.
+    ExecWait "taskkill /IM speech.exe /F"
+    ExecWait "taskkill /IM open-connector.exe /F"
     SetOutPath "$INSTDIR\bin"
     File /r "..\build\staging\homebin\*.*"
 
@@ -145,6 +150,8 @@ Section "Uninstall"
     ; none of that is an uninstall failure.
     ExecWait "schtasks /Delete /TN gbot-daemon /F"
     ExecWait "taskkill /IM gbot.exe /F"
+    ExecWait "taskkill /IM speech.exe /F"
+    ExecWait "taskkill /IM open-connector.exe /F"
 
     ; Program files only, by name: whatever else sits in bin\ — and everything
     ; else under .gbot (settings, sessions, plugins\data) — is the user's.
