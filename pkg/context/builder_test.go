@@ -208,6 +208,14 @@ func TestDefaultBasePrompt(t *testing.T) {
 	}
 }
 
+func TestRuntimeInfoHasNoEmDashes(t *testing.T) {
+	t.Parallel()
+	b := context.NewBuilder(t.TempDir())
+	if got := b.RuntimeInfo(); strings.Contains(got, "—") {
+		t.Errorf("runtimeInfo carries an em dash (6b4e3c06 dropped them from prose; the dynamic section escaped the pin): %.80q", got)
+	}
+}
+
 func TestBuild_NoFiles(t *testing.T) {
 	t.Parallel()
 	b := context.NewBuilder("/work")

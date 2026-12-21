@@ -7,7 +7,9 @@ package wui
 // t.Parallel.
 
 import (
+	"bytes"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -35,6 +37,7 @@ type rbFakeUpstream struct {
 	textIdx int      // next canned transcript to serve
 	held    bool
 	gate    chan struct{} // closed by releaseHold
+	warning string        // the X-Speech-Warning the handler answers with
 
 }
 
@@ -92,7 +95,11 @@ func (f *rbFakeUpstream) handle(w http.ResponseWriter, r *http.Request) {
 	}
 	status := f.status
 	park := f.held
+	warning := f.warning
 	f.mu.Unlock()
+	if warning != "" {
+		w.Header().Set("X-Speech-Warning", warning)
+	}
 	if park {
 		select {
 		case <-f.gate:
@@ -447,6 +454,27 @@ func TestSttRollingReleaseCancelsInflight(t *testing.T) {
 	_ = ws.SetReadDeadline(time.Now().Add(5 * time.Second)) // REAL-TIME
 	if _, _, err := ws.ReadMessage(); err == nil {
 		t.Error("socket still open after done")
+	}
+}
+
+// TestSttRollingWarningLogged: the server's degradation announcement (a VAD
+// the server cannot honor) lands in the log — silence there reads as health.
+func TestSttRollingWarningLogged(t *testing.T) {
+	var buf bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+	t.Cleanup(func() { slog.SetDefault(old) })
+
+	f := newRbFakeUpstream(t, []string{"读数", "读数"})
+	f.warning = "chunking_strategy server_vad requested, but no detection model is loaded"
+	ws := rbSession(t, f, rbStartMsg{Type: "start"})
+	sttSendBinaries(t, ws, [][]byte{rbTone(1)})
+	rbExpectFrame(t, ws, "partial", "读数")
+	sttSendJSON(t, ws, rbStopMsg{Type: "stop"})
+	f.waitPosts(t, 2)
+	rbExpectDone(t, ws, "读数")
+	if !strings.Contains(buf.String(), "no detection model is loaded") {
+		t.Fatalf("X-Speech-Warning never logged: %q", buf.String())
 	}
 }
 

@@ -231,6 +231,13 @@ describe('speech protocol bridge', () => {
     await flush(6)
     expect(host.setenv).toHaveBeenCalledWith('HF_ENDPOINT', 'https://huggingface.co')
   })
+  it('a probe where nothing answers publishes no endpoint at all', async () => {
+    // The default curl mock fails both endpoints: the winner stays unset and
+    // the environment stays untouched — the default direct URL stands.
+    const host = await load({ model: 'qwen3-asr-0.6b' })
+    await flush(6)
+    expect(host.setenv).not.toHaveBeenCalled()
+  })
   it('opens one channel and never spawns a serve', async () => {
     const host = await load({ model: 'qwen3-asr-0.6b' })
     expect(host.channelNames).toEqual(['speech'])

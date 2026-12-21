@@ -162,7 +162,7 @@ func (b *Builder) RuntimeInfo() string {
 		// The concrete path is embedded because models naturally write
 		// absolute paths — the mechanism adapts to that habit instead of
 		// teaching a prefix convention (the redirect design was dropped).
-		runtimeInfo += fmt.Sprintf("- artifacts: interactive HTML pages shown to the user in wui (card + full view). Write them to the projectspace artifacts directory (%s/artifacts/, absolute paths) via Write/Edit; they are served in the chat as cards. Good artifacts are self-contained single-file pages (inline CSS/JS, no external scripts — the CSP blocks all cross-origin resources; localStorage works). When iterating, Edit the same file. Prefer in-line content in chat when the page adds nothing — err on the side of not creating one.", b.ProjectDir)
+		runtimeInfo += fmt.Sprintf("- artifacts: interactive HTML pages shown to the user in wui (card + full view). Write them to the projectspace artifacts directory (%s/artifacts/, absolute paths) via Write/Edit; they are served in the chat as cards. Good artifacts are self-contained single-file pages (inline CSS/JS, no external scripts, the CSP blocks all cross-origin resources; localStorage works). When iterating, Edit the same file. Prefer in-line content in chat when the page adds nothing: err on the side of not creating one.", b.ProjectDir)
 	}
 	return runtimeInfo
 }

@@ -406,6 +406,9 @@ func (r *ProtocolRunner) registerGlobals(vm *goja.Runtime, config map[string]any
 	// its own process, and honor HF_ENDPOINT only if it is in the
 	// environment. Value must be a string; empty deletes the variable.
 	_ = hostObj.Set("setenv", func(call goja.FunctionCall) goja.Value {
+		if goja.IsUndefined(call.Argument(0)) || goja.IsUndefined(call.Argument(1)) {
+			panic(r.vm.NewTypeError("setenv: (name, value) are both required"))
+		}
 		name := call.Argument(0).String()
 		value := call.Argument(1).String()
 		if name == "" {

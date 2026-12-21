@@ -155,7 +155,11 @@ SPEECH_WIN_EXE="${SPEECH_WIN_EXE:-$HOME/apps/voice-demo/speech.cpp/build-win/spe
 if [ -f "${SPEECH_WIN_EXE}" ]; then
     cp "${SPEECH_WIN_EXE}" "${STAGING}/homebin/speech.exe"
 else
-    echo "NOTE: speech.exe not built (${SPEECH_WIN_EXE}) - the speech card installs without its backend" >&2
+    # The verify list below demands homebin/speech.exe, so a missing build
+    # fails here with the fix in view, not as a late bundle surprise.
+    echo "ERROR: speech.exe not built (${SPEECH_WIN_EXE}) - build it first:" >&2
+    echo "  cmake --build <speech.cpp>/build-win --target speech-cli" >&2
+    exit 1
 fi
 # Symlinks makensis would follow (and resolve to the build host's paths).
 rm -rf "${STAGING}/plugins/browser/node_modules/.bin"
