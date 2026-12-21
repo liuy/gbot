@@ -221,9 +221,11 @@ describe('apps card ui', () => {
       expect(m.swConsole.title).toBe('Console')
       expect(m.swApps.textContent).toBe('')
       expect(m.swConsole.textContent).toBe('')
-      // The four-square grid is the apps view, the monitor the console view.
+      // The four-square grid is the apps view, the monitor the console view
+      // (the monitor is the standard lucide geometry the speech card settled
+      // on: screen rect at x=2 with the stand as two lines below it).
       expect(m.swApps.querySelectorAll('svg rect')).toHaveLength(4)
-      expect(m.swConsole.querySelector('svg rect')?.getAttribute('x')).toBe('3')
+      expect(m.swConsole.querySelector('svg rect')?.getAttribute('x')).toBe('2')
       // Apps is the landing view: visible, console hidden.
       expect(m.pgApps.classList.contains('hidden')).toBe(false)
       expect(m.pgConsole.classList.contains('hidden')).toBe(true)
