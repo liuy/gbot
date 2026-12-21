@@ -259,6 +259,16 @@ func TestSpeechHostAPIFaces(t *testing.T) {
 		{"tail-frac", `host.serviceLogTail('speech', 1.5)`, "throw:serviceLogTail: offset must be a non-negative integer, got 1.5"},
 		{"tail-neg", `host.serviceLogTail('speech', -1)`, "throw:serviceLogTail: offset must be a non-negative integer, got -1"},
 		{"tail-string", `host.serviceLogTail('speech', '0')`, "throw:serviceLogTail: offset must be a non-negative integer, got string"},
+		// setenv's face: both arguments required, an empty name rejected,
+		// a value kept, an empty value unsetting. The probe variable is
+		// checked against os.Getenv right after its case below, so the
+		// assertions cover the daemon's real environment, not the VM's.
+		{"setenv-noargs", `host.setenv()`, "throw:setenv: (name, value) are both required"},
+		{"setenv-onearg", `host.setenv('GBOT_SETENV_PROBE')`, "throw:setenv: (name, value) are both required"},
+		{"setenv-undef-value", `host.setenv('GBOT_SETENV_PROBE', undefined)`, "throw:setenv: (name, value) are both required"},
+		{"setenv-empty-name", `host.setenv('', 'v')`, `throw:setenv: name must be non-empty`},
+		{"setenv-set", `host.setenv('GBOT_SETENV_PROBE', 'kept')`, "ok:undefined"},
+		{"setenv-unset", `host.setenv('GBOT_SETENV_PROBE', '')`, "ok:undefined"},
 	}
 	var sb strings.Builder
 	sb.WriteString(`
@@ -275,12 +285,23 @@ ch.onMessage(function (m) {
 	}
 	// The self rss and pid 1's are live numbers, so they are pinned as
 	// numbers, not as strings.
+	fmt.Fprintf(&sb, "EXPR[%q] = function () { return host.setenv('a=b', 'v') }\n", "setenv-eq-name")
 	fmt.Fprintf(&sb, "EXPR[%q] = function () { return host.procRSS(%d) }\n", "rss-self", os.Getpid())
 	fmt.Fprintf(&sb, "EXPR[%q] = function () { return host.procRSS(1) }\n", "rss-one")
 	e := loadWith(t, sb.String())
 	for i, tc := range cases {
 		e.send(tc.key)
 		e.wantNth(t, i+1, tc.want)
+		if tc.key == "setenv-set" {
+			if v := os.Getenv("GBOT_SETENV_PROBE"); v != "kept" {
+				t.Fatalf("setenv left the daemon env at %q, want kept", v)
+			}
+		}
+		if tc.key == "setenv-unset" {
+			if v := os.Getenv("GBOT_SETENV_PROBE"); v != "" {
+				t.Fatalf("the empty value left %q behind: it must unset", v)
+			}
+		}
 	}
 	e.send("rss-self")
 	e.send("rss-one")
@@ -297,6 +318,14 @@ ch.onMessage(function (m) {
 		if err != nil || rss <= 0 {
 			t.Fatalf("%s = %q, want a positive byte count", name, last)
 		}
+	}
+	// A name the OS rejects throws with the system's own words, which are
+	// platform-specific; only the prefix is the pin.
+	e.send("setenv-eq-name")
+	errFrames := e.sink.waitFrames(len(cases)+3, 3*time.Second)
+	errLast := errFrames[len(errFrames)-1]
+	if len(errLast) < 2 || !strings.HasPrefix(errLast[1:], "throw:setenv: ") {
+		t.Fatalf("setenv('a=b', ...) reply = %q, want a throw:setenv: prefix", errLast)
 	}
 }
 
