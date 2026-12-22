@@ -103,6 +103,93 @@ function makeDeps(): { deps: PlaybackDeps; ctx: FakeCtx } {
   return { deps, ctx }
 }
 
+// Insecure-context fake: no audioWorklet property at all (the probe reads
+// typeof undefined on it). Models the AudioBufferSourceNode outlet the
+// fallback schedules on, plus the buffer/source bookkeeping the assertions
+// inspect. stop() fires onended because the real ended event fires when a
+// stop time is reached (MDN); finish() models a natural buffer completion.
+class FakeBuffer {
+  data: Float32Array
+  constructor(
+    public channels: number,
+    public length: number,
+    public sampleRate: number,
+  ) {
+    this.data = new Float32Array(length)
+  }
+  getChannelData(channel: number): Float32Array {
+    if (channel !== 0) throw new Error('mono outlet, got channel ' + channel)
+    return this.data
+  }
+}
+
+class FakeSource {
+  buffer: FakeBuffer | null = null
+  connectedTo: unknown[] = []
+  startedAt: number | null = null
+  stopped = false
+  onended: (() => void) | null = null
+  connect(t: unknown) {
+    this.connectedTo.push(t)
+  }
+  start(when?: number) {
+    this.startedAt = when ?? 0
+  }
+  stop() {
+    this.stopped = true
+    this.onended?.()
+  }
+  finish() {
+    this.onended?.()
+  }
+}
+
+class FakeFallbackCtx {
+  static created = 0
+  sampleRate = 24000
+  destination = { name: 'destination' }
+  currentTime = 0
+  analysers: FakeAnalyser[] = []
+  buffers: FakeBuffer[] = []
+  sources: FakeSource[] = []
+  resumed = false
+  closed = false
+  createAnalyser() {
+    const a = new FakeAnalyser()
+    this.analysers.push(a)
+    return a
+  }
+  createBuffer(channels: number, length: number, sampleRate: number) {
+    const b = new FakeBuffer(channels, length, sampleRate)
+    this.buffers.push(b)
+    return b
+  }
+  createBufferSource() {
+    const s = new FakeSource()
+    this.sources.push(s)
+    return s
+  }
+  resume() {
+    this.resumed = true
+    return Promise.resolve()
+  }
+  close() {
+    this.closed = true
+    return Promise.resolve()
+  }
+}
+
+function makeFallbackDeps(): { deps: PlaybackDeps; ctx: FakeFallbackCtx } {
+  const ctx = new FakeFallbackCtx()
+  const deps: PlaybackDeps = {
+    createContext: () => {
+      FakeFallbackCtx.created++
+      return ctx as unknown as never
+    },
+  }
+  return { deps, ctx }
+}
+
 // Holds ensureAudio before its addModule step resolves: writes landing in
 // this window see no makeNode — the cold-start buffering path under test.
 function gatedDeps(): { deps: PlaybackDeps; ctx: FakeCtx; release: () => void } {
@@ -119,6 +206,7 @@ function gatedDeps(): { deps: PlaybackDeps; ctx: FakeCtx; release: () => void } 
 
 beforeEach(() => {
   FakeCtx.created = 0
+  FakeFallbackCtx.created = 0
 })
 
 describe('PLAYBACK_WORKLET_SRC', () => {
@@ -542,6 +630,43 @@ describe('JitterBufferCore', () => {
     core.write(new Float32Array(260).fill(0.4))
     expect(core._queuedSamples()).toBe(900000)
     expect(emitted).toEqual([['trim', 40], ['trim', 260]])
+  })
+
+  it('drain pulls whole chunks across queued buffers and empties the queue exactly', () => {
+    const core = new JitterBufferCore(24000, () => {})
+    core.write(new Float32Array(300).fill(0.1))
+    core.write(new Float32Array(200).fill(0.2))
+    const a = core.drain(400)
+    expect(a.length).toBe(400)
+    expect(a[0]).toBeCloseTo(0.1, 6)
+    expect(a[299]).toBeCloseTo(0.1, 6)
+    expect(a[300]).toBeCloseTo(0.2, 6)
+    expect(a[399]).toBeCloseTo(0.2, 6)
+    expect(core._queuedSamples()).toBe(100)
+    const b = core.drain(400)
+    expect(b.length).toBe(100)
+    expect(b[0]).toBeCloseTo(0.2, 6)
+    expect(core._queuedSamples()).toBe(0)
+    expect(core.drain(400).length).toBe(0)
+  })
+
+  it('drain resumes inside a partially consumed head and keeps the queue invariant', () => {
+    const core = new JitterBufferCore(24000, () => {})
+    core.write(new Float32Array(1000).fill(0.3))
+    expect(core.drain(400).length).toBe(400)
+    const b = core.drain(200)
+    expect(b.length).toBe(200)
+    expect(b[0]).toBeCloseTo(0.3, 6)
+    expect(core._queuedSamples()).toBe(400)
+    core.write(new Float32Array(50).fill(0.4))
+    const c = core.drain(1000)
+    expect(c.length).toBe(450)
+    expect(c[399]).toBeCloseTo(0.3, 6)
+    expect(c[400]).toBeCloseTo(0.4, 6)
+    // A fully consumed head is shifted, never left empty: the invariant the
+    // tick loop (and the next drain) rely on.
+    expect(core._queue.length).toBe(0)
+    expect(core._readIdx).toBe(0)
   })
 
   it('a trimmed queue plays out its exact remaining samples — no phantom reads', () => {
@@ -968,5 +1093,271 @@ describe('createPlayback', () => {
     expect(captured).toBeTruthy()
     expect(captured!.type).toBe('text/javascript')
     await expect(captured!.text()).resolves.toBe(PLAYBACK_WORKLET_SRC)
+  })
+})
+
+// s16le PCM helper: `frames` samples of a constant amplitude. amp 0.5 lands
+// on the exactly representable 0x4000, so the conversion asserts are exact.
+const pcmBytes = (frames: number, amp: number): Uint8Array => {
+  const v = Math.round(amp * 0x8000)
+  const b = new Uint8Array(frames * 2)
+  for (let i = 0; i < b.length; i += 2) {
+    b[i] = v & 0xff
+    b[i + 1] = (v >> 8) & 0xff
+  }
+  return b
+}
+
+// Gates the fallback prime at resume: writes landing in this window hit the
+// pending queue, the cold-start path under test.
+function gatedFallbackDeps(): { deps: PlaybackDeps; ctx: FakeFallbackCtx; release: () => void } {
+  const { deps, ctx } = makeFallbackDeps()
+  let release!: () => void
+  const gate = new Promise<void>((r) => (release = r))
+  ctx.resume = () =>
+    gate.then(() => {
+      ctx.resumed = true
+    })
+  return { deps, ctx, release }
+}
+
+describe('createPlayback fallback (insecure context, no AudioWorklet)', () => {
+  it('ensureAudio resolves without a worklet and wires the analyser to the destination, idempotently', async () => {
+    const { deps, ctx } = makeFallbackDeps()
+    const p = createPlayback(deps)
+    await p.ensureAudio()
+    expect(FakeFallbackCtx.created).toBe(1)
+    expect(ctx.resumed).toBe(true)
+    // No addModule could ever run: the probe's subject is genuinely absent.
+    expect((ctx as { audioWorklet?: unknown }).audioWorklet).toBeUndefined()
+    expect(ctx.analysers).toHaveLength(1)
+    expect(ctx.analysers[0].fftSize).toBe(1024)
+    expect(ctx.analysers[0].smoothingTimeConstant).toBeCloseTo(0.55, 5)
+    expect(ctx.analysers[0].connectedTo[0]).toBe(ctx.destination)
+    await p.ensureAudio()
+    expect(FakeFallbackCtx.created).toBe(1)
+    expect(ctx.analysers).toHaveLength(1)
+  })
+
+  it('a write past the 1s scheduling cap splits into capped buffers', async () => {
+    const ctx = new FakeFallbackCtx()
+    const p = createPlayback({ createContext: () => ctx as unknown as PlaybackContext })
+    await p.ensureAudio()
+    p.write(pcmBytes(12000, 0.5)) // exactly the floor: schedules at once
+    p.write(pcmBytes(30000, 0.5)) // one 1.25s write, line ahead of now
+    // The floor write plays as the (fading) burst head; the 1.25s write
+    // splits at the cap with no fade: sample-continuation, not a new burst.
+    expect(ctx.sources.map((s) => s.buffer!.length)).toEqual([12000, 24000, 6000])
+    expect(ctx.sources[0].buffer!.getChannelData(0)[0]).toBeCloseTo(0, 6)
+    expect(ctx.sources[1].buffer!.getChannelData(0)[0]).toBeCloseTo(0.5, 6)
+    expect(ctx.sources[2].buffer!.getChannelData(0)[0]).toBeCloseTo(0.5, 6)
+    await p.teardown()
+  })
+
+  it('write holds under the 500ms floor, then schedules sample-exact buffers; the last onended drains once', async () => {
+    const { deps, ctx } = makeFallbackDeps()
+    const p = createPlayback(deps)
+    await p.ensureAudio()
+    p.write(pcmBytes(2400, 0.5)) // 100ms: under the floor
+    expect(ctx.sources).toHaveLength(0)
+    p.write(pcmBytes(12000, 0.5)) // +500ms: the floor is met
+    expect(ctx.sources).toHaveLength(1)
+    p.write(pcmBytes(24000, 0.5)) // 1s: mid-burst append
+    p.write(pcmBytes(2400, 0.5)) // 100ms tail
+    p.end()
+    // 14400 + 24000 + 2400 = 40800 samples: one buffer per pump, the 1s
+    // write exactly at the chunk cap.
+    expect(ctx.sources.map((s) => s.buffer!.length)).toEqual([14400, 24000, 2400])
+    expect(ctx.buffers.reduce((a, b) => a + b.length, 0)).toBe(40800)
+    expect(ctx.buffers.every((b) => b.channels === 1 && b.sampleRate === 24000)).toBe(true)
+    // Content: the s16le conversion lands on 0.5 exactly, but the burst
+    // head fades in over ~4ms (0 at frame 0, back to 0.5 by frame 96).
+    expect(ctx.sources[0].buffer!.getChannelData(0)[0]).toBeCloseTo(0, 6)
+    expect(ctx.sources[0].buffer!.getChannelData(0)[48]).toBeCloseTo(0.25, 6)
+    expect(ctx.sources[0].buffer!.getChannelData(0)[96]).toBeCloseTo(0.5, 6)
+    // The time line is contiguous: each source starts where the last ended.
+    expect(ctx.sources[0].startedAt).toBe(0)
+    expect(ctx.sources[1].startedAt).toBeCloseTo(0.6, 6)
+    expect(ctx.sources[2].startedAt).toBeCloseTo(1.6, 6)
+    // Sources feed the analyser: the aura stays live on http.
+    expect(ctx.sources[0].connectedTo[0]).toBe(ctx.analysers[0])
+    const drained = vi.fn()
+    p.onDrained(drained)
+    ctx.sources[0].finish()
+    ctx.sources[1].finish()
+    expect(drained).not.toHaveBeenCalled() // an ended source is not a stream end
+    ctx.sources[2].finish()
+    expect(drained).toHaveBeenCalledTimes(1)
+  })
+
+  it('end() flushes a sub-floor tail at once instead of waiting the floor', async () => {
+    const { deps, ctx } = makeFallbackDeps()
+    const p = createPlayback(deps)
+    await p.ensureAudio()
+    p.write(pcmBytes(100, 0.5)) // far under the floor
+    expect(ctx.sources).toHaveLength(0)
+    p.end()
+    expect(ctx.sources).toHaveLength(1)
+    expect(ctx.sources[0].buffer!.length).toBe(100)
+    const drained = vi.fn()
+    p.onDrained(drained)
+    ctx.sources[0].finish()
+    expect(drained).toHaveBeenCalledTimes(1)
+  })
+
+  it('end() after the line drained retires the stream at once, scheduling no phantom source', async () => {
+    const { deps, ctx } = makeFallbackDeps()
+    const p = createPlayback(deps)
+    await p.ensureAudio()
+    p.write(pcmBytes(12000, 0.5)) // the floor exactly: one source
+    ctx.currentTime = 1 // the line drained: 0.5s ended in the past
+    ctx.sources[0].finish()
+    const drained = vi.fn()
+    p.onDrained(drained)
+    p.end() // EOS with an empty queue and a dead line
+    expect(drained).toHaveBeenCalledTimes(1)
+    expect(ctx.sources).toHaveLength(1) // no phantom buffer was scheduled
+  })
+
+  it('a mid-stream gap re-arms the floor: sub-floor writes stay silent until 500ms re-queues', async () => {
+    const { deps, ctx } = makeFallbackDeps()
+    const p = createPlayback(deps)
+    await p.ensureAudio()
+    p.write(pcmBytes(12000, 0.5)) // 500ms: the floor exactly
+    expect(ctx.sources).toHaveLength(1)
+    ctx.currentTime = 2 // the line drained mid-stream (underrun gap)
+    ctx.sources[0].finish()
+    p.write(pcmBytes(2400, 0.5)) // 100ms after the gap: under the floor
+    expect(ctx.sources).toHaveLength(1)
+    p.write(pcmBytes(9600, 0.5)) // +400ms: the floor is re-met
+    expect(ctx.sources).toHaveLength(2)
+    expect(ctx.sources[1].startedAt).toBe(2) // the new burst anchors at now
+    expect(ctx.sources[1].buffer!.length).toBe(12000)
+  })
+
+  it('interrupt stops the scheduled sources without draining, even with EOS armed', async () => {
+    const { deps, ctx } = makeFallbackDeps()
+    const p = createPlayback(deps)
+    await p.ensureAudio()
+    p.write(pcmBytes(12000, 0.5))
+    p.end() // EOS armed; the tail is still on the line
+    const drained = vi.fn()
+    p.onDrained(drained)
+    p.interrupt()
+    expect(ctx.sources[0].stopped).toBe(true)
+    expect(ctx.sources[0].onended).toBeNull() // the guard: stop() fires ended
+    expect(drained).not.toHaveBeenCalled()
+    // A late ended dispatch for the stopped source cannot drain either.
+    ctx.sources[0].finish()
+    expect(drained).not.toHaveBeenCalled()
+  })
+
+  it('interrupt resets the queue, the floor, and the time line', async () => {
+    const { deps, ctx } = makeFallbackDeps()
+    const p = createPlayback(deps)
+    await p.ensureAudio()
+    p.write(pcmBytes(2400, 0.5)) // 100ms queued, under the floor
+    p.interrupt() // the cut stream's queue dies here
+    p.write(pcmBytes(9600, 0.5)) // 400ms alone: still under the floor
+    expect(ctx.sources).toHaveLength(0)
+    p.write(pcmBytes(2400, 0.5)) // +100ms: the floor re-met from scratch
+    expect(ctx.sources).toHaveLength(1)
+    expect(ctx.sources[0].buffer!.length).toBe(12000)
+    expect(ctx.sources[0].startedAt).toBe(0)
+    // Second interrupt with a live line: currentTime is still 0, so a stale
+    // time line (0.5) would read as playing and let a sub-floor write jump
+    // the floor.
+    p.interrupt()
+    p.write(pcmBytes(2400, 0.5))
+    expect(ctx.sources).toHaveLength(1)
+  })
+
+  it('writes before the fallback primes flush into the stream at attach, in order', async () => {
+    const { deps, ctx, release } = gatedFallbackDeps()
+    const p = createPlayback(deps)
+    const ready = p.ensureAudio()
+    p.write(pcmBytes(2400, 0.5)) // 100ms: pending during the cold-start window
+    p.write(pcmBytes(9600, 0.5)) // +400ms
+    expect(ctx.sources).toHaveLength(0)
+    release()
+    await ready
+    // The flush crossed the floor: one source carries the whole queue.
+    expect(ctx.sources).toHaveLength(1)
+    expect(ctx.sources[0].buffer!.length).toBe(12000)
+    // The flush is a fresh burst: the head fades in, full amplitude by 4ms.
+    expect(ctx.sources[0].buffer!.getChannelData(0)[0]).toBeCloseTo(0, 6)
+    expect(ctx.sources[0].buffer!.getChannelData(0)[96]).toBeCloseTo(0.5, 6)
+    p.write(pcmBytes(2400, 0.5)) // live write extends the line
+    expect(ctx.sources).toHaveLength(2)
+    expect(ctx.sources[1].startedAt).toBeCloseTo(0.5, 6)
+  })
+
+  it('a deferred EOS follows the flushed pending queue and retires the stream', async () => {
+    const { deps, ctx, release } = gatedFallbackDeps()
+    const p = createPlayback(deps)
+    const ready = p.ensureAudio()
+    p.write(pcmBytes(2400, 0.5)) // 100ms pending, sub-floor
+    p.end() // deferred EOS: an empty queue would owe nothing
+    release()
+    await ready
+    // Order is load-bearing (mirror of the worklet path): the data lands
+    // first, then the EOS flushes the tail at once.
+    expect(ctx.sources).toHaveLength(1)
+    expect(ctx.sources[0].buffer!.length).toBe(2400)
+    const drained = vi.fn()
+    p.onDrained(drained)
+    ctx.sources[0].finish()
+    expect(drained).toHaveBeenCalledTimes(1)
+  })
+
+  it('an empty pre-attach write arms no deferred EOS', async () => {
+    const { deps, ctx, release } = gatedFallbackDeps()
+    const p = createPlayback(deps)
+    const ready = p.ensureAudio()
+    p.write(new Uint8Array(0))
+    p.end()
+    release()
+    await ready
+    p.write(pcmBytes(12000, 0.5)) // the floor met on a clean stream
+    expect(ctx.sources).toHaveLength(1)
+    const drained = vi.fn()
+    p.onDrained(drained)
+    ctx.sources[0].finish()
+    expect(drained).not.toHaveBeenCalled() // no stale end rode the attach
+  })
+
+  it('teardown stops the fallback line, and a reopened session works', async () => {
+    const { deps, ctx } = makeFallbackDeps()
+    const p = createPlayback(deps)
+    await p.ensureAudio()
+    p.write(pcmBytes(12000, 0.5))
+    p.end() // EOS armed while the tail is on the line
+    const drained = vi.fn()
+    p.onDrained(drained)
+    await p.teardown()
+    expect(ctx.sources[0].stopped).toBe(true)
+    expect(ctx.closed).toBe(true)
+    expect(drained).not.toHaveBeenCalled()
+    // Dead-window write: no engine exists, so it queues as pending.
+    p.write(pcmBytes(2400, 0.5))
+    expect(ctx.sources).toHaveLength(1)
+    await p.ensureAudio()
+    p.write(pcmBytes(9600, 0.5)) // flushed 2400 + 9600 re-meets the floor
+    expect(ctx.sources).toHaveLength(2)
+    expect(ctx.analysers).toHaveLength(2)
+    expect(ctx.sources[1].connectedTo[0]).toBe(ctx.analysers[1])
+    expect(ctx.sources[1].startedAt).toBe(0)
+  })
+
+  it('teardown during the fallback prime leaves no half-built graph', async () => {
+    const { deps, ctx, release } = gatedFallbackDeps()
+    const p = createPlayback(deps)
+    const ready = p.ensureAudio()
+    await p.teardown()
+    release()
+    await ready
+    expect(ctx.analysers).toHaveLength(0)
+    expect(ctx.sources).toHaveLength(0)
+    expect(ctx.closed).toBe(true)
   })
 })

@@ -15,6 +15,11 @@
 // s16le mono 24kHz on a 24kHz context, so the reference's input→context
 // upsampler would always step by exactly 1.0 and is dead code here — stated,
 // not silently dropped.
+//
+// Insecure-context WebViews (plain http) have no AudioWorklet (it is a
+// secure-context-only API), so ensureAudio probes for it and falls back to
+// the same JitterBufferCore running on the main thread, feeding one-shot
+// AudioBufferSourceNodes on the context clock instead of a worklet.
 import { rmsOf } from './voice_aura'
 
 //
@@ -72,6 +77,30 @@ export class JitterBufferCore {
    *  out, then the processor ramps down and retires. */
   end(): void {
     this._ended = true
+  }
+
+  /** Bulk pull for the fallback outlet: tick() serves the worklet's
+   *  128-frame render quanta, but the AudioBufferSourceNode scheduler needs
+   *  whole chunks at schedule time. A pure queue read (the play/prebuffer
+   *  state is left alone: the fallback owns its own floor gate), and a
+   *  fully consumed head is shifted so the queue invariant (the head always
+   *  holds an unread sample) keeps holding. */
+  drain(maxSamples: number): Float32Array {
+    const n = Math.min(maxSamples, this._queuedSamples())
+    const out = new Float32Array(n)
+    let written = 0
+    while (written < n && this._queue.length > 0) {
+      const head = this._queue[0]
+      const take = Math.min(head.length - this._readIdx, n - written)
+      out.set(head.subarray(this._readIdx, this._readIdx + take), written)
+      this._readIdx += take
+      written += take
+      if (this._readIdx >= head.length) {
+        this._queue.shift()
+        this._readIdx = 0
+      }
+    }
+    return out
   }
 
   /** Begin waiting for the jitter floor when audio is queued but not playing. */
@@ -293,8 +322,27 @@ export interface PlaybackContext {
   readonly destination: unknown
   resume(): Promise<void>
   close(): Promise<void>
-  readonly audioWorklet: { addModule(url: string): Promise<void> }
+  // Secure-context-only API: insecure WebViews leave it undefined, which is
+  // exactly what the fallback probe reads.
+  readonly audioWorklet?: { addModule(url: string): Promise<void> }
   createAnalyser(): PlaybackAnalyser
+  // Fallback outlet only: one-shot buffer sources on the context clock.
+  readonly currentTime?: number
+  createBuffer?(channels: number, length: number, sampleRate: number): PlaybackBuffer
+  createBufferSource?(): PlaybackSource
+}
+
+export interface PlaybackBuffer {
+  readonly length: number
+  getChannelData(channel: number): Float32Array
+}
+
+export interface PlaybackSource {
+  buffer: PlaybackBuffer | null
+  connect(target: unknown): unknown
+  start(when?: number): void
+  stop(): void
+  onended: (() => void) | null
 }
 
 export interface PlaybackDeps {
@@ -325,6 +373,12 @@ export interface Playback {
 // the worklet never loads.
 const PENDING_MAX_BYTES = 24000 * 2 * 30
 
+// One scheduled buffer holds at most 1s: bounds the allocation when a
+// runaway-sized queue drains (source nodes are cheap, one huge buffer is
+// not), and matches the worklet's realtime consumption closely enough that
+// interrupt/underrun granularity stays audible-identical.
+const SCHED_MAX_SAMPLES = 24000
+
 export function createPlayback(deps: PlaybackDeps = {}): Playback {
   let ctx: PlaybackContext | null = null
   let node: PlaybackWorkletNode | null = null
@@ -338,6 +392,18 @@ export function createPlayback(deps: PlaybackDeps = {}): Playback {
   // end() that fired while no node existed: without it the flushed stream
   // never retires and the controller wedges in speak.
   let pendingEnd = false
+  // Fallback engine (insecure-context WebViews): the core feeds one-shot
+  // AudioBufferSourceNodes on the ctx clock. fallbackReady marks a primed
+  // fallback graph (ctx + analyser exist); core is the current stream's
+  // queue, one core per stream, mirroring the worklet's one-node-per-stream
+  // lifecycle; sources is the active list interrupt/teardown must stop;
+  // scheduledUntil is the time line's end; eos latches the explicit EOS.
+  let fallbackReady = false
+  let core: JitterBufferCore | null = null
+  let sources: PlaybackSource[] = []
+  let scheduledUntil = 0
+  let freshBurst = false
+  let eos = false
 
   // s16le little-endian with odd-tail carry (voice-demo player semantics):
   // a split sample must never be dropped or misaligned. Returns the
@@ -351,15 +417,35 @@ export function createPlayback(deps: PlaybackDeps = {}): Playback {
     return m.subarray(0, n)
   }
 
-  const postSamples = (bytes: Uint8Array): void => {
-    if (bytes.length < 2) return
+  // s16le byte pairing shared by both outlets: the worklet receives the
+  // Int16Array and scales it to float in its message handler, while the
+  // fallback must scale on the main thread because no worklet exists.
+  const toInt16 = (bytes: Uint8Array): Int16Array => {
     const i16 = new Int16Array(bytes.length >> 1)
     for (let i = 0, j = 0; i < bytes.length; i += 2, j++) i16[j] = (bytes[i] | (bytes[i + 1] << 8)) as number
-    node!.port.postMessage({ event: 'write', buffer: i16, trackId: 'tts' })
+    return i16
+  }
+
+  // The worklet's message-handler arithmetic (int16 / 0x8000), run on the
+  // main thread for the fallback outlet.
+  const f32FromInt16 = (i16: Int16Array): Float32Array => {
+    const f = new Float32Array(i16.length)
+    for (let i = 0; i < i16.length; i++) f[i] = i16[i] / 0x8000
+    return f
+  }
+
+  const postSamples = (bytes: Uint8Array): void => {
+    if (bytes.length < 2) return
+    node!.port.postMessage({ event: 'write', buffer: toInt16(bytes), trackId: 'tts' })
   }
 
   const deliver = (pcm: Uint8Array): void => {
     postSamples(framed(pcm))
+  }
+
+  const deliverFallback = (pcm: Uint8Array): void => {
+    core!.write(f32FromInt16(toInt16(framed(pcm))))
+    pump()
   }
 
   // Queued buffers are framed (even-length), so a prefix cut always lands on
@@ -384,6 +470,113 @@ export function createPlayback(deps: PlaybackDeps = {}): Playback {
   // leftover carry to the queue's FRONT, mispairing every sample.
   const flushPending = (): void => {
     while (pending.length > 0) postSamples(pending.shift()!)
+  }
+
+  // ── fallback engine (no AudioWorklet) ────────────────────────────────────
+
+  // The fallback's "stop" event: the last source ended after EOS, so the
+  // stream is retired and the next write reattaches from scratch (a fresh
+  // core, the same way the worklet path lazily rebuilds its node).
+  const retireDrained = (): void => {
+    core = null
+    eos = false
+    scheduledUntil = 0
+    drainedCb?.()
+  }
+
+  // Explicit EOS on the fallback: the tail bypasses the floor (bounded data
+  // will never cross it). With nothing left on the line there is no source
+  // whose onended could deliver the drain, so it completes now instead.
+  const endStream = (): void => {
+    core!.end()
+    eos = true
+    pump()
+    if (sources.length === 0) retireDrained()
+  }
+
+  // The fallback scheduler. Armed from write/end: data arrival is the only
+  // moment the floor decision can change, playback progression is the ctx
+  // clock's job, and completion is onended, so no timers are involved. While
+  // the line is at or behind now (cold start or an underrun gap) the 500ms
+  // floor gates the burst exactly as _tryStartPlayback does, and EOS bypasses
+  // it for the tail; ahead of now, data extends the line mid-burst.
+  const pump = (): void => {
+    if (!core) return
+    const c = ctx
+    if (!c || !c.createBuffer || !c.createBufferSource) return
+    const now = c.currentTime ?? 0
+    if (scheduledUntil <= now) {
+      if (!core._ended && core._queuedSamples() < core._prebufferTarget) return
+      // Anchor the burst at now: MDN documents a `when` before currentTime
+      // as "begins to play at once", which would drop the line continuity.
+      scheduledUntil = now
+      freshBurst = true
+    }
+    for (;;) {
+      const chunk = core.drain(SCHED_MAX_SAMPLES)
+      if (chunk.length === 0) break
+      scheduleChunk(c, chunk, freshBurst)
+      freshBurst = false
+    }
+  }
+
+  // A burst anchored after a gap starts from a discontinuity: the worklet
+  // ramps ~4ms in at every boundary, and a full-amplitude first sample here
+  // reads as a click. Only the burst head fades; mid-burst chunks are
+  // sample-continuous by construction. A tail ramp-out cannot be scheduled
+  // (the pump cannot know the queue is dry until it is), so a truncated tail
+  // ends at full amplitude: the stated limitation of the fallback.
+  const BURST_FADE_FRAMES = 96
+  const scheduleChunk = (c: PlaybackContext, samples: Float32Array, fadeHead: boolean): void => {
+    const buf = c.createBuffer!(1, samples.length, c.sampleRate)
+    buf.getChannelData(0).set(samples)
+    if (fadeHead) {
+      const data = buf.getChannelData(0)
+      for (let i = 0; i < BURST_FADE_FRAMES && i < data.length; i++) data[i] *= i / BURST_FADE_FRAMES
+    }
+    const src = c.createBufferSource!()
+    src.buffer = buf
+    src.onended = () => {
+      const i = sources.indexOf(src)
+      if (i >= 0) sources.splice(i, 1)
+      // Only the EOS tail's last source drains; a mid-stream source ending
+      // is an underrun gap, not a stream end.
+      if (eos && sources.length === 0) retireDrained()
+    }
+    src.connect(analyser!)
+    src.start(scheduledUntil)
+    scheduledUntil += samples.length / c.sampleRate
+    sources.push(src)
+  }
+
+  // MDN: the ended event fires when a stop time is reached, so stop() fires
+  // it too. Nulling the handler first keeps an interrupted or torn-down
+  // source from reaching the drain path.
+  const stopSources = (): void => {
+    for (const s of sources) {
+      s.onended = null
+      s.stop()
+    }
+    sources = []
+  }
+
+  // The fallback's attachNode: one core per stream, the single flush point
+  // for the cold-start pending queue (pending is empty whenever a stream is
+  // already attached), and the deferred EOS follows the data. A retired
+  // stream reattaches lazily from the next write.
+  const attachStream = (): void => {
+    if (core || !fallbackReady) return
+    const c = ctx!
+    // The worklet logs trim/underrun loudly; the fallback's emit stays a
+    // no-op because the pump drains the queue on every write, leaving the
+    // trim ceiling structurally out of reach here.
+    core = new JitterBufferCore(c.sampleRate, () => {})
+    while (pending.length > 0) core.write(f32FromInt16(toInt16(pending.shift()!)))
+    pump()
+    if (pendingEnd) {
+      pendingEnd = false
+      endStream()
+    }
   }
 
   // Node lifecycle (voice-go page.go:142-147 precedent): one node per stream.
@@ -437,6 +630,27 @@ export function createPlayback(deps: PlaybackDeps = {}): Playback {
       const c = create()
       ctx = c
       await c.resume().catch(() => {})
+      // AudioWorklet is a secure-context-only API: insecure-context WebViews
+      // leave ctx.audioWorklet undefined, and reading it here used to kill
+      // the whole graph (every PCM chunk then piled up silently). Probe
+      // before addModule and take the fallback outlet instead.
+      if (typeof c.audioWorklet === 'undefined') {
+        // Torn down mid-prime (teardown nulls the closure's ctx): this
+        // context is closed, and building the fallback graph on it would
+        // resurrect a dead session's audio.
+        if (ctx !== c) return
+        fallbackReady = true
+        // Same aura tap as the worklet branch (AnalyserNode is not
+        // secure-context-gated, so the visualizer stays live on http).
+        analyser = c.createAnalyser()
+        const sized = analyser as PlaybackAnalyser & { fftSize?: number; smoothingTimeConstant?: number }
+        sized.fftSize = 1024
+        sized.smoothingTimeConstant = 0.55
+        analyser.connect(c.destination)
+        td = new Uint8Array(1024)
+        attachStream()
+        return
+      }
       const url = URL.createObjectURL(new Blob([PLAYBACK_WORKLET_SRC], { type: 'text/javascript' }))
       await c.audioWorklet.addModule(url)
       // Torn down mid-prime (teardown nulls the closure's ctx): this
@@ -466,6 +680,11 @@ export function createPlayback(deps: PlaybackDeps = {}): Playback {
   return {
     ensureAudio,
     write(pcm: Uint8Array): void {
+      if (fallbackReady) {
+        attachStream()
+        deliverFallback(pcm)
+        return
+      }
       if (!node) attachNode()
       if (!node) {
         pushPending(framed(pcm))
@@ -479,6 +698,17 @@ export function createPlayback(deps: PlaybackDeps = {}): Playback {
       // attach — the next stream starts from a clean queue.
       pending = []
       pendingEnd = false
+      if (fallbackReady) {
+        // Fallback semantics: a cut round owes no drain (only EOS drains),
+        // unlike the worklet path below, whose interrupt retires the node and
+        // fires drained synchronously. The only production caller nulls the
+        // queue first, so the difference is unobservable.
+        stopSources()
+        core = null
+        eos = false
+        scheduledUntil = 0
+        return
+      }
       const n = node
       if (!n) return
       n.port.postMessage({ event: 'interrupt' })
@@ -491,6 +721,10 @@ export function createPlayback(deps: PlaybackDeps = {}): Playback {
       drainedCb?.()
     },
     end(): void {
+      if (core) {
+        endStream()
+        return
+      }
       if (!node) {
         // Deferred EOS: the queued stream still owes the worklet its retire.
         // An empty queue owes nothing — recording it would post 'end' ahead
@@ -511,6 +745,15 @@ export function createPlayback(deps: PlaybackDeps = {}): Playback {
     async teardown(): Promise<void> {
       node?.disconnect()
       node = null
+      // Fallback line teardown (node?.disconnect() equivalent): the sources
+      // are stopped here, not at close(), so audio cannot keep playing while
+      // the close settles; guarded, so no ended can drain a torn-down session.
+      // A no-op on the worklet path (sources only ever populate in fallback).
+      stopSources()
+      core = null
+      fallbackReady = false
+      eos = false
+      scheduledUntil = 0
       analyser = null
       td = null
       ensurePromise = null
