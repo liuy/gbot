@@ -476,10 +476,11 @@ describe('speech card', () => {
 
   describe('monitor', () => {
     const REQUESTS = [
-      { time: '12:12:25', path: '/v1/audio/transcriptions', status: 200, audioSec: 7.76, tookSec: 3.472, rtf: 0.447 },
-      { time: '12:12:33', path: '/v1/audio/transcriptions', status: 200, audioSec: 7.76, tookSec: 0.264, rtf: 0.034 },
-      { time: '12:12:33', path: '/v1/audio/transcriptions', status: 200, audioSec: 7.76, tookSec: 0.243, rtf: 0.031 },
-      { time: '12:12:33', path: '/v1/audio/transcriptions', status: 200, audioSec: 7.76, tookSec: 0.234, rtf: 0.03 },
+      { time: '12:12:25', path: '/v1/audio/transcriptions', status: 200, kind: 'stt', audioSec: 7.76, tookSec: 3.472 },
+      { time: '12:12:33', path: '/v1/audio/transcriptions', status: 200, kind: 'stt', audioSec: 7.76, tookSec: 0.264 },
+      { time: '12:12:35', path: '/v1/audio/speech', status: 200, kind: 'tts', audioSec: 6.24, tookSec: 2.248 },
+      // A row whose detail never parsed (error rows) carries no kind.
+      { time: '12:12:40', path: '/v1/audio/speech', status: 500 },
     ]
     const STATUS = {
       type: 'status',
@@ -508,8 +509,12 @@ describe('speech card', () => {
       const m = await monitored()
       expect(monRowValues(m)).toEqual(['qwen3-asr-1.7b (Q8_0)', 'Tesla P40', '12m'])
       const table = monCards(m)[1].querySelector('tbody') as HTMLTableSectionElement
+      const head = (monCards(m)[1].querySelector('thead') as HTMLTableSectionElement).rows[0]
+      expect(Array.from(head.cells).map((c) => c.textContent)).toEqual(['Time', 'Type', 'Audio', 'Took'])
       expect(table.rows).toHaveLength(4)
-      expect(Array.from(table.rows[0].cells).map((c) => c.textContent)).toEqual(['12:12:25', '7.76 s', '3.472 s', '0.447'])
+      expect(Array.from(table.rows[0].cells).map((c) => c.textContent)).toEqual(['12:12:25', 'STT', '7.76 s', '3.472 s'])
+      expect(Array.from(table.rows[2].cells).map((c) => c.textContent)).toEqual(['12:12:35', 'TTS', '6.24 s', '2.248 s'])
+      expect(Array.from(table.rows[3].cells).map((c) => c.textContent)).toEqual(['12:12:40', '—', '—', '—'])
     })
 
     it('the auto device reads auto', async () => {

@@ -88,6 +88,8 @@ const REQ_ROW_WITH_REGIONS =
   '17:01:13  POST /v1/audio/transcriptions    200     1.09 s of audio at 16000 Hz: waited 0.000 s, 1 regions, 9 bytes of text in 0.183 s'
 const REQ_ROW_PLAIN =
   '18:49:49  POST /v1/audio/transcriptions    200     1.00 s of audio at 16000 Hz: waited 0.001 s, 0 bytes of text in 0.424 s'
+const REQ_ROW_TTS =
+  '00:25:36  POST /v1/audio/speech            200     voice aiden, seed 7467155683952739: waited 0.000 s, time to first audio 0.046 s, 6.24 s of audio in 2.248 s'
 const REQ_ROW_HEALTH = '18:49:15  GET  /health                     200'
 
 function makeProc(pid: number): FakeProc {
@@ -390,17 +392,34 @@ describe('speech protocol bridge', () => {
           time: '17:01:13',
           path: '/v1/audio/transcriptions',
           status: 200,
+          kind: 'stt',
           audioSec: 1.09,
           tookSec: 0.183,
-          rtf: 0.168,
         },
         {
           time: '18:49:49',
           path: '/v1/audio/transcriptions',
           status: 200,
+          kind: 'stt',
           audioSec: 1.0,
           tookSec: 0.424,
-          rtf: 0.424,
+        },
+      ])
+    })
+
+    it('synthesis rows parse with the tts kind', async () => {
+      const host = await load({ model: 'qwen3-asr-0.6b' }, { state: svcState({ state: 'ready', startedAt: 1700000000 }) })
+      host.logTailRes = { data: REQ_ROW_TTS + '\n', nextOffset: REQ_ROW_TTS.length + 1 }
+      await sendFrame(host, { type: 'status' })
+      const reqs = repliesOf(host, 'status')[0].requests as Record<string, unknown>[]
+      expect(reqs).toEqual([
+        {
+          time: '00:25:36',
+          path: '/v1/audio/speech',
+          status: 200,
+          kind: 'tts',
+          audioSec: 6.24,
+          tookSec: 2.248,
         },
       ])
     })

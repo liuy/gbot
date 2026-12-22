@@ -11,11 +11,13 @@ const prefix = 'web/ui/';
 const maxLines = Number(process.env.WEB_MUTATE_MAX_LINES ?? 500);
 
 // Vendored plugin sources live outside web/ui; stryker only mutates files
-// under its cwd, where the per-file symlinks in plugins-browser/ mirror them.
+// under its cwd, where the per-file symlinks in plugins-*/ mirror them.
 const pluginMap = {
   'plugins/browser/ui.js': 'plugins-browser/ui.js',
   'plugins/browser/protocol.js': 'plugins-browser/protocol.js',
   'plugins/browser/repls/harness.js': 'plugins-browser/harness.js',
+  'plugins/speech/ui.js': 'plugins-speech/ui.js',
+  'plugins/speech/protocol.js': 'plugins-speech/protocol.js',
 };
 
 const git = (...args) => {
@@ -31,7 +33,7 @@ if (!git('rev-parse', '--verify', '-q', base).trim()) {
   process.exit(0);
 }
 
-const out = git('diff', '-U0', '--diff-filter=ACMR', base, '--', `${prefix}src`, 'plugins/browser');
+const out = git('diff', '-U0', '--diff-filter=ACMR', base, '--', `${prefix}src`, 'plugins/browser', 'plugins/speech');
 
 const hunks = new Map(); // file -> [start-end, ...]
 let file = null;

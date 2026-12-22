@@ -500,12 +500,16 @@ func TestSpeechHotPath(t *testing.T) {
 		t.Fatalf("requests = %v, want at least the two startup rows", reqs)
 	}
 	r0, _ := reqs[0].(map[string]any)
-	if r0["time"] != "17:01:13" || r0["audioSec"] != 1.09 || r0["tookSec"] != 0.183 || r0["rtf"] != 0.168 {
-		t.Errorf("requests[0] = %v, want the regions row (17:01:13 / 1.09 / 0.183 / rtf 0.168)", r0)
+	if r0["time"] != "17:01:13" || r0["kind"] != "stt" || r0["audioSec"] != 1.09 || r0["tookSec"] != 0.183 {
+		t.Errorf("requests[0] = %v, want the regions row (17:01:13 / stt / 1.09 / 0.183)", r0)
 	}
 	r1, _ := reqs[1].(map[string]any)
-	if r1["time"] != "18:49:49" || r1["audioSec"] != 1.0 || r1["tookSec"] != 0.424 || r1["rtf"] != 0.424 {
-		t.Errorf("requests[1] = %v, want 18:49:49 / 1.00 / 0.424 / rtf 0.424", r1)
+	if r1["time"] != "18:49:49" || r1["kind"] != "stt" || r1["audioSec"] != 1.0 || r1["tookSec"] != 0.424 {
+		t.Errorf("requests[1] = %v, want 18:49:49 / stt / 1.00 / 0.424", r1)
+	}
+	r2, _ := reqs[2].(map[string]any)
+	if r2["time"] != "19:02:07" || r2["kind"] != "tts" || r2["audioSec"] != 6.24 || r2["tookSec"] != 2.248 {
+		t.Errorf("requests[2] = %v, want 19:02:07 / tts / 6.24 / 2.248", r2)
 	}
 	// The memory metric is gone (GPU-backed weights never showed in RSS).
 	if sat := serveOf(t, st)["startedAt"]; sat == nil || sat.(float64) <= 0 || sat.(float64) > float64(time.Now().Unix()) { // REAL-TIME: the unix stamp is only sane against the wall clock

@@ -84,6 +84,9 @@ func main() {
 	fmt.Println("Ready at http://127.0.0.1:" + strconv.Itoa(port) + "/")
 	fmt.Println(rowAt("17:01:13", "1.09", "0.183", "1 regions, 9 bytes of text"))
 	fmt.Println(rowAt("18:49:49", "1.00", "0.424", "0 bytes of text"))
+	// A synthesis row in the real serve's shape, so the Go-side hot path
+	// exercises the TTS parsing too.
+	fmt.Println("19:02:07  POST /v1/audio/speech            200     voice aiden, seed 7467155683952739: waited 0.000 s, time to first audio 0.046 s, 6.24 s of audio in 2.248 s")
 
 	term := make(chan os.Signal, 1)
 	signal.Notify(term, syscall.SIGTERM)

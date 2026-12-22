@@ -244,6 +244,8 @@ function pollLog() {
 var REQ = /^(\d{2}:\d{2}:\d{2})\s+(GET|POST|PUT|DELETE)\s+(\S+)\s+(\d{3})(?:\s+(.*))?$/
 // Transcription detail, regions optional.
 var DET = /^([\d.]+) s of audio at (\d+) Hz: waited ([\d.]+) s(?:, (\d+) regions)?, (\d+) bytes of text in ([\d.]+) s$/
+// Synthesis detail: "voice aiden, seed 7467155683952739: waited 0.000 s, time to first audio 0.046 s, 6.24 s of audio in 2.248 s".
+var SYN = /^voice (\S+), seed (\d+): waited ([\d.]+) s, time to first audio ([\d.]+) s, ([\d.]+) s of audio in ([\d.]+) s$/
 // Pull progress: "    5 MB of 39 MB, 12%, 1.2 MB/s".
 var PROG = /^\s*([\d.]+) (\w+) of ([\d.]+) (\w+), (\d+)%, ([\d.]+ \w+\/s)$/
 // The load banner: "  Qwen3-ASR-0.6B  recognition  CUDA1  1.22 s" — the
@@ -265,9 +267,16 @@ function handleServeLine(line) {
     var req = { time: r[1], path: r[3], status: Number(r[4]) }
     var d = r[5] ? DET.exec(r[5]) : null
     if (d) {
+      req.kind = 'stt'
       req.audioSec = Number(d[1])
       req.tookSec = Number(d[6])
-      req.rtf = Math.round((req.tookSec / req.audioSec) * 1000) / 1000
+    } else if (r[5]) {
+      var s = SYN.exec(r[5])
+      if (s) {
+        req.kind = 'tts'
+        req.audioSec = Number(s[5])
+        req.tookSec = Number(s[6])
+      }
     }
     requests.push(req)
     if (requests.length > REQUESTS_MAX) requests.shift()

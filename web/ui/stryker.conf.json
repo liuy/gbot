@@ -22,7 +22,8 @@
     "src/**/*.ts",
     "!src/**/*.test.ts",
     "!src/vitest-setup.ts",
-    "plugins-browser/*.js"
+    "plugins-browser/*.js",
+    "plugins-speech/*.js"
   ],
   "ignorePatterns": [
     "node_modules",

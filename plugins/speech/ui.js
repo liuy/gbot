@@ -498,7 +498,7 @@ export function mount(container, ctx) {
     const table = el('table', 'w-full border-collapse text-[12px]')
     const thead = el('thead')
     const hrow = el('tr')
-    for (const w of ['Time', 'Audio', 'Took', 'RTF']) {
+    for (const w of ['Time', 'Type', 'Audio', 'Took']) {
       const th = el('th', 'text-left text-t3 text-[10px] tracking-wider font-medium px-1.5 py-1 border-b border-hairline')
       th.textContent = w
       hrow.append(th)
@@ -509,9 +509,9 @@ export function mount(container, ctx) {
       const tr = el('tr')
       const cells = [
         r.time || '—',
+        r.kind ? r.kind.toUpperCase() : '—',
         typeof r.audioSec === 'number' ? r.audioSec + ' s' : '—',
         typeof r.tookSec === 'number' ? r.tookSec + ' s' : '—',
-        typeof r.rtf === 'number' ? String(r.rtf) : '—',
       ]
       for (const c of cells) {
         const td = el('td', 'px-1.5 py-1.5 font-mono text-[11px] tabular-nums')
