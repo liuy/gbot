@@ -69,7 +69,6 @@ export const dict: Dict = {
   rdStateFailed: '连接失败',
   savedRestart: '已保存 · 重启守护进程后生效',
   ttsVoice: '音色',
-  ttsVoiceDefault: '默认（引擎预设）',
   sttNotConfigured: '未配置',
   ttsNotConfigured: '未配置',
   llmRow: '语言模型',

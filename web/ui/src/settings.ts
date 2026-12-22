@@ -797,10 +797,11 @@ export function createSettingsPage(
         panel.append(...rows)
       }
       // TTS only: a voice picker fed by the engine's own catalog
-      // (/api/tts/voices proxies audio.cpp GET /audio/voices). The list is
-      // backend knowledge; empty selection falls back to the engine's
-      // default preset. Radio rows — the model-row idiom — not a native
-      // <select> popup (user ruling: align with the other selectors).
+      // (/api/tts/voices). The list is backend knowledge. No "default" row:
+      // the OpenAI speech protocol makes voice a required parameter with no
+      // default semantics, and the audio.cpp default-preset backend is
+      // retired. Radio rows — the model-row idiom — not a native <select>
+      // popup (user ruling: align with the other selectors).
       if (kind === 'tts') {
         const cur = current() as { provider: string; model: string; voice?: string }
         const group = createElement('div', 'text-[11px] text-t3 font-medium pt-2.5 pb-1 border-t border-hairline')
@@ -833,14 +834,13 @@ export function createSettingsPage(
           })
           return row
         }
-        panel.appendChild(voiceRow('', t('ttsVoiceDefault')))
         fetchTTSVoices()
           .then((voices) => {
             if (epoch !== panelEpoch) return // a newer render owns the panel
             for (const v of voices) panel.appendChild(voiceRow(v, v))
           })
           .catch(() => {
-            /* default row only; backend list is optional */
+            /* no rows; the backend list is optional knowledge */
           })
       }
     }

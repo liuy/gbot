@@ -91,7 +91,6 @@ export const dict = {
   rdStateFailed: 'Connection failed',
   savedRestart: 'Saved · restart daemon to apply',
   ttsVoice: 'Voice',
-  ttsVoiceDefault: 'Default (engine preset)',
   sttNotConfigured: 'Not configured',
   ttsNotConfigured: 'Not configured',
   llmRow: 'Language model',

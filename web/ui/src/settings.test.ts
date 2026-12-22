@@ -2932,10 +2932,12 @@ describe('STT settings surface', () => {
     ;(ttsCard.firstElementChild as HTMLElement).click()
     await vi.waitFor(() => {
       const rows = Array.from(page.root.querySelectorAll('[data-tts-voice]')) as HTMLElement[]
-      expect(rows.map((r) => r.dataset.ttsVoice)).toEqual(['', 'Aiden', 'Serena', 'Ryan'])
+      expect(rows.map((r) => r.dataset.ttsVoice)).toEqual(['Aiden', 'Serena', 'Ryan'])
     })
-    // No native picker — the rows ride the model-row radio idiom.
+    // No native picker — the rows ride the model-row radio idiom, and there is
+    // no "default" row: voice is required with no default semantics.
     expect(page.root.querySelector('[data-tts-panel] select')).toBeNull()
+    expect(page.root.querySelector('[data-tts-voice=""]')).toBeNull()
     const serena = Array.from(page.root.querySelectorAll('[data-tts-voice]')).find(
       (r) => (r as HTMLElement).dataset.ttsVoice === 'Serena',
     ) as HTMLElement
@@ -2953,7 +2955,7 @@ describe('STT settings surface', () => {
     ;(ttsCard.firstElementChild as HTMLElement).click()
     ;(ttsCard.firstElementChild as HTMLElement).click()
     await vi.waitFor(() => {
-      expect(page.root.querySelectorAll('[data-tts-voice]')).toHaveLength(4)
+      expect(page.root.querySelectorAll('[data-tts-voice]')).toHaveLength(3)
     })
   })
 
@@ -3737,19 +3739,17 @@ describe('default model cards', () => {
       new MouseEvent('click', { bubbles: true }),
     )
     await vi.waitFor(() => {
-      expect(page.root.querySelectorAll('[data-tts-voice]').length).toBe(3)
+      expect(page.root.querySelectorAll('[data-tts-voice]').length).toBe(2)
     })
-    const def = page.root.querySelector('[data-tts-voice=""]') as HTMLElement
     const aiden = page.root.querySelector('[data-tts-voice="Aiden"]') as HTMLElement
     const serena = page.root.querySelector('[data-tts-voice="Serena"]') as HTMLElement
-    // Configured voice carries the blue selection; default and others do not.
+    // Configured voice carries the blue selection; others do not (there is no
+    // default row to carry it either).
     expect((aiden.firstElementChild as HTMLElement).className).toContain('border-blue')
     expect((aiden.firstElementChild as HTMLElement).firstElementChild).toBeTruthy()
-    expect((def.firstElementChild as HTMLElement).className).toContain('border-t3')
     expect((serena.firstElementChild as HTMLElement).className).toContain('border-t3')
     expect((aiden.children[1] as HTMLElement).className).toBe('text-xs font-mono text-blue')
     expect((serena.children[1] as HTMLElement).className).toBe('text-xs font-mono')
-    expect(def.textContent).toBe(t('ttsVoiceDefault'))
     // The voice group is the second non-row header (after the provider group).
     const headers = Array.from((page.root.querySelector('[data-tts-panel]') as HTMLElement).children).filter(
       (el) => !el.hasAttribute('data-tts-voice') && !el.hasAttribute('data-tts-model'),
@@ -3800,15 +3800,20 @@ describe('default model cards', () => {
     expect(mock.mock.calls.filter(([u, i]) => u === '/api/settings/tts' && i?.method === 'PUT')).toHaveLength(0)
   })
 
-  it('a voices reply without the field renders only the default row', async () => {
+  it('a voices reply without the field renders no voice rows', async () => {
     const page = await openPage(makeFetchHandler({ payload: AUDIO_PAYLOAD, ttsVoicesAbsent: true }), AUDIO_PAYLOAD)
     ;(page.root.querySelector('[data-tts-card]') as HTMLElement).firstElementChild!.dispatchEvent(
       new MouseEvent('click', { bubbles: true }),
     )
     await flushMicrotasks()
     await flushMicrotasks()
-    expect(page.root.querySelectorAll('[data-tts-voice]').length).toBe(1)
-    expect(page.root.querySelector('[data-tts-voice=""]')).toBeTruthy()
+    expect(page.root.querySelectorAll('[data-tts-voice]').length).toBe(0)
+    // The picker's group header stays; only the rows are catalog-fed.
+    expect(
+      Array.from((page.root.querySelector('[data-tts-panel]') as HTMLElement).children).some(
+        (el) => el.textContent === t('ttsVoice'),
+      ),
+    ).toBe(true)
   })
 
   it('the voices catalog is cached per page — reopening does not refetch', async () => {
@@ -3835,7 +3840,8 @@ describe('default model cards', () => {
     const page = await openPage(mock as unknown as ReturnType<typeof makeFetchHandler>, AUDIO_PAYLOAD)
     const card = page.root.querySelector('[data-tts-card]') as HTMLElement
     card.firstElementChild!.dispatchEvent(new MouseEvent('click', { bubbles: true }))
-    await vi.waitFor(() => expect(page.root.querySelectorAll('[data-tts-voice]').length).toBe(1))
+    // The failure lands (cache clears) with no row to show for it.
+    await flushMicrotasks()
     card.firstElementChild!.dispatchEvent(new MouseEvent('click', { bubbles: true })) // collapse
     fail = false
     card.firstElementChild!.dispatchEvent(new MouseEvent('click', { bubbles: true })) // reopen retries
@@ -6298,35 +6304,25 @@ describe('mutate round two', () => {
     await vi.waitFor(() => expect(toastText(page3)).toBe(t('saveFailed')('error')))
   })
 
-  it('a configured tts card offers pointer voice rows with exact dot classes; default selected without a voice', async () => {
-    let putBody: { provider: string; model: string; voice?: string } | undefined
+  it('a configured tts card offers pointer voice rows with exact dot classes; no row selected without a voice', async () => {
     const payload: SettingsPayload = {
       ...AUDIO_PAYLOAD,
       tts: { provider: 'audiocpp', model: 'tts-voice' },
     }
-    const page = await openPage(makeFetchHandler({ payload, onPutTts: (b) => (putBody = b) }), payload)
+    const page = await openPage(makeFetchHandler({ payload }), payload)
     ;(page.root.querySelector('[data-tts-card]') as HTMLElement).firstElementChild!.dispatchEvent(
       new MouseEvent('click', { bubbles: true }),
     )
     await vi.waitFor(() => expect(page.root.querySelector('[data-tts-voice="Serena"]')).toBeTruthy())
     const serena = page.root.querySelector('[data-tts-voice="Serena"]') as HTMLElement
     expect(serena.className).toBe('flex items-center gap-2.5 py-2 cursor-pointer')
-    const def = page.root.querySelector('[data-tts-voice=""]') as HTMLElement
-    // No voice configured: the default preset row is the selected one.
-    expect((def.firstElementChild as HTMLElement).className).toBe(
-      'w-[14px] h-[14px] rounded-full border flex items-center justify-center border-blue',
-    )
-    expect((def.firstElementChild as HTMLElement).firstElementChild!.className).toBe(
-      'w-[7px] h-[7px] rounded-full bg-blue',
-    )
     expect((serena.firstElementChild as HTMLElement).className).toBe(
       'w-[14px] h-[14px] rounded-full border flex items-center justify-center border-t3',
     )
     expect((serena.firstElementChild as HTMLElement).firstElementChild).toBeNull()
-    // Clicking the already-selected default while unset is a no-op.
-    def.click()
-    await flushMicrotasks()
-    expect(putBody).toBeUndefined()
+    // No voice configured and no default row: nothing carries the selection.
+    expect(page.root.querySelector('[data-tts-voice=""]')).toBeNull()
+    expect(Array.from(page.root.querySelectorAll('[data-tts-voice]')).filter((r) => r.querySelector('.bg-blue'))).toHaveLength(0)
   })
 
   it('both copy paths leave a styled scratch textarea behind only transiently', async () => {
