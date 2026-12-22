@@ -17,8 +17,8 @@ const serviceLogTailBytes = 400
 // path+".1" (one previous generation) at max bytes, and never fails a write
 // once open. The spawn hands the file descriptor itself to the child, so the
 // child's output survives the daemon that spawned it; that also means the cap
-// only bounds writers through this type, not the child — a serve adopted by a
-// later daemon can pass max bytes until its next spawn.
+// only bounds writers through this type, not the child; a serve registered
+// by a later daemon can pass max bytes until its next spawn.
 type cappedLog struct {
 	mu   sync.Mutex
 	path string

@@ -64,6 +64,14 @@ type ServiceSpec struct {
 	// or args-less file means the service is not wanted right now, so the
 	// Manager skips the spawn instead of starting a headless process.
 	ArgsFile bool `json:"argsFile,omitempty"`
+	// Lifecycle "detach" takes the service out of the daemon's ownership: a
+	// still-serving process survives daemon exit and the next boot registers
+	// it off the health probe instead of spawning a second one against the
+	// taken port. This exists for the speech serve, whose GPU memory the
+	// driver reclaims too slowly for a kill-then-respawn across a daemon
+	// restart: the replacement allocates before the old process is gone and
+	// dies of CUDA OOM. Empty or "managed" is the default kill-and-respawn.
+	Lifecycle string `json:"lifecycle,omitempty"`
 }
 
 // ServiceArgsFileName is the args file an ArgsFile service reads at spawn,

@@ -13,6 +13,7 @@
       "argsFile": true,
       "health": "/health",
       "keepData": true,
+      "lifecycle": "detach",
       "env": {
         "SPEECH_MODEL_DIR": "${GBOT_PLUGIN_DATA}/models"
       }

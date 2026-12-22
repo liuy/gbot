@@ -37,6 +37,9 @@ const (
 	stateCrashed   = "crashed"
 	stateStopped   = "stopped"
 
+	lifecycleManaged = "managed"
+	lifecycleDetach  = "detach"
+
 	defaultProjectPrefix = "gbot-plugin-"
 	upWaitTimeout        = "300"
 )
@@ -483,7 +486,12 @@ func (m *Manager) Close() {
 				svc.serving = false
 			}
 			if svc.proc != nil {
-				procs = append(procs, svc.proc)
+				// A detach service outlives the daemon: the row drops the
+				// handle but the process keeps serving, and the next boot's
+				// health probe registers it off the persisted port.
+				if svc.spec.Lifecycle != lifecycleDetach {
+					procs = append(procs, svc.proc)
+				}
 				svc.proc = nil
 			}
 		}
@@ -758,7 +766,7 @@ func (m *Manager) reconcileProcService(ctx context.Context, p *PluginPieces, id 
 		proxyPort = svc.proxy.Port
 	}
 	m.mu.Unlock()
-	if proc != nil && proc.alive() {
+	if proc != nil && recordAlive(proc) {
 		result, probeFailure := probeHealth(proc.port, spec.Health)
 		switch result {
 		case probeOK:
@@ -776,6 +784,13 @@ func (m *Manager) reconcileProcService(ctx context.Context, p *PluginPieces, id 
 		case probeBad:
 			// The process's own verdict: respawn below.
 		}
+	} else if proc != nil && proc.cmd == nil {
+		// A registered record has no cmd and no exit goroutine, so nobody
+		// spoke for its death: the hot pass that notices the gone pid reports
+		// it the way onProcExit would have, before the respawn below says
+		// starting. A spawned record in this spot is the exit goroutine's
+		// news, not this pass's.
+		m.emit(ctx, plugin, svc, ServiceState{ID: id, State: stateCrashed, Error: fmt.Sprintf("registered pid %d is gone", proc.pid)})
 	}
 	m.stopRow(ctx, plugin, id, svc)
 
@@ -792,7 +807,8 @@ func (m *Manager) reconcileProcService(ctx context.Context, p *PluginPieces, id 
 
 	// Reuse the listener across reconciles so the origin stays put (OAuth
 	// callback URLs are registered against it). state.json is read here too:
-	// its PID is the adoption witness for a process a previous daemon left.
+	// its PID is the registration witness for a process a previous daemon
+	// left.
 	prev, _ := readServiceState(m.dataDir(plugin))
 	proxyPort = 0
 	var created *ConsoleProxy
@@ -816,12 +832,31 @@ func (m *Manager) reconcileProcService(ctx context.Context, p *PluginPieces, id 
 		}
 	}
 
-	// No adoption here: a leftover process from a previous daemon dies with
-	// that daemon's Close, and this spawn is the only way a service comes
-	// back. Adopting a live pid would skip the spawn below, and the parent's
-	// exit close would then kill the adopted process with nothing left to
-	// respawn it — the December 21 morning incident, three dictation
-	// failures in a row. Kill and respawn stays the single recovery line.
+	// A detach service's process survives the daemon that spawned it, so the
+	// health probe on the persisted port is the boot question: an answer
+	// means the serve is alive and the row registers it instead of spawning
+	// a second one against the taken port. Registration first verifies the
+	// pid's executable (pidRunsBinary): a recycled pid would turn stopProc's
+	// group signals onto an innocent process. The registered record has no
+	// cmd and nothing to reap; stopProc signals the group by pid, and
+	// State()'s live facts read the foreign process like a spawned one. A
+	// managed service never registers: its process dies with the daemon's
+	// Close, and spawning is the single recovery line. The December 21
+	// morning incident, three dictation failures in a row, was a registered
+	// pid left with nothing to respawn it.
+	if spec.Lifecycle == lifecycleDetach && prev.PID > 0 && prev.HostPort > 0 && pidRunsBinary(prev.PID, binPath) {
+		if result, _ := probeHealth(prev.HostPort, spec.Health); result == probeOK {
+			env, err := resolveServiceEnv(m.dataDir(plugin), id, spec, prev.HostPort, proxyPort, dataDirPath)
+			if err != nil {
+				return m.crash(ctx, plugin, svc, created, fmt.Errorf("service %s: %w", id, err))
+			}
+			m.mu.Lock()
+			svc.proc = &serviceProc{pid: prev.PID, port: prev.HostPort, startedAt: time.Unix(prev.StartedAt, 0), done: make(chan struct{})}
+			m.mu.Unlock()
+			slog.Info("plugins: registered detach service", "plugin", plugin, "service", id, "pid", prev.PID, "port", prev.HostPort)
+			return m.finishReady(ctx, plugin, id, spec, svc, prev.HostPort, proxyPort, dataDirPath, "", env)
+		}
+	}
 	slog.Info("plugins: boot reconcile", "plugin", plugin, "service", id, "statePid", prev.PID, "statePort", prev.HostPort)
 
 	// An argsFile service runs only what its args file asks for: an empty or
@@ -1068,7 +1103,7 @@ func (m *Manager) stopRow(_ context.Context, plugin, id string, svc *serviceRunt
 // at the service, start serving once, report ready with the resolved env.
 func (m *Manager) finishReady(ctx context.Context, plugin, id string, spec *ServiceSpec, svc *serviceRuntime, port, proxyPort int, dataDirPath, volumeFrom string, env map[string]string) error {
 	st := serviceStateFile{HostPort: port, ProxyPort: proxyPort, DataDir: dataDirPath, Image: spec.Image, KeepData: spec.KeepData, VolumeFrom: volumeFrom}
-	// The adoption witness: pid, port and start stamp are what a freshly
+	// The registration witness: pid, port and start stamp are what a freshly
 	// booted Manager needs to manage this process in place.
 	if svc.proc != nil {
 		st.PID = svc.proc.pid

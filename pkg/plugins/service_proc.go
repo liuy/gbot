@@ -30,7 +30,7 @@ type serviceProc struct {
 // Windows. The child gets the log file descriptor itself, not a pipe with a
 // daemon-side copier: a daemon that dies without cleanup must leave the
 // service writing its log on its own — a pipe would tie every later output
-// line to the dying daemon's fd table, and adoption could never re-wire
+// line to the dying daemon's fd table, and registration could never re-wire
 // another process's stdout. Stdout and Stderr being the same *os.File makes
 // exec give both streams that one descriptor, so the child's own write order
 // is preserved.
@@ -89,8 +89,26 @@ func (p *serviceProc) exitStatus() string {
 // stopProc terminates the process, waits grace, then hard-kills the group.
 // Returns once done is closed. p must be non-nil (callers nil-guard: rows
 // outlive their processes); a process that already exited returns as soon as
-// its Wait lands.
+// its Wait lands. A registered record (no cmd, done never closes) has no Wait
+// to await: signal the group by pid and poll the pid itself.
 func stopProc(p *serviceProc, grace time.Duration) {
+	if p.cmd == nil {
+		terminatePIDGroup(p.pid)
+		deadline := time.Now().Add(grace)
+		for pidAlive(p.pid) && time.Now().Before(deadline) {
+			time.Sleep(10 * time.Millisecond)
+		}
+		if pidAlive(p.pid) {
+			killGroup(p.pid)
+			// killGroup's death is asynchronous too: hold until the pid is
+			// gone, or a same-port respawn can lose the bind race to the
+			// dying pid.
+			for pidAlive(p.pid) && time.Now().Before(deadline) {
+				time.Sleep(10 * time.Millisecond)
+			}
+		}
+		return
+	}
 	if !p.alive() {
 		<-p.done
 		return

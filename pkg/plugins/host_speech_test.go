@@ -630,7 +630,3 @@ func TestSpeechRecovery(t *testing.T) {
 	mgr.Close()
 	pollESRCH(t, pid)
 }
-
-// Adoption: a fresh Manager (the new daemon) finds the live serve through
-// state.json's pid, keeps it (same pid, same port, ready) instead of
-// spawning a second one against the taken port, and its Close retires it.

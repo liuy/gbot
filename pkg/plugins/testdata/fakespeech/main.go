@@ -10,7 +10,7 @@
 // unit tests cover it with programmable procs). The state file lands beside
 // the binary — the staged ~/.gbot/bin — where the tests already know to
 // look; the cwd (the Manager's service dir) is off-limits because the
-// Manager keeps its own adoption state.json there.
+// Manager keeps its own registration state.json there.
 package main
 
 import (
@@ -73,7 +73,7 @@ func main() {
 
 	// The argv+pid witness, beside the binary (the staged ~/.gbot/bin) —
 	// the cwd is the service dir, whose state.json belongs to the Manager's
-	// adoption witness and must not be overwritten.
+	// registration witness and must not be overwritten.
 	state, _ := json.Marshal(map[string]any{"pid": os.Getpid(), "port": port, "argv": os.Args})
 	if err := os.WriteFile(filepath.Join(filepath.Dir(os.Args[0]), "state.json"), state, 0o644); err != nil {
 		fmt.Println("speech: state: " + err.Error())

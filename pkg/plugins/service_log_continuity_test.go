@@ -103,11 +103,11 @@ func TestServiceLog_ContinuesAcrossRestart(t *testing.T) {
 
 // A daemon that dies without cleanup (kill -9: no Close, its fds simply gone)
 // leaves a live serve whose stdout/stderr point at the dead daemon. The
-// replacement daemon adopts that serve (state.json pid alive, probe 200), and
-// the adoption probe is a request the serve logs itself — that line must land
-// in service.log. With the old pipe+copier wiring the probe line died with
-// the first daemon and the file froze at its last daemon-written byte: the
-// reported production symptom.
+// replacement daemon spawns its own serve (managed lifecycle: no registration
+// runs), and that serve's startup and probe traffic must land in service.log
+// after the orphan's last byte. With the old pipe+copier wiring the probe
+// line died with the first daemon and the file froze at its last
+// daemon-written byte: the reported production symptom.
 func TestServiceLog_ContinuesAfterDaemonDeathWithoutCleanup(t *testing.T) {
 	mgrA, piece, statePath := newLogContinuityFixture(t)
 	ctx := context.Background()
@@ -132,7 +132,7 @@ func TestServiceLog_ContinuesAfterDaemonDeathWithoutCleanup(t *testing.T) {
 	sizeAtDeath := int64(len(readBytes(t, logPath)))
 
 	// The replacement daemon boots over the same roots: the leftover serve
-	// is not its child and no adoption runs, so it spawns its own and the
+	// is not its child and no registration runs, so it spawns its own and the
 	// log keeps growing from where the orphan stopped.
 	mgrB := NewServiceManager(newFakeRunner(), mgrA.opts)
 	recB := &stateRecorder{}

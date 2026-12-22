@@ -13,7 +13,7 @@ import (
 
 // terminateProc sends SIGTERM to the process's group (pid == pgid: the spawn
 // went through mcp.SetProcessGroup), so the children the service forked get
-// the graceful signal too — the same group killGroup below assumes. ESRCH
+// the graceful signal too; the same group killGroup below assumes. ESRCH
 // means the group is already empty, which is success. Returns nothing:
 // stopProc and its callers are void, and the SIGKILL after the grace period
 // is the fallback.
@@ -36,13 +36,24 @@ func terminatePIDGroup(pid int) {
 }
 
 // pidAlive answers whether pid still exists (signal 0). A recycled pid reads
-// as alive, which is why adoption verifies the executable identity before it
-// trusts this.
+// as alive, which is why registration verifies the executable identity before
+// it trusts this.
 func pidAlive(pid int) bool {
 	if pid <= 0 {
 		return false
 	}
 	return syscall.Kill(pid, 0) == nil
+}
+
+// recordAlive answers whether a row's process record still names a live
+// process. A spawned record trusts its own Wait; a signal-0 probe could read
+// a recycled pid as alive; a registered record has no Wait and falls back to
+// the signal-0 probe the registration checked the executable identity of.
+func recordAlive(p *serviceProc) bool {
+	if p.cmd != nil {
+		return p.alive()
+	}
+	return pidAlive(p.pid)
 }
 
 // pidRunsBinary answers whether pid's executable is binPath, via the /proc

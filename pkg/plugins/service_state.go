@@ -16,7 +16,7 @@ import (
 // file is the only thing that can say whether, and which, data to remove.
 // DataDir is persisted beside the ports because the harness and the
 // placeholder loader read it; teardown takes keepData from the spec the
-// Manager already holds. PID and StartedAt are the adoption witness: a
+// Manager already holds. PID and StartedAt are the registration witness: a
 // freshly booted Manager finds them, checks the process still lives, and
 // manages it in place instead of spawning a second one against the same
 // port.

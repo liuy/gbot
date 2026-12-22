@@ -77,6 +77,9 @@ func TestManifestValidate_ContainerShapeAndKindExclusivity(t *testing.T) {
 		{"binary and image together", func(m *PluginManifest) {
 			m.Services["oc"].Binary = &ServiceBinary{Name: "oc", Version: "v1", URL: "https://x/oc", SHA256Sums: "https://x/S"}
 		}, "binary and image are mutually exclusive"},
+		{"detach on an image", func(m *PluginManifest) {
+			m.Services["oc"].Lifecycle = lifecycleDetach
+		}, `lifecycle "detach" belongs to the binary shape`},
 		{"neither binary nor image", func(m *PluginManifest) {
 			m.Services["oc"].Image = ""
 		}, "binary or image is required"},
@@ -262,6 +265,9 @@ func TestManifestValidate_Rejects(t *testing.T) {
 		{"nil service", func(m *PluginManifest) {
 			m.Services["oc2"] = nil
 		}, "service oc2: empty declaration"},
+		{"unknown lifecycle", func(m *PluginManifest) {
+			m.Services["oc"].Lifecycle = "zombie"
+		}, `service oc: lifecycle must be "managed" or "detach", got "zombie"`},
 		{"secret typo in mcp", func(m *PluginManifest) {
 			m.McpServers["oc"] = json.RawMessage(`{"type":"http","url":"http://127.0.0.1:1/mcp","headers":{"Authorization":"Bearer ${secret:typo}"}}`)
 		}, "${secret:typo}"},
@@ -284,6 +290,53 @@ func TestManifestValidate_Rejects(t *testing.T) {
 				t.Errorf("validate = %q, want it to contain %q", err.Error(), tc.want)
 			}
 		})
+	}
+}
+
+// The lifecycle field parses from plugin.json and only the three documented
+// values pass validation: empty (the default ownership), managed (same,
+// spelled out) and detach.
+func TestManifestValidate_LifecycleValues(t *testing.T) {
+	setHome(t, t.TempDir())
+	for _, v := range []string{"", lifecycleManaged, lifecycleDetach} {
+		m := validServiceManifest()
+		m.Services["oc"].Lifecycle = v
+		if err := m.validate(appsRootDir(t)); err != nil {
+			t.Errorf("lifecycle %q: validate = %v, want nil", v, err)
+		}
+	}
+	for _, v := range []string{"detached", "MANAGED", " auto ", "0"} {
+		m := validServiceManifest()
+		m.Services["oc"].Lifecycle = v
+		err := m.validate(appsRootDir(t))
+		if err == nil || !strings.Contains(err.Error(), `lifecycle must be "managed" or "detach"`) {
+			t.Errorf("lifecycle %q: validate = %v, want the allowed-values error", v, err)
+		}
+	}
+
+	// Through the loader, so the JSON tag itself is pinned: detach round-trips
+	// into the spec, an unknown value fails the plugin like any bad manifest.
+	root := filepath.Join(t.TempDir(), "apps")
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatalf("mkdir %s: %v", root, err)
+	}
+	good := `{"name":"apps","version":"0.3.0","services":{"oc":{"binary":{"name":"speech","version":"0.20.0"},"health":"/health","lifecycle":"detach"}}}`
+	if err := os.WriteFile(filepath.Join(root, "plugin.json"), []byte(good), 0o644); err != nil {
+		t.Fatalf("write plugin.json: %v", err)
+	}
+	m, err := LoadManifest(root)
+	if err != nil {
+		t.Fatalf("LoadManifest = %v, want the detach manifest", err)
+	}
+	if got := m.Services["oc"].Lifecycle; got != lifecycleDetach {
+		t.Errorf("loaded lifecycle = %q, want %q", got, lifecycleDetach)
+	}
+	bad := `{"name":"apps","version":"0.3.0","services":{"oc":{"binary":{"name":"speech","version":"0.20.0"},"health":"/health","lifecycle":"forever"}}}`
+	if err := os.WriteFile(filepath.Join(root, "plugin.json"), []byte(bad), 0o644); err != nil {
+		t.Fatalf("write plugin.json: %v", err)
+	}
+	if _, err := LoadManifest(root); err == nil || !strings.Contains(err.Error(), `lifecycle must be "managed" or "detach"`) {
+		t.Errorf("LoadManifest = %v, want the lifecycle validation error", err)
 	}
 }
 

@@ -543,7 +543,7 @@ ch.onMessage(function (m) {
 })
 
 // The load-time refresh: the Manager may have brought the serve up before
-// this module booted (a daemon restart adopting its own process), and the
+// this module booted (a daemon restart registering its own process), and the
 // view must not wait for a card to open to say so.
 refreshServe()
 if (serve.phase !== 'off') pushServeState()

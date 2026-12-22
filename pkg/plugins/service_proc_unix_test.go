@@ -126,7 +126,7 @@ func TestPidRunsBinary_ResolvesSymlinkedBinPath(t *testing.T) {
 	defer func() { _ = cmd.Process.Kill() }()
 	// Start() returns after execve, so /proc/<pid>/exe is the real image now.
 	// The kernel's /proc exe is the resolved path; a wrapped binPath must match
-	// it or every adoption on a symlinked install silently degrades to respawn.
+	// it or every registration on a symlinked install silently degrades to respawn.
 	if !pidRunsBinary(cmd.Process.Pid, link) {
 		t.Fatalf("pidRunsBinary(pid, %q) = false through a symlink wrapper", link)
 	}

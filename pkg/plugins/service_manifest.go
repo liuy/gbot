@@ -74,10 +74,22 @@ func (m *PluginManifest) validate(pluginRoot string) error {
 		if spec == nil {
 			return fmt.Errorf("service %s: empty declaration", id)
 		}
+		// An unrecognized lifecycle would silently read as managed; the typo
+		// must fail the manifest at load instead.
+		switch spec.Lifecycle {
+		case "", lifecycleManaged, lifecycleDetach:
+		default:
+			return fmt.Errorf(`service %s: lifecycle must be "managed" or "detach", got %q`, id, spec.Lifecycle)
+		}
 		// argsFile drives the binary spawn; beside an image it is dead config
 		// the daemon would silently ignore.
 		if spec.ArgsFile && spec.Binary == nil {
 			return fmt.Errorf("service %s: argsFile belongs to the binary shape, not an image", id)
+		}
+		// detach is the local process's ownership; a container's lifecycle is
+		// compose's, so beside an image it is dead config the same way.
+		if spec.Lifecycle == lifecycleDetach && spec.Binary == nil {
+			return fmt.Errorf(`service %s: lifecycle %q belongs to the binary shape, not an image`, id, spec.Lifecycle)
 		}
 		// Exactly one kind per service: a binary runs as a local process, an
 		// image runs under docker compose.
