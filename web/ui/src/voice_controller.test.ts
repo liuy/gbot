@@ -687,7 +687,7 @@ describe('VoiceController', () => {
   })
 
   // EOS root fix wiring: the queue's settle-driven end signal forwards to
-  // playback.end() — the worklet must learn the stream ended from the fetch
+  // playback.end() — the scheduler must learn the stream ended from the fetch
   // settle, never from a silence guess.
   it('queue EOS forwards to playback.end() exactly when the queue empties', () => {
     const { controller, conn, pb, ttsQueue } = setup()
@@ -698,7 +698,7 @@ describe('VoiceController', () => {
     conn.emit(ev('text_end'))
     conn.emit(ev('query_end'))
     expect(pb.endCalls).toBe(0) // the item is still in flight
-    ttsQueue().emitPCM(new Uint8Array([1])) // PCM is in the worklet
+    ttsQueue().emitPCM(new Uint8Array([1])) // PCM is in the scheduler's queue
     ttsQueue().settle()
     expect(pb.endCalls).toBe(1)
     expect(controller.state()).toBe('speak') // PCM still in the worklet
