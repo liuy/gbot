@@ -15,6 +15,7 @@ func ttsTestProviders() []config.Provider {
 	return []config.Provider{
 		{Name: "zhipu", URL: "https://open.bigmodel.cn/api/paas/v4", Keys: []string{"k1"}, Models: config.NewModelsFromMap(map[string]config.ModelConfig{"glm-5.2": {}})},
 		{Name: "audiocpp", URL: "http://127.0.0.1:8082/v1", Keys: []string{"k2"}, Type: config.ProviderTypeAudio, Models: config.NewModelsFromMap(map[string]config.ModelConfig{"qwen3-asr-0.6b": {}, "qwen3-tts-1.7b": {}})},
+		{Name: "speech", URL: "http://127.0.0.1:8123/v1", Keys: []string{"k3"}, Type: config.ProviderTypeAudio, Models: config.NewModelsFromMap(map[string]config.ModelConfig{"auto": {}})},
 	}
 }
 
@@ -38,6 +39,17 @@ func TestResolveTTS(t *testing.T) {
 		}
 		if p.Name != "audiocpp" || m != "qwen3-tts-1.7b" {
 			t.Errorf("resolved %q/%q, want audiocpp/qwen3-tts-1.7b", p.Name, m)
+		}
+	})
+
+	t.Run("auto delegates the model to the serving backend", func(t *testing.T) {
+		cfg := &config.Config{Providers: ttsTestProviders(), TTS: config.TTSConfig{Default: "speech/auto"}}
+		p, m, err := cfg.ResolveTTS()
+		if err != nil {
+			t.Fatalf("ResolveTTS: %v", err)
+		}
+		if p.Name != "speech" || m != "" {
+			t.Errorf("resolved %q/%q, want speech with an empty model (serve omits the field)", p.Name, m)
 		}
 	})
 

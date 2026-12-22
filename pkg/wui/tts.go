@@ -25,7 +25,8 @@ func RegisterTTSRoutes(mux *http.ServeMux) {
 }
 
 // handleTTSVoices relays the engine's speaker catalog for the configured
-// model (audio.cpp GET /audio/voices?model=). The names are backend
+// model (speech.cpp GET /v1/models, whose speech.voices names the model's
+// speakers). The names are backend
 // knowledge: this only feeds a settings picker. Unconfigured TTS is a
 // normal state and answers an empty list, not an error.
 //

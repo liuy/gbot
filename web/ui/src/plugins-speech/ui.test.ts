@@ -3,8 +3,8 @@
 // be 0.78 on a 2^30 base, and this assertion catches exactly that), the
 // backend availability gating and the Device row's 2+ devices rule, the PUT
 // + config-frame mirror (and the failed-PUT hint with no frame), the model
-// row click semantics (In use no-op, downloaded TTS no-op, pull for the
-// rest), the monitor's rows and table, and the 2s
+// row click semantics (In use no-op, a downloaded row PUTs its task's
+// model, the rest pull), the monitor's rows and table, and the 2s
 // status poll while Monitor is visible.
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest'
 
@@ -191,6 +191,7 @@ const BASE_CONFIG = {
   skipSilence: true,
   noiseRemoval: false,
   model: 'qwen3-asr-1.7b',
+  ttsModel: '',
 }
 
 function stateFrame(over: Record<string, unknown> = {}): Record<string, unknown> {
@@ -263,8 +264,8 @@ describe('speech card', () => {
   it('state renders chips with live counts and the badge ladder; sizes are decimal GB', async () => {
     const m = await mountCard()
     await feed(m, stateFrame())
-    expect(m.chipRow.children[0].textContent).toBe('Recognition 3')
-    expect(m.chipRow.children[1].textContent).toBe('Synthesis 2')
+    expect(m.chipRow.children[0].textContent).toBe('STT 3')
+    expect(m.chipRow.children[1].textContent).toBe('TTS 2')
     expect(badgeOf(modelRow(m, 'qwen3-asr-0.6b')).textContent).toBe('Ready')
     expect(badgeOf(modelRow(m, 'qwen3-asr-1.7b')).textContent).toBe('Serving')
     expect(badgeOf(modelRow(m, 'reazonspeech-v2')).textContent).toBe('Download')
@@ -272,7 +273,7 @@ describe('speech card', () => {
     expect((modelRow(m, 'qwen3-asr-0.6b').children[1] as HTMLElement).textContent).toBe('0.84 GB')
     // The synthesis tab carries its own rows and counts.
     ;(m.chipRow.children[1] as HTMLElement).click()
-    expect(m.chipRow.children[1].textContent).toBe('Synthesis 2')
+    expect(m.chipRow.children[1].textContent).toBe('TTS 2')
     expect((modelRow(m, 'qwen3-tts-0.6b').children[1] as HTMLElement).textContent).toBe('1.21 GB')
     expect((modelRow(m, 'irodori-tts').children[1] as HTMLElement).textContent).toBe('—')
   })
@@ -384,14 +385,24 @@ describe('speech card', () => {
     expect(key!.nextElementSibling!.textContent).toBe('hf-mirror.com')
   })
 
-  it('a downloaded synthesis row neither PUTs nor pulls', async () => {
+  it('clicking a downloaded synthesis row PUTs ttsModel and mirrors it as a frame', async () => {
     const m = await mountCard()
     await feed(m, stateFrame())
-    ;(m.chipRow.children[1] as HTMLElement).click()
+    ;(m.chipRow.children[1] as HTMLElement).click() // the TTS tab
     modelRow(m, 'qwen3-tts-0.6b').click()
     await tick()
-    expect((globalThis as { fetch: Mock }).fetch).not.toHaveBeenCalled()
-    expect(sentFrames(m)).toEqual([{ type: 'init' }])
+    const calls = (globalThis as { fetch: Mock }).fetch.mock.calls
+    expect(calls).toHaveLength(1)
+    expect(calls[0][0]).toBe('/api/plugins/speech/config')
+    expect(calls[0][1].method).toBe('PUT')
+    expect(JSON.parse(calls[0][1].body).ttsModel).toBe('qwen3-tts-0.6b')
+    const cfgFrames = sentFrames(m).filter((f) => f.type === 'config')
+    expect(cfgFrames).toHaveLength(1)
+    expect((cfgFrames[0].config as Record<string, unknown>).ttsModel).toBe('qwen3-tts-0.6b')
+    // the mounted row is now In use: clicking it again is a no-op
+    modelRow(m, 'qwen3-tts-0.6b').click()
+    await tick()
+    expect((globalThis as { fetch: Mock }).fetch.mock.calls).toHaveLength(1)
   })
 
   it('a Download row pulls; progress and completion repaint the badge', async () => {
@@ -426,7 +437,7 @@ describe('speech card', () => {
     const m = await mountCard()
     await feed(m, stateFrame({ config: { ...BASE_CONFIG, model: null }, binMissing: true }))
     expect(m.modelHint.classList.contains('hidden')).toBe(false)
-    expect(m.modelHint.textContent).toBe('Select a recognition model to start the server')
+    expect(m.modelHint.textContent).toBe('Select an STT model to start the server')
     expect(m.binHint.classList.contains('hidden')).toBe(false)
     expect(m.binHint.textContent).toBe('speech binary not found in ~/.gbot/bin')
     // The hint rows carry no rows-in-use state to hide.

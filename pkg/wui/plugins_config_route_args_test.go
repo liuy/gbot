@@ -160,6 +160,82 @@ func TestPluginConfigPutNormalizesModelCase(t *testing.T) {
 	}
 }
 
+// The ttsModel rides the same args line order serve expects (STT model, TTS
+// model, VAD) and takes the same lower-case normalization as the STT model.
+// The card sends the catalog name, so case and whitespace noise is what the
+// route must survive; the display id (Qwen3-TTS-12Hz-1.7B-CustomVoice) is
+// NOT lower-caseable to the catalog name and is deliberately not mapped
+// here (an unknown name is serve's own startup error, same as for STT).
+func TestPluginConfigPutWritesTTSModel(t *testing.T) {
+	ctrl := &stubControl{}
+	srv := setupArgsRouteFixture(t, ctrl)
+	status, body := putBody(t, srv, `{"model":"qwen3-asr-0.6b","ttsModel":" Qwen3-TTS-1.7B ","backend":"cuda","device":1,"port":8123,"host":"127.0.0.1"}`)
+	if status != http.StatusOK || body != `{"ok":true}` {
+		t.Fatalf("PUT = %d %q, want 200 ok", status, body)
+	}
+	data, err := os.ReadFile(argsPath(t))
+	if err != nil {
+		t.Fatalf("read args file: %v", err)
+	}
+	want := "serve\n--host\n127.0.0.1\n--port\n8123\n--device\nCUDA1\nqwen3-asr-0.6b\nqwen3-tts-1.7b\nsilero-vad\n"
+	if string(data) != want {
+		t.Fatalf("args file = %q, want %q (tts line between the STT model and silero-vad)", data, want)
+	}
+}
+
+// An empty (or whitespace-only) ttsModel renders no extra positional arg:
+// serve must not see an empty model name between the STT model and the VAD.
+func TestPluginConfigPutEmptyTTSModelOmitted(t *testing.T) {
+	ctrl := &stubControl{}
+	srv := setupArgsRouteFixture(t, ctrl)
+	if status, _ := putBody(t, srv, `{"model":"qwen3-asr-0.6b","ttsModel":""}`); status != http.StatusOK {
+		t.Fatalf("PUT status = %d, want 200", status)
+	}
+	data, err := os.ReadFile(argsPath(t))
+	if err != nil {
+		t.Fatalf("read args file: %v", err)
+	}
+	want := "serve\n--host\n127.0.0.1\n--port\n8084\nqwen3-asr-0.6b\nsilero-vad\n"
+	if string(data) != want {
+		t.Fatalf("args file with empty ttsModel = %q, want %q", data, want)
+	}
+
+	if status, _ := putBody(t, srv, `{"model":"qwen3-asr-0.6b","ttsModel":"   "}`); status != http.StatusOK {
+		t.Fatalf("whitespace PUT status = %d, want 200", status)
+	}
+	data, err = os.ReadFile(argsPath(t))
+	if err != nil {
+		t.Fatalf("read args file: %v", err)
+	}
+	if string(data) != want {
+		t.Fatalf("args file with whitespace ttsModel = %q, want %q", data, want)
+	}
+	if calls := ctrl.got(); len(calls) != 2 || calls[0] != "restart speech/speech" || calls[1] != "restart speech/speech" {
+		t.Fatalf("control calls = %v, want two restarts", calls)
+	}
+}
+
+// The stop gate keys on the recognition model only: a config with no model
+// but a ttsModel set is still not a serve to keep (the args file empties
+// and StopService retires it).
+func TestPluginConfigPutTTSOnlyConfigStops(t *testing.T) {
+	ctrl := &stubControl{}
+	srv := setupArgsRouteFixture(t, ctrl)
+	if status, _ := putBody(t, srv, `{"ttsModel":"qwen3-tts-1.7b"}`); status != http.StatusOK {
+		t.Fatalf("PUT status = %d, want 200", status)
+	}
+	data, err := os.ReadFile(argsPath(t))
+	if err != nil {
+		t.Fatalf("read args file: %v", err)
+	}
+	if len(data) != 0 {
+		t.Fatalf("args file for a tts-only config = %q, want empty", data)
+	}
+	if calls := ctrl.got(); len(calls) != 1 || calls[0] != "stop speech/speech" {
+		t.Fatalf("control calls = %v, want [stop speech/speech]", calls)
+	}
+}
+
 // model null is the stop branch: the args file empties (a stale model must
 // not survive a later manual restart) and StopService retires the serve.
 func TestPluginConfigPutModelNullStops(t *testing.T) {

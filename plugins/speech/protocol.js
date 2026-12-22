@@ -73,7 +73,9 @@ function inCatalog(name) {
 // a typo must not be shown as the model in use. device is left as the number
 // it is (or null): backend auto ignores it, and an out-of-range index is
 // deliberately not pre-validated — serve's own startup error is the error
-// surface for that, not a daemon-side guess.
+// surface for that, not a daemon-side guess. ttsModel is not catalog-checked
+// (any synthesis name passes through; the serve aborts on a name it cannot
+// load, same error surface as an unknown STT model).
 function normalizeConfig(raw) {
   var c = raw && typeof raw === 'object' ? raw : {}
   var out = {}
@@ -96,6 +98,7 @@ function normalizeConfig(raw) {
     m = null
   }
   out.model = m
+  out.ttsModel = typeof c.ttsModel === 'string' ? c.ttsModel.trim() : ''
   return out
 }
 
@@ -144,7 +147,7 @@ function probeHf() {
   })
 }
 probeHf()
-var serve = { phase: 'off', model: null, device: null, loadedDevice: null, startedAt: null, uptimeSec: null, error: null }
+var serve = { phase: 'off', model: null, ttsModel: null, device: null, loadedDevice: null, startedAt: null, uptimeSec: null, error: null }
 
 // requests: the transcription rows parsed from the service log, arrival
 // order, capped at 200; status frames carry the newest 20.
@@ -177,10 +180,12 @@ function serveStateOf(st) {
   else if (st.state === 'ready') phase = 'ready'
   else if (st.state === 'crashed' || st.state === 'missing') phase = 'exited'
   var model = null
+  var ttsModel = null
   var device = null
   var startedAt = null
   if (phase === 'starting' || phase === 'ready') {
     model = config.model
+    ttsModel = config.ttsModel
     device = deviceName(config)
     if (typeof st.startedAt === 'number') startedAt = st.startedAt
   }
@@ -189,6 +194,7 @@ function serveStateOf(st) {
   return {
     phase: phase,
     model: model,
+    ttsModel: ttsModel,
     device: device,
     loadedDevice: phase === 'starting' || phase === 'ready' ? serve.loadedDevice : null,
     startedAt: startedAt,

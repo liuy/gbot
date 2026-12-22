@@ -63,6 +63,7 @@ const DEFAULT_CONFIG = {
   skipSilence: true,
   noiseRemoval: false,
   model: null,
+  ttsModel: '',
 }
 
 // speech devices --json as the real 0.20.0 binary answers it (one noise
@@ -215,6 +216,7 @@ const feed = (proc: FakeProc, text: string): void => {
 const OFF_SERVE = {
   phase: 'off',
   model: null,
+  ttsModel: null,
   device: null,
   loadedDevice: null,
   startedAt: null,
@@ -566,6 +568,26 @@ describe('speech protocol bridge', () => {
       const applied = repliesOf(host, 'applied').at(-1) as Record<string, unknown>
       expect((applied.config as Record<string, unknown>).model).toBeNull()
       expect(JSON.stringify(host.log.mock.calls)).toContain('haru-4b')
+    })
+
+    it('ttsModel normalizes to a trimmed string, empty when absent or non-string', async () => {
+      const host = await load(null)
+      await sendFrame(host, {
+        type: 'config',
+        config: { model: 'qwen3-asr-0.6b', ttsModel: ' Qwen3-TTS-12Hz-1.7B-CustomVoice ' },
+      })
+      const applied = repliesOf(host, 'applied').at(-1) as Record<string, unknown>
+      expect((applied.config as Record<string, unknown>).ttsModel).toBe('Qwen3-TTS-12Hz-1.7B-CustomVoice')
+
+      const host2 = await load(null)
+      await sendFrame(host2, { type: 'config', config: { model: 'qwen3-asr-0.6b' } })
+      const applied2 = repliesOf(host2, 'applied').at(-1) as Record<string, unknown>
+      expect((applied2.config as Record<string, unknown>).ttsModel).toBe('')
+
+      const host3 = await load(null)
+      await sendFrame(host3, { type: 'config', config: { ttsModel: 42 } })
+      const applied3 = repliesOf(host3, 'applied').at(-1) as Record<string, unknown>
+      expect((applied3.config as Record<string, unknown>).ttsModel).toBe('')
     })
 
     it('unknown config fields ride along to the applied frame', async () => {

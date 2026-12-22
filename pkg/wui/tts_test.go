@@ -36,9 +36,9 @@ type ttsFake struct {
 	speechCalls int
 	speechBody  []string // request bodies in call order
 	speechAuth  []string // Authorization header per call
-	voicesQuery string   // last /audio/voices query
-	voicesAuth  string   // last /audio/voices Authorization
-	voicesFail  bool     // make /audio/voices answer 502
+	voicesPath  string   // last /v1/models path
+	voicesAuth  string   // last /v1/models Authorization
+	voicesFail  bool     // make /v1/models answer 502
 
 	// holdFirstSpeech: the FIRST /audio/speech call flushes SSE headers then
 	// blocks until its request ctx dies (client-cancel test). firstCanceled
@@ -88,21 +88,26 @@ func (f *ttsFake) speechAuths() []string {
 func (f *ttsFake) handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v1/audio/speech", f.handleSpeech)
-	mux.HandleFunc("GET /v1/audio/voices", f.handleVoices)
+	mux.HandleFunc("GET /v1/models", f.handleVoices)
 	return mux
 }
 
 func (f *ttsFake) handleVoices(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
-	f.voicesQuery = r.URL.RawQuery
+	f.voicesPath = r.URL.Path
 	f.voicesAuth = r.Header.Get("Authorization")
 	f.mu.Unlock()
 	if f.voicesFail {
 		http.Error(w, "engine boom", http.StatusBadGateway)
 		return
 	}
+	// The speech.cpp wire shape: voices live under the model's speech.voices,
+	// and an entry without the requested id must not leak its speakers.
 	w.Header().Set("Content-Type", "application/json")
-	_, _ = w.Write([]byte(`{"voices":["Aiden","Serena","Ryan"]}`))
+	_, _ = w.Write([]byte(`{"data":[` +
+		`{"id":"qwen3-asr-1.7b"},` +
+		`{"id":"qwen3-tts-0.6b","speech":{"voices":[{"name":"Ethan"}]}},` +
+		`{"id":"qwen3-tts-1.7b","speech":{"voices":[{"name":"Aiden"},{"name":"Serena"},{"name":"Ryan"}]}}]}`))
 }
 
 var voiceFakePCM = [][]byte{
@@ -857,10 +862,10 @@ func TestTTSVoices_ProxiesEngineCatalog(t *testing.T) {
 		t.Errorf("voices = %v, want [Aiden Serena Ryan]", payload.Voices)
 	}
 	f.mu.Lock()
-	q, auth := f.voicesQuery, f.voicesAuth
+	p, auth := f.voicesPath, f.voicesAuth
 	f.mu.Unlock()
-	if q != "model=qwen3-tts-1.7b" {
-		t.Errorf("upstream query = %q, want model=qwen3-tts-1.7b", q)
+	if p != "/v1/models" {
+		t.Errorf("upstream path = %q, want /v1/models", p)
 	}
 	if auth != "Bearer k" {
 		t.Errorf("upstream authorization = %q, want Bearer k", auth)

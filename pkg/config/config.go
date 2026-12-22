@@ -489,6 +489,14 @@ func (c *Config) ResolveTTS() (*Provider, string, error) {
 		if p.ProviderType() != ProviderTypeAudio {
 			return nil, "", ErrNotAudioProvider
 		}
+		// "auto" delegates the model choice to the serving backend (speech.cpp
+		// serves whichever synthesis model its args mounted), so no catalog
+		// match is done and the model name resolves empty — the TTS client
+		// omits the JSON field entirely in that case, which the serve accepts
+		// for its only synthesis model.
+		if modelName == "auto" {
+			return p, "", nil
+		}
 		matched := FindClosestMatch(modelName, p.ModelNames())
 		if matched == "" {
 			return nil, "", fmt.Errorf("tts: model %q not found in provider %q", modelName, p.Name)

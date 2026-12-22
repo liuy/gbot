@@ -88,7 +88,8 @@ func servePluginConfigPut(services ServiceControl) http.HandlerFunc {
 // applyServiceArgs carries a written config to every argsFile service the
 // plugin declares: render the args lines, write them beside the config, and
 // queue the Restart (a model set) or the StopService (model unset — a serve
-// without a model is not one to keep). Best-effort by contract: the config
+// without a recognition model is not one to keep, a ttsModel alone does not
+// gate it). Best-effort by contract: the config
 // is already persisted, so a failure here costs a log line and the service
 // keeps its previous shape until the next PUT; the queueing itself never
 // blocks the response.
@@ -152,7 +153,7 @@ func applyServiceArgs(p *plugins.ResolvedPlugin, obj map[string]any, services Se
 
 // serviceArgsFromConfig renders the args file lines for one config, in the
 // speech serve vocabulary: serve --host H --port P [--device D] [MODEL]
-// [silero-vad] [re-use]. The fallbacks are the protocol module's
+// [TTS] [silero-vad] [re-use]. The fallbacks are the protocol module's
 // normalizeConfig ones (host, port, backend, device, the two switches), so
 // what the module shows as its config and what the daemon runs can never
 // disagree. The model catalog is deliberately not checked here: an unknown
@@ -205,6 +206,16 @@ func serviceArgsFromConfig(obj map[string]any) []string {
 		// API-facing id (and settings' stt entry) is the display form
 		// (Qwen3-ASR-1.7B) — passing that here aborts the serve at startup.
 		args = append(args, strings.ToLower(strings.TrimSpace(model)))
+	}
+	if tts, ok := obj["ttsModel"].(string); ok {
+		// Unlike STT, lower-casing does not turn a display id into a catalog
+		// name (Qwen3-TTS-12Hz-1.7B-CustomVoice lower-cases to something serve
+		// rejects); the card stores the catalog name and the trim-and-lower
+		// only guards case noise on it. Trimmed before the empty check: a
+		// whitespace-only value must not become an empty positional arg.
+		if tts = strings.ToLower(strings.TrimSpace(tts)); tts != "" {
+			args = append(args, tts)
+		}
 	}
 	if skipSilence {
 		args = append(args, "silero-vad")

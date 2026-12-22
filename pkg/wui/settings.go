@@ -103,6 +103,12 @@ func handleGetProviders(w http.ResponseWriter, r *http.Request) {
 	var ttsDef *settingsDefault
 	if p, m, err := cfg.ResolveTTS(); err == nil {
 		ttsDef = &settingsDefault{Provider: p.Name, Model: m, Voice: cfg.TTS.Voice}
+		// Same display-vs-wire split as STT above: "speech/auto" resolves to
+		// an empty model for the TTS client, but the row must show the
+		// configured choice.
+		if strings.HasSuffix(cfg.TTS.Default, "/auto") {
+			ttsDef.Model = "auto"
+		}
 	}
 	if cfg.Providers == nil {
 		cfg.Providers = []config.Provider{}

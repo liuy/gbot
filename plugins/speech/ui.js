@@ -6,8 +6,8 @@
 // own theme switch owns the theme, so the prototype's theme button is the
 // one piece not ported).
 //
-// Two views behind the header icons: Settings (the Server fold with the six
-// config rows, the Models fold with chips + rows) and Monitor (four-row
+// Two views behind the header icons: Settings (the Server fold with the
+// six config rows, the Models fold with chips + rows) and Monitor (four-row
 // serve card, response-time chart, requests table). Every config change is
 // PUT to /api/plugins/speech/config and, only on success, mirrored to the
 // daemon as a config frame — the frame is the immediate-apply channel and a
@@ -59,9 +59,14 @@ function iconButton(svg, title) {
 // Badge palette follows the usual status hierarchy: active is green,
 // ready-but-idle is neutral gray, a plain download is an outline, a failure
 // is red, progress is blue. (GitHub/Linear/Datadog convention.)
-function badgeOf(m, config, pulls, failedPulls, servePhase) {
+function badgeOf(m, config, pulls, failedPulls, servePhase, serveTTSModel) {
   const W = 'min-w-[60px] text-center'
-  if (config && servePhase === 'ready' && m.task === 'recognition' && config.model === m.name) {
+  const serving =
+    config &&
+    servePhase === 'ready' &&
+    ((m.task === 'recognition' && config.model === m.name) ||
+      (m.task === 'synthesis' && config.ttsModel === m.name && config.ttsModel === serveTTSModel))
+  if (serving) {
     return { cls: 'text-green bg-green/10 border-green/40 ' + W, text: 'Serving' }
   }
   const p = pulls[m.name]
@@ -83,7 +88,7 @@ export function mount(container, ctx) {
   const root = el('div', 'flex flex-col h-full')
 
   // ---- state (the frames own it; the card only mirrors)
-  let config = { host: '127.0.0.1', port: 8084, backend: 'auto', device: null, skipSilence: true, noiseRemoval: false, model: null }
+  let config = { host: '127.0.0.1', port: 8084, backend: 'auto', device: null, skipSilence: true, noiseRemoval: false, model: null, ttsModel: '' }
   let devices = []
   let models = []
   let pulls = {}
@@ -252,13 +257,11 @@ export function mount(container, ctx) {
   modelsHead.append(modelsTitle, modelsCount, modelsChev)
   const modelsItems = el('div', 'px-2.5 pb-2.5')
   const modelHint = el('div', 'hidden px-1 py-2 text-[12px] text-amber')
-  modelHint.textContent = 'Select a recognition model to start the server'
+  modelHint.textContent = 'Select an STT model to start the server'
   const chipRow = el('div', 'flex gap-1 py-1.5')
   const chips = {}
-  for (const [id, label] of [
-    ['recognition', 'Recognition'],
-    ['synthesis', 'Synthesis'],
-  ]) {
+  const taskLabels = { recognition: 'STT', synthesis: 'TTS' }
+  for (const [id, label] of Object.entries(taskLabels)) {
     const c = el('button', 'px-3 py-1.5 text-[12px] rounded-lg text-t3 cursor-pointer')
     c.type = 'button'
     c.textContent = label
@@ -398,12 +401,15 @@ export function mount(container, ctx) {
     for (const id of Object.keys(chips)) {
       chips[id].className =
         'px-3 py-1.5 text-[12px] rounded-lg cursor-pointer ' + (tab === id ? 'bg-ink3 text-t1 font-medium' : 'text-t3')
-      chips[id].textContent = id.charAt(0).toUpperCase() + id.slice(1) + ' ' + models.filter((m) => m.task === id).length
+      chips[id].textContent = taskLabels[id] + ' ' + models.filter((m) => m.task === id).length
     }
     mlist.replaceChildren()
     for (const m of models) {
       if (m.task !== tab) continue
-      const inUse = config && m.task === 'recognition' && config.model === m.name
+      const inUse =
+        config &&
+        ((m.task === 'recognition' && config.model === m.name) ||
+          (m.task === 'synthesis' && config.ttsModel === m.name))
       const row = el(
         'div',
         'flex items-center gap-2.5 py-1.5 px-1 cursor-pointer' +
@@ -414,7 +420,7 @@ export function mount(container, ctx) {
       if (m.desc) row.title = m.name + ' — ' + m.desc
       const size = el('span', 'font-mono text-[11px] text-t3 w-[62px] text-right flex-none')
       size.textContent = typeof m.sizeBytes === 'number' ? fmtGB(m.sizeBytes) : '—'
-      const badge = badgeOf(m, config, pulls, failedPulls, serve.phase)
+      const badge = badgeOf(m, config, pulls, failedPulls, serve.phase, serve.ttsModel)
       const b = el('span', 'text-[10px] px-1.5 py-px rounded-lg flex-none border ' + badge.cls)
       b.textContent = badge.text
       if (badge.title) b.title = badge.title
@@ -425,11 +431,12 @@ export function mount(container, ctx) {
   }
 
   // Click semantics (the plan's): the In use row is a no-op (no PUT, no
-  // restart); a downloaded recognition row switches the serve's model; any
-  // Download or Failed row pulls (a failed pull retries). A downloaded
-  // synthesis row has nothing to do — this card's serve is ASR-only.
+  // restart); a downloaded recognition row switches the serve's STT model,
+  // a downloaded synthesis row its TTS model; any Download or Failed row
+  // pulls (a failed pull retries).
   function onModelRow(m) {
-    if (config && m.task === 'recognition' && config.model === m.name) return
+    const mounted = m.task === 'recognition' ? config.model : config.ttsModel
+    if (config && mounted === m.name) return
     if (pulls[m.name]) return
     if (failedPulls[m.name]) {
       delete failedPulls[m.name]
@@ -437,8 +444,8 @@ export function mount(container, ctx) {
       return
     }
     if (m.downloaded) {
-      if (m.task !== 'recognition') return
-      config = Object.assign({}, config, { model: m.name })
+      const field = m.task === 'recognition' ? 'model' : 'ttsModel'
+      config = Object.assign({}, config, { [field]: m.name })
       renderSettings()
       putConfig()
       return

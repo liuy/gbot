@@ -351,30 +351,74 @@ func TestStream_ErrorWording(t *testing.T) {
 	}
 }
 
-func TestVoices_RelaysEngineCatalog(t *testing.T) {
-	var gotPath, gotQuery, gotAuth string
+// speech.cpp serves have no /audio/voices endpoint: the voices ride
+// /v1/models under the requested model's speech.voices, and the model is
+// found by its API-facing id (the display form, exactly what settings'
+// TTS entry carries).
+func TestVoices_ExtractsModelVoicesFromModelsList(t *testing.T) {
+	var gotPath, gotAuth string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gotPath, gotQuery, gotAuth = r.URL.Path, r.URL.RawQuery, r.Header.Get("Authorization")
+		gotPath, gotAuth = r.URL.Path, r.Header.Get("Authorization")
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"voices":["Aiden","Serena","Ryan"]}`))
+		_, _ = w.Write([]byte(`{"data":[` +
+			`{"id":"qwen3-asr-1.7b"},` +
+			`{"id":"qwen3-tts-0.6b","speech":{"voices":[{"name":"Ethan"}]}},` +
+			`{"id":"Qwen3-TTS-12Hz-1.7B-CustomVoice","speech":{"voices":[{"name":"Aiden"},{"name":"Serena"},{"name":"Ryan"}]}}]}`))
 	}))
 	defer srv.Close()
 	c := &Client{}
-	voices, err := c.Voices(context.Background(), Request{BaseURL: srv.URL + "/v1", Model: "qwen3-tts-1.7b", APIKey: "k"})
+	voices, err := c.Voices(context.Background(), Request{BaseURL: srv.URL + "/v1", Model: "Qwen3-TTS-12Hz-1.7B-CustomVoice", APIKey: "k"})
 	if err != nil {
 		t.Fatalf("Voices: %v", err)
 	}
-	if len(voices) != 3 || voices[0] != "Aiden" || voices[2] != "Ryan" {
-		t.Errorf("voices = %v, want [Aiden Serena Ryan]", voices)
+	if len(voices) != 3 || voices[0] != "Aiden" || voices[1] != "Serena" || voices[2] != "Ryan" {
+		t.Errorf("voices = %v, want [Aiden Serena Ryan] in wire order", voices)
 	}
-	if gotPath != "/v1/audio/voices" {
-		t.Errorf("path = %q, want /v1/audio/voices", gotPath)
-	}
-	if gotQuery != "model=qwen3-tts-1.7b" {
-		t.Errorf("query = %q, want model=qwen3-tts-1.7b", gotQuery)
+	if gotPath != "/v1/models" {
+		t.Errorf("path = %q, want /v1/models", gotPath)
 	}
 	if gotAuth != "Bearer k" {
 		t.Errorf("authorization = %q, want Bearer k", gotAuth)
+	}
+}
+
+// A model the list does not carry answers an empty catalog, not an error:
+// unconfigured TTS is a normal state for the settings picker.
+func TestVoices_MissingModelYieldsEmpty(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":[{"id":"qwen3-tts-0.6b","speech":{"voices":[{"name":"Ethan"}]}}]}`))
+	}))
+	defer srv.Close()
+	c := &Client{}
+	voices, err := c.Voices(context.Background(), Request{BaseURL: srv.URL, Model: "qwen3-tts-1.7b"})
+	if err != nil {
+		t.Fatalf("Voices: %v", err)
+	}
+	if len(voices) != 0 {
+		t.Errorf("voices = %v, want none for a model outside the list", voices)
+	}
+}
+
+// The "auto" delegation sends no model field: the serve holds one synthesis
+// model, and its voices are the picker's answer, skipping the voiceless
+// ASR/VAD entries.
+func TestVoices_AutoModelTakesTheFirstVoicedEntry(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":[` +
+			`{"id":"Qwen3-ASR-1.7B"},` +
+			`{"id":"silero-vad"},` +
+			`{"id":"Qwen3-TTS-12Hz-1.7B-CustomVoice","speech":{"voices":[{"name":"Serena"},{"name":"Dylan"}]}}]}`))
+	}))
+	defer srv.Close()
+	c := &Client{}
+	voices, err := c.Voices(context.Background(), Request{BaseURL: srv.URL})
+	if err != nil {
+		t.Fatalf("Voices: %v", err)
+	}
+	if len(voices) != 2 || voices[0] != "Serena" || voices[1] != "Dylan" {
+		t.Errorf("voices = %v, want [Serena Dylan] from the synthesis entry", voices)
 	}
 }
 
@@ -384,7 +428,39 @@ func TestVoices_HTTPErrorFails(t *testing.T) {
 	}))
 	defer srv.Close()
 	c := &Client{}
-	if _, err := c.Voices(context.Background(), Request{BaseURL: srv.URL, Model: "m"}); err == nil {
+	_, err := c.Voices(context.Background(), Request{BaseURL: srv.URL, Model: "m"})
+	if err == nil {
 		t.Fatal("Voices must fail on a non-200 upstream")
+	}
+	if !strings.Contains(err.Error(), "502") {
+		t.Fatalf("Voices error = %q, want the upstream status in it", err)
+	}
+}
+
+func TestVoices_MalformedBodyFails(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"data": [not json`))
+	}))
+	defer srv.Close()
+	c := &Client{}
+	_, err := c.Voices(context.Background(), Request{BaseURL: srv.URL, Model: "m"})
+	if err == nil {
+		t.Fatal("Voices must fail on a malformed models body")
+	}
+	if !strings.Contains(err.Error(), "decode") {
+		t.Fatalf("Voices error = %q, want the decode wrap", err)
+	}
+}
+
+func TestVoices_CancelledContextFails(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Error("a cancelled context must not reach the server")
+	}))
+	defer srv.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	c := &Client{}
+	if _, err := c.Voices(ctx, Request{BaseURL: srv.URL, Model: "m"}); err == nil {
+		t.Fatal("Voices must fail on an already-cancelled context")
 	}
 }

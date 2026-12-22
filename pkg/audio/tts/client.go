@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"strings"
 )
 
@@ -43,7 +42,7 @@ type Client struct {
 // upstream error event or non-2xx status fails the call.
 func (c *Client) Stream(ctx context.Context, req Request, onPCM func([]byte)) error {
 	body, err := json.Marshal(struct {
-		Model          string `json:"model"`
+		Model          string `json:"model,omitempty"`
 		Input          string `json:"input"`
 		Voice          string `json:"voice,omitempty"`
 		ResponseFormat string `json:"response_format"`
@@ -147,11 +146,14 @@ func (c *Client) Synthesize(ctx context.Context, req Request) ([]byte, error) {
 	return out, nil
 }
 
-// Voices lists the speaker catalog the engine exposes for the model
-// (audio.cpp GET /audio/voices?model=). The names are backend knowledge:
-// this only relays them for a settings picker, never interprets them.
+// Voices lists the speaker catalog the engine exposes for the model. There is
+// no /audio/voices endpoint on speech.cpp serves: the voices ride GET
+// /v1/models, under the requested model's speech.voices array. The names are
+// backend knowledge: this only relays them for a settings picker, never
+// interprets them. A model absent from the list answers an empty catalog,
+// not an error.
 func (c *Client) Voices(ctx context.Context, req Request) ([]string, error) {
-	url := strings.TrimRight(req.BaseURL, "/") + "/audio/voices?model=" + url.QueryEscape(req.Model)
+	url := strings.TrimRight(req.BaseURL, "/") + "/models"
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, fmt.Errorf("tts: voices request: %w", err)
@@ -177,12 +179,36 @@ func (c *Client) Voices(ctx context.Context, req Request) ([]string, error) {
 		return nil, fmt.Errorf("tts: voices: %s", upstreamError(resp.StatusCode, data))
 	}
 	var payload struct {
-		Voices []string `json:"voices"`
+		Data []struct {
+			ID     string `json:"id"`
+			Speech struct {
+				Voices []struct {
+					Name string `json:"name"`
+				} `json:"voices"`
+			} `json:"speech"`
+		} `json:"data"`
 	}
 	if err := json.Unmarshal(data, &payload); err != nil {
 		return nil, fmt.Errorf("tts: voices decode: %w", err)
 	}
-	return payload.Voices, nil
+	var out []string
+	for _, m := range payload.Data {
+		// An empty model is the "auto" delegation: the serve holds exactly one
+		// synthesis model, so its voices are the answer.
+		if req.Model != "" && m.ID != req.Model {
+			continue
+		}
+		if req.Model == "" && len(m.Speech.Voices) == 0 {
+			continue
+		}
+		for _, v := range m.Speech.Voices {
+			out = append(out, v.Name)
+		}
+		if req.Model == "" && len(out) > 0 {
+			break
+		}
+	}
+	return out, nil
 }
 
 // upstreamError extracts the message from audio.cpp's nested
