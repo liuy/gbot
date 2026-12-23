@@ -195,7 +195,7 @@ const MODELS = [
   { name: 'irodori-tts', desc: 'ja', task: 'synthesis', sizeBytes: null, quant: null, downloaded: false },
 ]
 const DEVICES = [
-  { name: 'CPU', description: 'Intel(R) Xeon(R) CPU E5-2696 v3', kind: 'cpu' },
+  { name: 'CPU', description: 'Intel(R) Xeon(R) CPU E5-2696 v3 @ 2.30GHz', kind: 'cpu' },
   { name: 'CUDA0', description: 'NVIDIA GeForce RTX 4060 Ti', kind: 'gpu' },
   { name: 'CUDA1', description: 'Tesla P40', kind: 'gpu' },
 ]
@@ -622,6 +622,25 @@ describe('speech card', () => {
       const m = await monitored()
       await feed(m, { ...STATUS, serve: { ...STATUS.serve, device: 'auto' } })
       expect(monRowValues(m)).toEqual(['qwen3-asr-1.7b (Q8_0)', 'auto', '12m'])
+    })
+    it('a cpu device name sheds its decorations: vendor stays, noise goes', async () => {
+      const m = await monitored()
+      await feed(m, { ...STATUS, serve: { ...STATUS.serve, device: 'CPU' } })
+      expect(monRowValues(m)).toEqual(['qwen3-asr-1.7b (Q8_0)', 'Intel Xeon E5-2696 v3', '12m'])
+    })
+    it('an amd cpu name sheds its core-count tail', async () => {
+      const m = await monitored()
+      const devs = DEVICES.map((d) =>
+        d.kind === 'cpu' ? { ...d, description: 'AMD Ryzen 9 7950X 16-Core Processor' } : d,
+      )
+      await feed(m, stateFrame({ devices: devs }))
+      await feed(m, { ...STATUS, serve: { ...STATUS.serve, device: 'CPU' } })
+      expect(monRowValues(m)).toEqual(['qwen3-asr-1.7b (Q8_0)', 'AMD Ryzen 9 7950X', '12m'])
+    })
+    it('a device name with no matching entry falls back to the raw name', async () => {
+      const m = await monitored()
+      await feed(m, { ...STATUS, serve: { ...STATUS.serve, device: 'CUDA9' } })
+      expect(monRowValues(m)).toEqual(['qwen3-asr-1.7b (Q8_0)', 'CUDA9', '12m'])
     })
 
     it('an exited serve shows its error tail above the cards', async () => {

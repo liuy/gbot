@@ -492,11 +492,27 @@ export function mount(container, ctx) {
   }
 
   // ---- Monitor rendering
+  // CPU names arrive decorated ("Intel(R) Xeon(R) CPU E5-2696 v3 @ 2.30GHz",
+  // "AMD Ryzen 9 7950X 16-Core Processor"); the markers, the CPU infix and
+  // the tail decorations are noise that wraps the row. Vendor stays; GPUs
+  // are already short and pass through untouched. Unmatched shapes return
+  // unchanged.
+  function shortCpuName(desc) {
+    const s = desc
+      .replace(/\((?:R|TM)\)/g, '')
+      .replace(/\s+CPU\s+/g, ' ')
+      .replace(/\s+@\s+.*$/, '')
+      .replace(/\s+\d+-Core Processor$/i, '')
+      .replace(/\s{2,}/g, ' ')
+      .trim()
+    return s || desc
+  }
   function devRowText() {
     const d = serve.loadedDevice || serve.device
     if (d == null || d === 'auto') return d == null ? '—' : 'auto'
     const dev = devices.find((x) => x.name === d)
-    return dev && dev.description ? dev.description : d
+    if (!dev || !dev.description) return d
+    return dev.kind === 'cpu' ? shortCpuName(dev.description) : dev.description
   }
 
   function monCard() {
