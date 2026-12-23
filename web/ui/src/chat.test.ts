@@ -5949,6 +5949,48 @@ describe('chat mutation kills: committed history rendering', () => {
     expect(img.className).toBe('block max-w-[400px] max-h-[400px] rounded-lg my-1')
   })
 
+  it('history thinking hydrates lazily: collapsed empty p until the first expand renders markdown once', () => {
+    mount()
+    dispatch({ type: 'connect_status', connected: true })
+    dispatch({
+      type: 'history',
+      messages: [histMsg({
+        id: 'a-th', role: 'assistant',
+        blocks: [
+          { kind: 'thinking', thinking: { text: 'pondered **deep**', durationNs: 5_000_000_000 } },
+          { kind: 'text', text: 'answer **now**' },
+        ],
+      })],
+      nextCursor: '', hasMore: false,
+    })
+    const p = document.querySelector('[data-thinking] p') as HTMLElement
+    expect(p.classList.contains('hidden')).toBe(true)
+    // Render-on-visible: hydration pays no markdown cost for collapsed thinking — no element children, no text nodes.
+    expect(p.children.length).toBe(0)
+    expect(p.textContent).toBe('')
+    const label = Array.from(document.querySelectorAll('.text-amber'))
+      .find((el) => (el.textContent ?? '').startsWith('Thought for ')) as HTMLElement
+    expect(label.textContent).toBe('Thought for 5s')
+    // Text blocks in the same message stay eager — only thinking is lazy.
+    const textDiv = document.querySelector('[data-block-kind="text"]') as HTMLElement
+    expect(textDiv.querySelector('strong')?.textContent).toBe('now')
+
+    const header = p.closest('[data-thinking]')!.querySelector('[role="button"]') as HTMLElement
+    header.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    expect(p.classList.contains('hidden')).toBe(false)
+    expect(p.querySelector('strong')?.textContent).toBe('deep')
+    const rendered = p.children[0]
+    expect(rendered.tagName).toBe('P')
+
+    header.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    header.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    expect(p.classList.contains('hidden')).toBe(false)
+    // Collapse + re-expand unhides only — the rendered root keeps identity.
+    expect(p.children.length).toBe(1)
+    expect(p.children[0]).toBe(rendered)
+    expect(p.querySelector('strong')?.textContent).toBe('deep')
+  })
+
   it('legacy document text with no trailing text renders the chip only', () => {
     mount()
     dispatch({ type: 'connect_status', connected: true })

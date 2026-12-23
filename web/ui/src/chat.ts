@@ -42,6 +42,7 @@ import {
   refreshThinkingLabel,
   writeThinkingText,
   writeThinkingStream,
+  stashThinkingText,
   finishThinking,
   finishTool,
   expandToolChildrenForRunning,
@@ -449,7 +450,8 @@ function renderCommittedMessageDOM(
   for (const b of m.blocks) {
     if (b.kind === 'thinking') {
       const { p, labelEl } = appendThinkingBlock(content, 0)
-      if (b.text) writeThinkingText(p, b.text)
+      // Render-on-visible: history thinking mounts collapsed — stash the text, the first expand pays the markdown render.
+      if (b.text) stashThinkingText(p, b.text)
       finishThinking(p, labelEl, b.durationNs)
     } else if (b.kind === 'tool') {
       const handles = appendToolBlock(content, b.name, undefined, isCollapsibleBlock(b))

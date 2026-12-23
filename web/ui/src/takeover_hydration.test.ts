@@ -210,8 +210,10 @@ describe('takeover snapshot hydration', () => {
 
     metadataWithSnapshot(blocks)
 
-    // Tail-first: the newest block is visible in this same task...
-    expect(containerText()).toContain('block-419:')
+    // Tail-first: the newest TEXT block is visible in this same task; the newest thinking block (419) mounts collapsed with an empty p.
+    expect(containerText()).toContain('block-417:')
+    const tailThink = document.querySelectorAll('[data-thinking] p')
+    expect((tailThink[tailThink.length - 1] as HTMLElement).textContent).toBe('')
     // ...while the oldest is not rendered yet.
     expect(containerText()).not.toContain('block-0:')
     // Partial DOM: more than nothing, fewer than the full snapshot.
@@ -243,10 +245,8 @@ describe('takeover snapshot hydration', () => {
     expect(mdBodyCount()).toBe(expectedMdBodies(blocks))
 
     const text = containerText()
-    // Ascending spot pairs across kind boundaries (non-tool kinds — tool
-    // output bodies defer rendering until expanded, render-on-visible),
-    // including the last block.
-    for (const [a, b] of [[0, 2], [138, 140], [209, 210], [299, 300], [417, 419]]) {
+    // Ascending spot pairs of text markers (text renders eagerly; tool output and thinking text defer until expanded, render-on-visible).
+    for (const [a, b] of [[0, 3], [138, 141], [207, 210], [297, 300], [414, 417]]) {
       const ia = text.indexOf(`block-${a}:`)
       const ib = text.indexOf(`block-${b}:`)
       expect(ia, `block-${a}: marker must be present`).toBeGreaterThanOrEqual(0)
@@ -275,7 +275,11 @@ describe('takeover snapshot hydration', () => {
     expect(fenced).toBeDefined()
     expect(fenced!.querySelector('.copy-btn')).not.toBeNull()
 
-    expect(text).toContain('巴西输了')
+    // Thinking mounts collapsed with an empty p; the first expand renders the stashed markdown.
+    const thinkP = document.querySelector('[data-thinking] p') as HTMLElement
+    expect(thinkP.textContent).toBe('')
+    ;(thinkP.closest('[data-thinking]')!.querySelector('[role="button"]') as HTMLElement).click()
+    expect(thinkP.textContent).toContain('block-2: thinking 巴西输了')
   }, 15_000)
 
   it('compensates scrollTop on every backfill frame while the user is scrolled up', () => {
@@ -484,7 +488,8 @@ describe('takeover snapshot hydration', () => {
     const blocks = makeSnapshotBlocks()
     dispatch({ type: 'streamState', blocks })
 
-    expect(containerText()).toContain('block-419:')
+    // The tail (blocks 412..419) rendered synchronously; block-417 is its text marker — thinking tail blocks mount collapsed-empty.
+    expect(containerText()).toContain('block-417:')
     expect(containerText()).not.toContain('block-0:')
     const syncMd = mdBodyCount()
     expect(syncMd).toBeGreaterThan(0)

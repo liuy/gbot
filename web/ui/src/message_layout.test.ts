@@ -252,9 +252,12 @@ describe('committed message layout (via loadHistory)', () => {
       nextCursor: '',
       hasMore: false,
     })
-    // Collapsed <p> has hidden class.
+    // Collapsed <p> has hidden class — and no rendered content until expand.
     const p = document.querySelector('[data-thinking] p') as HTMLElement
     expect(p.classList.contains('hidden')).toBe(true)
+    expect(p.textContent).toBe('')
+    ;((p.closest('[data-thinking]') as HTMLElement).querySelector('[role="button"]') as HTMLElement)
+      .dispatchEvent(new MouseEvent('click', { bubbles: true }))
     expect(p.textContent).toContain('pondered')
   })
 

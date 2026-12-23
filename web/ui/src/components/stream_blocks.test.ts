@@ -52,7 +52,7 @@ describe('renderStreamBlock — pure rendering (no sink)', () => {
     }
   })
 
-  it('renders a done thinking block labeled with its duration and a collapsed paragraph', () => {
+  it('renders a done thinking block labeled with its duration and a collapsed EMPTY paragraph (stashed)', () => {
     const parent = mount()
     renderStreamBlock(
       parent,
@@ -62,8 +62,12 @@ describe('renderStreamBlock — pure rendering (no sink)', () => {
     )
     const wrap = parent.querySelector('[data-thinking]') as HTMLElement
     expect(wrap.textContent).toContain('Thought for 0s')
-    expect(wrap.textContent).toContain('推理内容')
-    expect((wrap.querySelector('p') as HTMLElement).classList.contains('hidden')).toBe(true)
+    const p = wrap.querySelector('p') as HTMLElement
+    expect(p.classList.contains('hidden')).toBe(true)
+    // Render-on-visible: the text is stashed, not rendered — no children,
+    // no text nodes, until the first expand.
+    expect(p.children.length).toBe(0)
+    expect(p.textContent).toBe('')
   })
 
   it('renders an active thinking block with markdown streamed in (within-threshold snapshot)', () => {
@@ -79,7 +83,7 @@ describe('renderStreamBlock — pure rendering (no sink)', () => {
     expect(p.querySelector('[data-think-tail]')).toBeNull()
   })
 
-  it('renders a done thinking block with markdown content', () => {
+  it('a done thinking block renders its markdown on the first expand, never before', () => {
     const parent = mount()
     renderStreamBlock(
       parent,
@@ -88,8 +92,26 @@ describe('renderStreamBlock — pure rendering (no sink)', () => {
       null,
     )
     const wrap = parent.querySelector('[data-thinking]') as HTMLElement
-    expect((wrap.querySelector('p') as HTMLElement).querySelector('strong')?.textContent).toBe('hi')
+    const p = wrap.querySelector('p') as HTMLElement
+    expect(p.querySelector('strong')).toBeNull()
+    wrap.querySelector('[role="button"]')!.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    expect(p.querySelector('strong')?.textContent).toBe('hi')
     expect(wrap.textContent).toContain('Thought for')
+  })
+
+  it('a finished message keeps text blocks eager while only thinking is lazy', () => {
+    const parent = mount()
+    renderStreamBlock(
+      parent,
+      { kind: 'thinking', id: '', text: 'ponder **x**', durationNs: 0, active: false, startedAt: 0 },
+      null,
+      null,
+    )
+    renderStreamBlock(parent, { kind: 'text', id: '', text: 'answer **now**' }, null, null)
+    const p = parent.querySelector('[data-thinking] p') as HTMLElement
+    expect(p.children.length).toBe(0)
+    const textDiv = parent.querySelector('[data-block-kind="text"]') as HTMLElement
+    expect(textDiv.querySelector('strong')?.textContent).toBe('now')
   })
 
   it('renders a done tool in its finished state: green dot, empty output stays collapsed', () => {

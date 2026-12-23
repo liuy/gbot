@@ -23,6 +23,7 @@ import {
   appendToolBrief,
   setToolSummary,
   writeThinkingStream,
+  stashThinkingText,
   finishThinking,
   finishTool,
   expandToolChildrenForRunning,
@@ -181,11 +182,14 @@ export function renderStreamBlock(
   } else if (block.kind === 'thinking') {
     const startedAt = block.startedAt || Date.now()
     const { p, labelEl } = appendThinkingBlock(parent, startedAt, before)
-    if (block.text) writeThinkingStream(p, block.text)
     if (block.active) {
+      // Active blocks render immediately: live deltas keep morphing this DOM.
+      if (block.text) writeThinkingStream(p, block.text)
       const entry: ThinkingEntryData = { p, labelEl, startedAt, pendingBlock: block }
       live?.onThinkingActive(entry, parentID)
     } else {
+      // Render-on-visible: finished thinking mounts collapsed — the first expand pays the markdown render, not every hydration.
+      if (block.text) stashThinkingText(p, block.text)
       finishThinking(p, labelEl, block.durationNs)
     }
   } else if (block.kind === 'tool') {

@@ -293,12 +293,13 @@ describe('streamState block tree rendering', () => {
       ],
     })
 
-    expect(document.body.textContent).toContain('completed reasoning')
-
     const thinkWrap = document.querySelector('[data-thinking]') as HTMLElement
     const thinkP = thinkWrap.querySelector('p') as HTMLElement
-    // Finished thinking is auto-collapsed.
+    // Finished thinking is auto-collapsed with an empty p; the text renders on the first expand (render-on-visible).
     expect(thinkP.classList.contains('hidden')).toBe(true)
+    expect(thinkP.textContent).toBe('')
+    ;(thinkWrap.querySelector('[role="button"]') as HTMLElement).click()
+    expect(thinkP.textContent).toContain('completed reasoning')
 
     // querySelectorAll('.text-amber') returns [glyph, label]; label is index 1.
     const amberEls = thinkWrap.querySelectorAll('.text-amber')

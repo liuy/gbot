@@ -263,6 +263,8 @@ export function appendThinkingBlock(
 
   // Auto-expand on creation (matches Thinking.tsx active → expanded).
   const toggleThinking = () => {
+    // Render-on-visible: a stashed block pays its markdown render at the first expand; later expands unhide only.
+    if (p.classList.contains('hidden')) renderThinkingIfStashed(p)
     const collapsed = p.classList.toggle('hidden')
     const svg = chevronEl.querySelector('svg')
     if (svg) svg.setAttribute('class', chevron({ expanded: !collapsed }))
@@ -278,7 +280,25 @@ export function appendThinkingBlock(
 // changing one without the other silently cuts the tail at the wrong spot.
 const THINKING_TAIL_SELECTOR = ':scope > span.whitespace-pre-wrap[data-think-tail]'
 
+// Render-on-visible stash for finished thinking (tool pendingOutput parity); WeakMap, not dataset — 16KB strings do not belong in DOM attributes.
+const stashedThinking = new WeakMap<HTMLParagraphElement, string>()
+
+export function stashThinkingText(p: HTMLParagraphElement, text: string): void {
+  stashedThinking.set(p, text)
+}
+
+// First-expand flush: renders the stashed text through the standard write path, single-shot (false when nothing ran).
+export function renderThinkingIfStashed(p: HTMLParagraphElement): boolean {
+  const text = stashedThinking.get(p)
+  if (text === undefined) return false
+  stashedThinking.delete(p)
+  writeThinkingText(p, text)
+  return true
+}
+
 export function writeThinkingText(p: HTMLParagraphElement, text: string): void {
+  // A direct write supersedes any stash: retired even on the same-length skip so a later expand never renders a stale snapshot.
+  stashedThinking.delete(p)
   // Same-length skip: within-threshold thinking_end must not re-render
   // (today's end is render-free), and a sweep right after a hydration flush
   // must not double-render what flush just wrote. A skip can never leave a

@@ -16,6 +16,8 @@ import {
   finalizeProgressBar,
   writeThinkingText,
   writeThinkingStream,
+  stashThinkingText,
+  renderThinkingIfStashed,
   THINKING_RENDER_LIMIT,
   appendQueuedMessageBlock,
   refreshToolDuration,
@@ -723,6 +725,101 @@ describe('writeThinkingStream — threshold freeze', () => {
       expect(childrenAfter[i]).toBe(childrenBefore[i])
     }
     expect(p.dataset.thinkLen).toBe(String('**one** and `code`'.length))
+  })
+})
+
+describe('render-on-visible thinking stash', () => {
+  it('stashThinkingText defers rendering: the collapsed p stays empty until renderThinkingIfStashed', () => {
+    const parent = newParent()
+    const { p, labelEl } = appendThinkingBlock(parent, Date.now())
+    const text = 'deferred **deep** thought'
+    stashThinkingText(p, text)
+    finishThinking(p, labelEl, 0)
+    expect(p.classList.contains('hidden')).toBe(true)
+    // No children and no text nodes: the markdown render never ran.
+    expect(p.children.length).toBe(0)
+    expect(p.textContent).toBe('')
+
+    expect(renderThinkingIfStashed(p)).toBe(true)
+    expect(p.querySelector('strong')?.textContent).toBe('deep')
+    expect(p.dataset.thinkLen).toBe(String(text.length))
+  })
+
+  it('renderThinkingIfStashed is single-shot: a second call returns false and keeps node identity', () => {
+    const parent = newParent()
+    const { p } = appendThinkingBlock(parent, Date.now())
+    stashThinkingText(p, 'once **only**')
+    expect(renderThinkingIfStashed(p)).toBe(true)
+    const children = Array.from(p.children)
+    expect(children.length).toBe(1)
+    expect(renderThinkingIfStashed(p)).toBe(false)
+    // Identity, not structure: a re-render would rebuild the <p> root.
+    expect(p.children.length).toBe(1)
+    expect(p.children[0]).toBe(children[0])
+  })
+
+  it('expanding a stashed block via the header click renders the markdown before revealing', () => {
+    const parent = newParent()
+    const { p, labelEl } = appendThinkingBlock(parent, Date.now())
+    stashThinkingText(p, 'clicky **bold**')
+    finishThinking(p, labelEl, 0)
+    expect(p.classList.contains('hidden')).toBe(true)
+    labelEl.parentElement!.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    expect(p.classList.contains('hidden')).toBe(false)
+    expect(p.querySelector('strong')?.textContent).toBe('bold')
+  })
+
+  it('collapse keeps the rendered text in the DOM; a re-expand never re-renders', () => {
+    const parent = newParent()
+    const { p, labelEl } = appendThinkingBlock(parent, Date.now())
+    stashThinkingText(p, 'twice **bold**')
+    finishThinking(p, labelEl, 0)
+    const header = labelEl.parentElement!
+    header.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    // Single markdown paragraph → exactly one rendered root child.
+    const rendered = p.children[0]
+    expect(rendered.tagName).toBe('P')
+
+    header.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    expect(p.classList.contains('hidden')).toBe(true)
+    expect(p.querySelector('strong')?.textContent).toBe('bold')
+
+    header.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    expect(p.classList.contains('hidden')).toBe(false)
+    expect(p.children.length).toBe(1)
+    expect(p.children[0]).toBe(rendered)
+  })
+
+  it('writeThinkingText (the seam re-sync path) renders a stashed p in full and retires the stash', () => {
+    const parent = newParent()
+    const { p, labelEl } = appendThinkingBlock(parent, Date.now())
+    stashThinkingText(p, 'stale **old**')
+    finishThinking(p, labelEl, 0)
+    // thinkLen is unset on a stashed p, so the seam write is a full render.
+    writeThinkingText(p, 'final **new**')
+    expect(p.querySelector('strong')?.textContent).toBe('new')
+    const rendered = p.children[0]
+
+    labelEl.parentElement!.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    // The stale stashed snapshot never renders over the newer text.
+    expect(p.querySelector('strong')?.textContent).toBe('new')
+    expect(p.children.length).toBe(1)
+    expect(p.children[0]).toBe(rendered)
+  })
+  it('a same-length skip still retires a stale stash (belt-and-braces)', () => {
+    const parent = newParent()
+    const { p, labelEl } = appendThinkingBlock(parent, Date.now())
+    // Rendered p with a stale stash coexisting is unreachable via the mount
+    // paths (stash only lands on empty ps); this pins the writeThinkingText
+    // entry-time delete as an invariant regardless.
+    writeThinkingText(p, 'aaa **one**')
+    stashThinkingText(p, 'bbb **two**')
+    // Same length → same-length skip fires, no re-render, but the stash
+    // must be gone so a later expand can never resurrect the stale text.
+    writeThinkingText(p, 'aaa **one**')
+    labelEl.parentElement!.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    expect(p.querySelector('strong')?.textContent).toBe('one')
+    expect(p.children.length).toBe(1)
   })
 })
 

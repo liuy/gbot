@@ -622,8 +622,12 @@ describe('jobs section — agent feed', () => {
 
     const think = feed.querySelectorAll('[data-thinking]')
     expect(think).toHaveLength(1)
-    expect(think[0].textContent).toContain('先复现')
     expect(think[0].textContent).toContain('Thought for 0s')
+    // Render-on-visible: the stashed thinking text is absent until expand.
+    const thinkP = think[0].querySelector('p') as HTMLElement
+    expect(thinkP.textContent).toBe('')
+    ;(think[0].querySelector('[role="button"]') as HTMLElement).click()
+    expect(thinkP.textContent).toContain('先复现')
 
     // textBlock is .text-t1; thinkingText is .text-t2 — sizes apart.
     const texts = Array.from(feed.querySelectorAll('.md-body.text-t1'))
