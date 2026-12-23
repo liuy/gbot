@@ -381,7 +381,7 @@ describe('chat integration', () => {
     expect(mdBody.textContent).toContain('keep me')
   })
 
-  it('empty text_delta is a no-op', () => {
+  it('text_start with no real text yet mounts no sink (deferred until non-empty)', () => {
     mount()
     dispatch({ type: 'connect_status', connected: true })
     setTextarea('q')
@@ -391,10 +391,52 @@ describe('chat integration', () => {
       { type: 'text_start' },
       { type: 'text_delta', text: '' },
     ])
+    // Whitespace lead-ins mount nothing: an invisible empty sink would
+    // permanently split the fold grouping between adjacent tool batches.
+    const mdBodies = document.querySelectorAll('.md-body')
+    expect(mdBodies.length).toBe(0)
+  })
+
+  it('whitespace lead-in delta then real text mounts exactly one sink', () => {
+    mount()
+    dispatch({ type: 'connect_status', connected: true })
+    setTextarea('q')
+    pressEnter()
+    dispatchEvents([
+      { type: 'query_start' },
+      { type: 'text_start' },
+      { type: 'text_delta', text: '\n' },
+      { type: 'text_delta', text: 'hello' },
+    ])
     const mdBodies = document.querySelectorAll('.md-body')
     expect(mdBodies.length).toBe(1)
-    // Empty text → empty innerHTML.
-    expect((mdBodies[0] as HTMLElement).textContent).toBe('')
+    expect(mdBodies[0].textContent).toContain('hello')
+  })
+
+  it('whitespace delta between tool batches does not split the fold group', () => {
+    // The live-stream report: a real-text batch, one solo Bash, then a bare
+    // "\n" delta before the next two-Bash batch — the fold group must span
+    // the whitespace and read "3 Bashes".
+    mount()
+    dispatch({ type: 'connect_status', connected: true })
+    setTextarea('q')
+    pressEnter()
+    dispatchEvents([
+      { type: 'query_start' },
+      { type: 'text_start' },
+      { type: 'text_delta', text: 'narration' },
+      { type: 'tool_start', tool_use: { id: 't-1', name: 'Bash' } },
+      { type: 'tool_end', tool_result: { tool_use_id: 't-1', display_output: 'ok' } },
+      { type: 'text_start' },
+      { type: 'text_delta', text: '\n' },
+      { type: 'tool_start', tool_use: { id: 't-2', name: 'Bash' } },
+      { type: 'tool_start', tool_use: { id: 't-3', name: 'Bash' } },
+    ])
+    const groups = document.querySelectorAll('[data-tool-group]')
+    expect(groups.length).toBe(1)
+    expect(groups[0].querySelectorAll('[data-tool-root]').length).toBe(3)
+    const summary = groups[0].querySelector('[data-group-summary]')
+    expect(summary?.textContent).toContain('3 Bashes')
   })
 
   it('multiple text blocks per turn each get fresh sinks', () => {
@@ -1606,6 +1648,63 @@ describe('chat integration', () => {
     vi.useRealTimers()
   })
 
+  it('sub-agent whitespace-only first text delta mounts no sink until real text', () => {
+    mount()
+    dispatch({ type: 'connect_status', connected: true })
+    setTextarea('research something')
+    pressEnter()
+    dispatchEvents([
+      { type: 'query_start' },
+      { type: 'turn_start' },
+      { type: 'tool_start', tool_use: { id: 'agent-1', name: 'Agent' } },
+    ])
+    const agent = { parent_tool_use_id: 'agent-1', agent_type: 'Explorer', depth: 1 }
+    dispatchEvents([
+      { type: 'turn_start', agent },
+      { type: 'text_delta', agent, text: '\n' },
+    ])
+    // Scoped to the Agent tool's children: the brief quote outside carries
+    // its own md-body.
+    const subMdBodies = () => document.querySelectorAll('[data-tool-children] .md-body')
+    expect(subMdBodies().length).toBe(0)
+    dispatchEvents([
+      { type: 'text_delta', agent, text: 'hello' },
+    ])
+    const mdBodies = subMdBodies()
+    expect(mdBodies.length).toBe(1)
+    expect(mdBodies[0].textContent).toContain('hello')
+  })
+  it('sub-agent text then tool then whitespace lead-in keeps narration and mounts fresh sink', () => {
+    // Stale-div regression: the deferred whitespace block must not inherit
+    // the pre-tool block's div, or the follow-up delta morphs over narration.
+    mount()
+    dispatch({ type: 'connect_status', connected: true })
+    setTextarea('research something')
+    pressEnter()
+    dispatchEvents([
+      { type: 'query_start' },
+      { type: 'turn_start' },
+      { type: 'tool_start', tool_use: { id: 'agent-1', name: 'Agent' } },
+    ])
+    const agent = { parent_tool_use_id: 'agent-1', agent_type: 'Explorer', depth: 1 }
+    dispatchEvents([
+      { type: 'turn_start', agent },
+      { type: 'text_delta', agent, text: 'Check X' },
+      { type: 'tool_start', agent, tool_use: { id: 'sub-tool-1', name: 'Bash' } },
+      { type: 'text_delta', agent, text: '\n' },
+      { type: 'text_delta', agent, text: 'Found it' },
+    ])
+    // Text sinks are the text-block divs themselves (blockKind + md-body on
+    // one element); a running sub-tool's eager output sink also carries an
+    // .md-body without blockKind and must not count.
+    const subMdBodies = document.querySelectorAll(
+      '[data-tool-children] [data-block-kind="text"].md-body',
+    )
+    expect(subMdBodies.length).toBe(2)
+    expect(subMdBodies[0].textContent).toContain('Check X')
+    expect(subMdBodies[0].textContent).not.toContain('Found it')
+    expect(subMdBodies[1].textContent).toContain('Found it')
+  })
   it('sub-agent text_delta updates token rate', () => {
     vi.useFakeTimers()
     mount()
@@ -6005,6 +6104,7 @@ describe('chat mutation kills: share source resolution', () => {
       { type: 'tool_start', tool_use: { id: 't1', name: 'Bash' } },
       { type: 'tool_output_delta', tool_result: { tool_use_id: 't1', display_output: 'live output' } },
       { type: 'text_start' },
+      { type: 'text_delta', text: 'reply text' },
     ])
     const e = sharePress(toolRootByName('Bash').querySelector('.font-mono') as HTMLElement)
     expect(e.defaultPrevented).toBe(false)

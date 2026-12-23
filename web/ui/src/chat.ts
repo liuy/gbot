@@ -1649,11 +1649,12 @@ export function createChat(initial: { connected: boolean; nativeStt?: SttDeps })
     }
     pendingBlocks.push(block)
     currentPendingText = { block }
-    if (streamContainer) {
-      currentTextDiv = appendTextBlock(streamContainer, progressAnchor())
-      currentTextDiv.innerHTML = renderMarkdown('')
-      wireCopyButtons(currentTextDiv)
-    }
+    // Stale sink guard: a new block must not morph into the previous block's
+    // div. Sink mounts lazily from the text_delta path once the accumulated
+    // text has real content: whitespace lead-ins ("model emits \n before a
+    // tool batch") would otherwise leave an invisible empty div between tool
+    // groups and permanently split the fold grouping.
+    currentTextDiv = null
   }
 
   function setupStreaming() {
@@ -1661,7 +1662,10 @@ export function createChat(initial: { connected: boolean; nativeStt?: SttDeps })
     // Late text deltas (text_delta before streamContainer mounted) wrote
     // directly into currentPendingText.block.text. Mount the DOM sink and
     // re-derive innerHTML from block.text so nothing is lost.
-    if (currentPendingText && !currentTextDiv) {
+    if (currentPendingText && !currentTextDiv && currentPendingText.block.text.trim()) {
+      // Same trim gate as the text_delta mount: a whitespace-only late-mount
+      // would recreate the invisible empty div this design removes; a later
+      // real delta self-heals through the mount path.
       currentTextDiv = appendTextBlock(streamContainer, progressAnchor())
       currentTextDiv.innerHTML = renderMarkdown(currentPendingText.block.text)
       wireCopyButtons(currentTextDiv)
@@ -2329,7 +2333,13 @@ export function createChat(initial: { connected: boolean; nativeStt?: SttDeps })
               text: e.text,
             }
             container.push(newBlock)
-            if (domContainer) {
+            // Stale-sink guard mirrors the main path's currentTextDiv = null:
+            // a deferred whitespace lead-in must not inherit the previous
+            // block's div, or the next delta morphs over that narration.
+            currentSubAgentTextDiv.delete(parentID)
+            // Same lazy-sink rule as the main path: whitespace-only lead-ins
+            // mount nothing until real content arrives.
+            if (domContainer && e.text.trim()) {
               const div = appendTextBlock(domContainer)
               div.innerHTML = renderMarkdown(e.text)
               wireCopyButtons(div)
@@ -2339,12 +2349,14 @@ export function createChat(initial: { connected: boolean; nativeStt?: SttDeps })
           }
           if (domContainer) {
             let div = currentSubAgentTextDiv.get(parentID) ?? snapshotTextDivs.get(last)
-            if (!div) {
+            if (!div && (last as { text: string }).text.trim()) {
               div = appendTextBlock(domContainer)
               currentSubAgentTextDiv.set(parentID, div)
             }
-            morphHtml(div, renderMarkdown((last as { text: string }).text))
-            wireCopyButtons(div)
+            if (div) {
+              morphHtml(div, renderMarkdown((last as { text: string }).text))
+              wireCopyButtons(div)
+            }
           }
           return
         }
@@ -2364,8 +2376,9 @@ export function createChat(initial: { connected: boolean; nativeStt?: SttDeps })
           if (currentTextDiv) {
             morphHtml(currentTextDiv, renderMarkdown(currentPendingText.block.text))
       wireCopyButtons(currentTextDiv)
-          } else if (streamContainer) {
-            // Late delta: sink not yet mounted. Mount inline now.
+          } else if (streamContainer && currentPendingText.block.text.trim()) {
+            // First mount waits for real content: a whitespace-only prefix
+            // renders nothing and its empty div would split tool grouping.
             const anchor = progressHandles?.root ?? null
             currentTextDiv = appendTextBlock(streamContainer, anchor)
             currentTextDiv.innerHTML = renderMarkdown(currentPendingText.block.text)

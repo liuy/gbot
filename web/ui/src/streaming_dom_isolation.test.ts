@@ -105,12 +105,34 @@ describe('streaming DOM isolation', () => {
     expect(document.body.textContent).toContain('reasoning')
   })
 
-  it('structural events mount sinks (text_start)', () => {
+  it('text_start defers the sink; the first real delta mounts it', () => {
     mount()
     setTextarea('q')
     pressEnter()
     events([{ type: 'query_start' }, { type: 'text_start' }])
+    // Whitespace/empty lead-ins mount nothing: an invisible empty sink would
+    // permanently split the fold grouping between adjacent tool batches.
+    expect(document.querySelector('.md-body')).toBeNull()
+    events([{ type: 'text_delta', text: 'real' }])
     expect(document.querySelector('.md-body')).toBeTruthy()
+  })
+  it('whitespace text accumulated pre-mount stays invisible after the stream shell mounts', () => {
+    // setupStreaming's late-mount must honor the same trim gate: deltas that
+    // landed before the shell existed leave a whitespace-only pending block,
+    // and mounting it would recreate the invisible empty div.
+    mount()
+    setTextarea('q')
+    pressEnter()
+    events([
+      { type: 'text_start' },
+      { type: 'text_delta', text: '\n' },
+    ])
+    events([{ type: 'query_start' }])
+    expect(document.querySelector('.md-body')).toBeNull()
+    events([{ type: 'text_delta', text: 'real' }])
+    const mdBodies = document.querySelectorAll('.md-body')
+    expect(mdBodies.length).toBe(1)
+    expect(mdBodies[0].textContent).toContain('real')
   })
 
   it('abort mid-stream keeps partial + interrupt marker', () => {
@@ -141,8 +163,9 @@ describe('streaming DOM isolation', () => {
       { type: 'text_start' },
       { type: 'text_delta', text: '' },
     ])
+    // No sink: empty deltas never mount, text_start defers until real text.
     const mdBodies = document.querySelectorAll('.md-body')
-    expect(mdBodies.length).toBe(1)
+    expect(mdBodies.length).toBe(0)
   })
 
   it('multiple text blocks per turn each get fresh sinks', () => {

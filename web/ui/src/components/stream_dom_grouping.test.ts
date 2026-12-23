@@ -61,13 +61,26 @@ describe('collapsible tool grouping during streaming', () => {
 		expect(lastChild?.getAttribute('data-tool-group')).toBeNull()
 	})
 
-  it('text block between collapsible tools prevents grouping', () => {
+  it('text block with content between collapsible tools prevents grouping', () => {
+    const container = setup()
+    appendTool(container, 'Grep')
+    const narration = appendTextBlock(container, null)
+    narration.textContent = 'narration'
+    appendTool(container, 'Glob')
+
+    expect(container.querySelector('[data-tool-group]')).toBeNull()
+  })
+  it('empty text block between collapsible tools is transparent to grouping', () => {
+    // Whitespace lead-in deltas leave invisible empty text divs between tool
+    // batches; they must not permanently split the fold group.
     const container = setup()
     appendTool(container, 'Grep')
     appendTextBlock(container, null)
     appendTool(container, 'Glob')
 
-    expect(container.querySelector('[data-tool-group]')).toBeNull()
+    const group = container.querySelector('[data-tool-group]')
+    expect(group).toBeTruthy()
+    expect(group!.querySelectorAll('[data-tool-root]').length).toBe(2)
   })
 
   it('consecutive Bash tools form a group by name', () => {
@@ -227,7 +240,8 @@ describe('thinking absorption into tool groups', () => {
 
 	it('pre-group thinking absorbed even when text precedes thinking', () => {
 		const container = setup()
-		appendTextBlock(container, null)
+		const text = appendTextBlock(container, null)
+		text.textContent = 'narration'
 		appendThinking(container)
 		appendTool(container, 'Grep')
 		appendTool(container, 'Glob')
@@ -244,7 +258,8 @@ describe('thinking absorption into tool groups', () => {
 	it('non-thinking block between thinking and group prevents absorption', () => {
 		const container = setup()
 		appendThinking(container)
-		appendTextBlock(container, null)
+		const text = appendTextBlock(container, null)
+		text.textContent = 'narration'
 		appendTool(container, 'Grep')
 		appendTool(container, 'Glob')
 

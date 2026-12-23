@@ -140,44 +140,53 @@ function insertBefore(parent: HTMLElement, child: Node, before: Node | null) {
   else parent.appendChild(child)
 }
 
-// Walk backward through siblings, skipping thinking blocks (wrap divs with
-// data-thinking). Matches renderGrouped in MessageComponent where thinking
-// does NOT break a group of consecutive collapsible tools.
+// Group-transparent nodes: thinking wraps AND empty text blocks (whitespace
+// lead-in deltas defer their sink, but any source may still leave an
+// invisible empty div) never break tool grouping — the walk skips them and
+// group creation absorbs them so group children stay contiguous.
+function isGroupTransparent(el: HTMLElement): boolean {
+  if (el.dataset.thinking) return true
+  return el.dataset.blockKind === 'text' && el.textContent.trim() === ''
+}
+
+// Walk backward through siblings, skipping group-transparent nodes (thinking
+// wraps, empty text blocks). Matches renderGrouped in MessageComponent where
+// thinking does NOT break a group of consecutive collapsible tools.
 function findPrevToolSibling(before: Node | null, parent: HTMLElement): HTMLElement | null {
   let el: HTMLElement | null = before
     ? ((before as HTMLElement).previousElementSibling as HTMLElement | null)
     : (parent.lastElementChild as HTMLElement | null)
-  while (el && el.dataset.thinking) {
+  while (el && isGroupTransparent(el)) {
     el = el.previousElementSibling as HTMLElement | null
   }
   return el
 }
 
-// Collects consecutive data-thinking element siblings immediately preceding
-// `el`, walking backward. Returns oldest-first (document order) so callers
-// can appendChild in array order to reproduce the visual sequence inside a
-// group. Read-only; does not detach nodes.
-function collectLeadingThinking(el: HTMLElement | null): HTMLElement[] {
+// Collects consecutive group-transparent siblings immediately preceding `el`,
+// walking backward. Returns oldest-first (document order) so callers can
+// appendChild in array order to reproduce the visual sequence inside a group.
+// Read-only; does not detach nodes.
+function collectLeadingTransparent(el: HTMLElement | null): HTMLElement[] {
   if (!el) return []
   const out: HTMLElement[] = []
   let node = el.previousElementSibling as HTMLElement | null
-  while (node && node.dataset.thinking) {
+  while (node && isGroupTransparent(node)) {
     out.push(node)
     node = node.previousElementSibling as HTMLElement | null
   }
   return out.reverse()
 }
 
-// Collects consecutive data-thinking element siblings immediately following
-// `el`, walking forward. Returns oldest-first (document order). Used to
-// absorb inter-tool thinking that sits between a group and the next tool.
-// The progress bar (when present) is not a thinking node, so it terminates
-// the walk naturally.
-function collectTrailingThinking(el: HTMLElement | null): HTMLElement[] {
+// Collects consecutive group-transparent siblings immediately following `el`,
+// walking forward. Returns oldest-first (document order). Used to absorb
+// inter-tool thinking that sits between a group and the next tool.
+// The progress bar (when present) is not transparent, so it terminates the
+// walk naturally.
+function collectTrailingTransparent(el: HTMLElement | null): HTMLElement[] {
   if (!el) return []
   const out: HTMLElement[] = []
   let node = el.nextElementSibling as HTMLElement | null
-  while (node && node.dataset.thinking) {
+  while (node && isGroupTransparent(node)) {
     out.push(node)
     node = node.nextElementSibling as HTMLElement | null
   }
@@ -468,10 +477,11 @@ export function appendToolBlock(parent: HTMLElement, name: string, before?: Node
     const sibling = findPrevToolSibling(before ?? null, parent)
     if (sibling?.dataset.toolGroup) {
       const toolsContainer = sibling.querySelector('[data-group-tools]') as HTMLElement
-      // Absorb inter-tool thinking sitting between the group and the new tool.
-      // Must run before appendChild(root) so thinking lands above the new tool.
+      // Absorb group-transparent nodes (thinking, empty text) sitting between
+      // the group and the new tool. Must run before appendChild(root) so they
+      // land above the new tool.
       if (toolsContainer) {
-        for (const th of collectTrailingThinking(sibling as HTMLElement)) {
+        for (const th of collectTrailingTransparent(sibling as HTMLElement)) {
           toolsContainer.appendChild(th)
         }
         toolsContainer.appendChild(root)
@@ -484,19 +494,20 @@ export function appendToolBlock(parent: HTMLElement, name: string, before?: Node
       return handles
     }
     if (sibling?.dataset.collapsible === '1') {
-      // Collect pre-group thinking BEFORE replaceChild detaches sibling; after
-      // detach, sibling.previousElementSibling would return null.
-      const preThinking = collectLeadingThinking(sibling)
-      // Also collect inter-tool thinking BEFORE replaceChild — the thinking
-      // blocks between sibling and the new tool; after detach, sibling's
+      // Collect pre-group transparent nodes BEFORE replaceChild detaches
+      // sibling; after detach, sibling.previousElementSibling would return
+      // null.
+      const preTransparent = collectLeadingTransparent(sibling)
+      // Also collect inter-tool transparent nodes BEFORE replaceChild — the
+      // nodes between sibling and the new tool; after detach, sibling's
       // nextElementSibling is null.
-      const postThinking = collectTrailingThinking(sibling as HTMLElement)
+      const postTransparent = collectTrailingTransparent(sibling as HTMLElement)
       const group = createGroupContainer()
       parent.replaceChild(group, sibling)
       const toolsContainer = group.querySelector('[data-group-tools]') as HTMLElement
-      for (const th of preThinking) toolsContainer.appendChild(th)
+      for (const th of preTransparent) toolsContainer.appendChild(th)
       toolsContainer.appendChild(sibling)
-      for (const th of postThinking) toolsContainer.appendChild(th)
+      for (const th of postTransparent) toolsContainer.appendChild(th)
       toolsContainer.appendChild(root)
       updateGroupSummary(group)
       header.addEventListener('click', () => toggleToolExpanded(handles))
