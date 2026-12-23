@@ -2,7 +2,6 @@ package wui
 
 import (
 	"encoding/json"
-	"fmt"
 	"io"
 	"log/slog"
 	"maps"
@@ -29,7 +28,7 @@ type ServiceControl interface {
 }
 
 // servePluginConfigPut writes the plugin's private config.json
-// (PluginDataDir(name)/config.json), the file loadPluginConfig reads at
+// (PluginDataDir(name)/config.json), the file LoadPluginConfig reads at
 // load. The protocol host has no file-write API by design, so this route is
 // a plugin config's only write channel; applying it to a running module is
 // the card's business — it sends a config frame after a successful PUT,
@@ -102,14 +101,6 @@ func applyServiceArgs(p *plugins.ResolvedPlugin, obj map[string]any, services Se
 	if model != "" {
 		fileData = []byte(strings.Join(serviceArgsFromConfig(obj), "\n") + "\n")
 	}
-	host := "127.0.0.1"
-	if s, ok := obj["host"].(string); ok && s != "" {
-		host = s
-	}
-	port := 8084
-	if f, ok := obj["port"].(float64); ok && f >= 1 && f <= 65535 && f == math.Trunc(f) {
-		port = int(f)
-	}
 	for _, id := range slices.Sorted(maps.Keys(p.Manifest.Services)) {
 		spec := p.Manifest.Services[id]
 		if spec == nil || !spec.ArgsFile || spec.Binary == nil {
@@ -123,17 +114,23 @@ func applyServiceArgs(p *plugins.ResolvedPlugin, obj map[string]any, services Se
 		// Publish the serve into settings as <plugin>/auto: the stt default
 		// then means "follow the mounted model" and can never disagree with
 		// the card's pick — the two-place config that mis-fired this morning.
+		// The catalog carries the tts model too: an enable-published
+		// tts.default would strand on an auto-only catalog, since ResolveTTS's
+		// match reads the entry.
 		if model != "" {
-			publish := config.Provider{
-				Name:   p.Name,
-				URL:    fmt.Sprintf("http://%s:%d/v1", host, port),
-				Models: config.NewModelsFromMap(map[string]config.ModelConfig{"auto": {}}),
-				Type:   config.ProviderTypeAudio,
-			}
+			publish := serveAudioProvider(p.Name, obj)
 			if err := config.UpsertAudioProvider(publish); err != nil {
 				slog.Warn("wui: serve provider publish", "plugin", p.Name, "error", err)
 			} else if err := config.SaveSTTDefault(p.Name, "auto"); err != nil {
 				slog.Warn("wui: stt auto publish", "plugin", p.Name, "error", err)
+			}
+			// A freshly mounted synthesis model takes tts.default back: a
+			// first install has no tts default at all, and without this the
+			// voice entry stays gated off no matter what the card mounts.
+			if ttsModel, _ := obj["ttsModel"].(string); strings.TrimSpace(ttsModel) != "" {
+				if err := config.SaveTTSDefault(p.Name, strings.TrimSpace(ttsModel), userSettingsVoice(p.Name)); err != nil {
+					slog.Warn("wui: tts auto publish", "plugin", p.Name, "error", err)
+				}
 			}
 		}
 		if services == nil {

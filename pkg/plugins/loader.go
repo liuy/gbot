@@ -571,7 +571,7 @@ func protocolModule(plugin *ResolvedPlugin, cfg map[string]any) *ProtocolModule 
 // bootProtocolModule is the daemon-start twin of the pieces path's config
 // handling: a broken config.json degrades to "unconfigured" with a warning
 // (the boot path is warn-and-continue — the daemon must start), where the
-// reload path surfaces the same error as a FileError row. loadPluginConfig
+// reload path surfaces the same error as a FileError row. LoadPluginConfig
 // returns a nil cfg alongside its error, so the warning IS the degradation.
 // The declaration guard also keeps protocol-less plugins from paying a
 // config read on the boot path.
@@ -579,7 +579,7 @@ func bootProtocolModule(plugin *ResolvedPlugin) *ProtocolModule {
 	if !declaresProtocol(plugin) {
 		return nil
 	}
-	cfg, err := loadPluginConfig(plugin.Name)
+	cfg, err := LoadPluginConfig(plugin.Name)
 	if err != nil {
 		slog.Warn("plugins: config unreadable, protocol runs unconfigured", "plugin", plugin.Name, "error", err)
 	}

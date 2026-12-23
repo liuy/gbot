@@ -339,3 +339,42 @@ func TestPluginConfigPutNilControl(t *testing.T) {
 		t.Fatalf("args file = %q, want the default serve line", data)
 	}
 }
+
+// The config-page publish must carry the same catalog shape as the enable
+// path: auto plus the trimmed tts model. An auto-only rebuild here would
+// strand an enable-published tts.default, since ResolveTTS's match reads the
+// catalog entry. The catalog order is pinned across repeated PUTs because a
+// map-built Models jitters its JSON bytes between runs, which is exactly the
+// regression the ordered Set build exists to prevent.
+func TestPluginConfigPutPublishesServeCatalogWithTTSModel(t *testing.T) {
+	srv := setupArgsRouteFixture(t, &stubControl{})
+	for i := 0; i < 8; i++ {
+		status, body := putBody(t, srv, `{"model":"qwen3-asr-0.6b","ttsModel":" qwen3-tts-1.7b "}`)
+		if status != http.StatusOK || body != `{"ok":true}` {
+			t.Fatalf("PUT = %d %q, want 200 ok", status, body)
+		}
+		data, err := os.ReadFile(enableAudioSettingsPath(t))
+		if err != nil {
+			t.Fatalf("read settings.json: %v", err)
+		}
+		auto := strings.Index(string(data), `"auto": {}`)
+		tts := strings.Index(string(data), `"qwen3-tts-1.7b": {}`)
+		if auto < 0 || tts < 0 || auto > tts {
+			t.Fatalf("PUT %d: catalog entries auto at %d, tts at %d, want auto present and first", i+1, auto, tts)
+		}
+	}
+	doc := readEnableAudioSettings(t)
+	pub := enableAudioProvider(t, doc, "speech")
+	if pub.URL != "http://127.0.0.1:8084/v1" {
+		t.Errorf("speech.url = %q, want the default endpoint", pub.URL)
+	}
+	requireModels(t, "speech", pub.Models, "auto", "qwen3-tts-1.7b")
+	if doc.STT.Default != "speech/auto" {
+		t.Errorf("stt.default = %q, want speech/auto", doc.STT.Default)
+	}
+	// The card mounting a synthesis model takes tts.default back: a first
+	// install has none and the voice entry would stay gated off forever.
+	if doc.TTS.Default != "speech/qwen3-tts-1.7b" {
+		t.Errorf("tts.default = %q, want speech/qwen3-tts-1.7b", doc.TTS.Default)
+	}
+}

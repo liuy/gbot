@@ -123,7 +123,7 @@ func loadPiecesOne(plugin *ResolvedPlugin, strict bool) (*PluginPieces, error) {
 	// pieces and the protocol module — the reload path never re-reads.
 	// The tolerant path degrades to nil config with a warning (the boot
 	// path's rule): the plugin must stay in the list, unconfigured.
-	cfg, err := loadPluginConfig(plugin.Name)
+	cfg, err := LoadPluginConfig(plugin.Name)
 	if err != nil {
 		if strict {
 			return nil, err
@@ -199,12 +199,15 @@ const maxPluginConfigBytes = 1 << 20
 // and two literals would drift.
 const MaxPluginConfigBytes = maxPluginConfigBytes
 
-// loadPluginConfig reads the plugin's private config from
+// LoadPluginConfig reads the plugin's private config from
 // PluginDataDir(name)/config.json. A missing or blank file means "no
 // config" (nil) — most plugins have none. A present file that cannot be
 // parsed is a *FileError: the strict loader's contract requires naming the
 // file instead of warn-and-skip, so a bad config is visible to the user.
-func loadPluginConfig(pluginName string) (map[string]any, error) {
+// Exported because the wui enable route re-reads the config to republish the
+// serve settings, and it must go through this one reader (size ceiling,
+// blank-is-nil, FileError contract) so the two paths cannot drift.
+func LoadPluginConfig(pluginName string) (map[string]any, error) {
 	path := filepath.Join(PluginDataDir(pluginName), "config.json")
 	info, err := os.Stat(path)
 	if err != nil {
