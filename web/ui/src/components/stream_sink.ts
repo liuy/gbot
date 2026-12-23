@@ -258,7 +258,7 @@ export function createFeedSink(opts: FeedSinkOptions): FeedSinkHandle {
         // IS last and null (container end) is correct. Writing el back keeps
         // the next syncTail's patch from appending a duplicate div.
         const div = appendTextBlock(container, firstAppended)
-        div.innerHTML = renderMarkdown(b.text)
+        morphHtml(div, renderMarkdown(b.text))
         wireCopyButtons(div)
         entry.el = div
       }

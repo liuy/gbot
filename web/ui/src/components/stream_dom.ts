@@ -7,7 +7,7 @@
 // passing `progressHandles.current?.root ?? null` as the anchor.
 
 import { formatDurationNs, formatTokenCount, summarize } from '../utils'
-import { renderToolOutput } from '../tool_render'
+import { renderToolOutput, escapeHtml } from '../tool_render'
 import { renderMarkdown } from '../markdown'
 import { morphHtml } from '../morph'
 import { t } from '../i18n'
@@ -287,11 +287,11 @@ export function writeThinkingText(p: HTMLParagraphElement, text: string): void {
   p.querySelector(THINKING_TAIL_SELECTOR)?.remove()
   const html = renderMarkdown(text)
   p.dataset.thinkLen = String(text.length)
-  if (p.children.length > 0) {
-    morphHtml(p, html)
-  } else {
-    p.innerHTML = html
-  }
+  // Every frame goes through morphHtml: stock idiomorph nests the rendered
+  // root inside the empty first-frame target — the same shape the innerHTML
+  // write produced — so writeThinkingStream's freeze gate (children > 0)
+  // still engages from the second delta on.
+  morphHtml(p, html)
 }
 
 // Long-thinking freeze threshold: rendering the full accumulated text on
@@ -323,6 +323,9 @@ function appendThinkingTail(p: HTMLParagraphElement, text: string): void {
     tail.dataset.thinkTail = p.dataset.thinkLen ?? '0'
     p.appendChild(tail)
   }
+  // Deliberately NOT morphHtml: this is the freeze spill valve — escape or
+  // DOMParser per delta on a 16-24KB slice blows the frozen frame budget
+  // (thinking_stream #8 pins < 16ms). textContent is the cheap write here.
   tail.textContent = text.slice(Number(tail.dataset.thinkTail))
 }
 
@@ -542,7 +545,7 @@ export function appendToolBrief(handles: ToolDomHandles, brief: string): void {
     if (quote.dataset.briefSrc !== brief) {
       // Stamp the guard only after the render succeeded: a throw from
       // renderMarkdown must leave the guard stale so the next frame retries.
-      quote.innerHTML = renderMarkdown(brief)
+      morphHtml(quote, renderMarkdown(brief))
       quote.dataset.briefSrc = brief
     }
     return
@@ -565,7 +568,7 @@ export function appendToolBrief(handles: ToolDomHandles, brief: string): void {
   const quote = createElement('div', toolBriefQuote())
   quote.dataset.toolBriefQuote = '1'
   quote.dataset.briefSrc = brief
-  quote.innerHTML = renderMarkdown(brief)
+  morphHtml(quote, renderMarkdown(brief))
   el.appendChild(quote)
 
   bar.addEventListener('click', () => {
@@ -589,17 +592,19 @@ export function setToolName(handles: ToolDomHandles, name: string): void {
 
 export function setToolSummary(handles: ToolDomHandles, summary: string, toolName?: string): void {
   if (!summary) {
-    handles.summaryEl.textContent = ''
+    morphHtml(handles.summaryEl, '')
     return
   }
+  // The plain branch renders the summary as TEXT (textContent semantics), so
+  // specials must be escaped before the morph — hljs branches are already HTML.
   if (toolName === 'Bash') {
     const highlighted = hljs.highlight(summary, { language: 'bash' }).value
-    handles.summaryEl.innerHTML = ` (${highlighted})`
+    morphHtml(handles.summaryEl, ` (${highlighted})`)
   } else if (toolName === 'Repl') {
     const highlighted = hljs.highlight(summary, { language: 'javascript' }).value
-    handles.summaryEl.innerHTML = ` (${highlighted})`
+    morphHtml(handles.summaryEl, ` (${highlighted})`)
   } else {
-    handles.summaryEl.textContent = ` (${summary})`
+    morphHtml(handles.summaryEl, ` (${escapeHtml(summary)})`)
   }
 }
 
@@ -617,14 +622,11 @@ export function setToolOutput(handles: ToolDomHandles, output: string, skipHighl
   // tool_start may render a bare/empty name before tool_run corrects it
   // (patchTool's setToolName), and the flush must route by the corrected name.
   const html = renderToolOutput(output, skipHighlight, handles.toolName)
-  // Same shape as writeThinkingText: first frame takes a plain innerHTML
-  // write; re-renders morph so progressive tool output patches the changed
-  // text nodes instead of destroying the subtree on every delta.
-  if (handles.body.children.length > 0) {
-    morphHtml(handles.body, html)
-  } else {
-    handles.body.innerHTML = html
-  }
+  // First frame and re-frames both morph: on a fresh body morphHtml inserts
+  // the rendered roots as children (the same DOM an innerHTML write would
+  // produce), and re-frames patch the changed nodes instead of destroying
+  // the subtree on every delta.
+  morphHtml(handles.body, html)
 }
 
 export function refreshToolDuration(handles: ToolDomHandles, startedAt: number): void {

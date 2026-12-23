@@ -806,7 +806,9 @@ describe('appendToolBrief', () => {
     appendToolBrief(h, 'v1 `x`')
     expect(quote.querySelector('p')).toBe(p1)
     appendToolBrief(h, 'v2 `y`')
-    expect(quote.querySelector('p')).not.toBe(p1)
+    // Re-render goes through morphHtml: the paragraph is patched in place
+    // (identity kept), only the rendered CONTENT changes.
+    expect(quote.querySelector('p')).toBe(p1)
     expect((quote.querySelector('code') as HTMLElement).textContent).toBe('y')
   })
 

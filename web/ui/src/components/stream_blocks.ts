@@ -6,6 +6,7 @@
 // sink-less and never touch chat's registries.
 
 import { renderMarkdown } from '../markdown'
+import { morphHtml } from '../morph'
 import { createCopyButton } from '../utils/copy_button'
 import { createElement } from '../dom'
 import { classifyReminderMessage, isCollapsibleBlock, type ReminderRow } from '../utils'
@@ -52,9 +53,9 @@ export interface LiveStreamSink {
   onTruncated?(block: ToolBlockData): void
 }
 
-// wireCopyButtons must be called after every innerHTML assignment that may
-// contain rendered markdown — innerHTML wipes prior DOM, so the injected
-// buttons do not survive a re-render.
+// wireCopyButtons must be called after every render that may contain
+// rendered markdown. Morph preserves injected copy-btns via the morph.ts
+// callbacks, but a FIRST render has no buttons yet — this pass injects them.
 export function wireCopyButtons(container: HTMLElement) {
   const wrappers = container.querySelectorAll<HTMLElement>('.code-block-wrapper')
   for (const wrapper of wrappers) {
@@ -174,7 +175,7 @@ export function renderStreamBlock(
   } else if (block.kind === 'text') {
     if (!block.text) return
     const div = appendTextBlock(parent, before)
-    div.innerHTML = renderMarkdown(block.text)
+    morphHtml(div, renderMarkdown(block.text))
     wireCopyButtons(div)
     live?.onTextActive?.(div, block, parentID)
   } else if (block.kind === 'thinking') {

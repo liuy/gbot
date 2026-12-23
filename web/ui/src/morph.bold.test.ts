@@ -12,9 +12,12 @@ const md = new MarkdownIt({ linkify: true, breaks: true })
 // literal `**` left over. The multi-delta history on the element is what
 // breaks naive morphing — a single-shot control is not enough.
 //
-// Tests 1, 2 and 4 below pass on stock idiomorph 0.7.4/0.8.0 (verified
-// empirically during review) — test 3 ("morphs a <p> target in place") is
-// the linchpin distinguishing the gbot flatten-self-root patch.
+// The strong-drop was fixed by the 0.7.4→0.8.0 idiomorph bump (verified
+// empirically: stock 0.8.0 passes all five tests below). The gbot
+// flatten-self-root patch that used to dissolve same-tag roots was dead
+// weight and was removed 2026-12-23 along with the vendored copy; stock
+// semantics (npm idiomorph 0.8.0) nest same-tag roots — the same shape
+// innerHTML produces, pinned by test 3.
 describe('morphHtml CJK strong emphasis across streaming deltas', () => {
   const cjkDeltas = [
     '一个反直觉的点：全 4-bit 化后单流反而从 46 涨到 **124 t/s**——因为"草稿变便宜"比"接受率掉一点"划算（每步 32ms→24ms 但带更多 draft）。这套调优的本质就是',
@@ -49,19 +52,19 @@ describe('morphHtml CJK strong emphasis across streaming deltas', () => {
     expect(el.textContent).not.toContain('**')
   })
 
-  // Regression for the vendored idiomorph flatten-self-root fix: when the
-  // morph target itself sits at the same level as the new content's root
-  // (a <p> target whose children are inline, against freshly rendered
-  // `<p>...</p>` markdown), the root must morph in place — not be
-  // clone-nested inside the target, which corrupted every later delta.
-  // The target carries the app's thinking-block classes; the flatten
-  // branch morphs children only, so those classes must survive.
-  it('morphs a <p> target in place when the html root is also a <p>', () => {
+  // A <p> target morphed with `<p>…</p>` markdown: stock idiomorph nests the
+  // same-tag root inside the target (the flatten-self-root patch that
+  // dissolved it was removed 2026-12-23; the strong-drop fix was the
+  // 0.7.4→0.8.0 bump, verified empirically). The nesting is the same shape
+  // innerHTML produces, which writeThinkingText's freeze gate
+  // (children > 0) relies on. The target carries the app's thinking-block
+  // classes, which morphing must never clobber.
+  it('morphs a <p> target with a <p> root: root nests, classes and strongs intact', () => {
     const p = document.createElement('p')
     p.className = thinkingText()
     for (const d of latinDeltas) morphHtml(p, md.render(d))
     expect(p.className).toBe('md-body md-text ml-6 text-t2 text-sm break-words')
-    expect(p.querySelectorAll('p')).toHaveLength(0)
+    expect(p.querySelectorAll('p')).toHaveLength(1)
     expect([...p.querySelectorAll('strong')].map((s) => s.textContent)).toEqual([
       '124 t/s',
       'within the 4-bit budget, maximize acceptance per byte',
@@ -75,11 +78,13 @@ describe('morphHtml CJK strong emphasis across streaming deltas', () => {
     expect(el.querySelector('strong')).not.toBeNull()
   })
 
-  // Code-block-first messages render a single root div that soft-matches the
-  // empty streaming target div (chat.ts morphs textBlock()-classed divs).
-  // The flatten branch must not adopt that root's attributes (the target's
-  // classes are app-owned) and must not flatten the wrapper away — existing
-  // tests all start with paragraphs, which is why this escaped review.
+  // Code-block-first messages render a single classed wrapper div that has
+  // no soft-match partner in the empty streaming target (chat.ts morphs
+  // textBlock()-classed divs), so stock idiomorph inserts it as a child.
+  // It must never merge its attributes onto the app-owned target classes,
+  // and later deltas must keep morphing that one wrapper in place instead
+  // of clone-nesting duplicates — existing tests all start with paragraphs,
+  // which is why this escaped review.
   it('code-block-first streaming keeps the target classes and one wrapper', () => {
     const el = document.createElement('div')
     el.className = textBlock()

@@ -1,5 +1,5 @@
-// Vendored copy (patched for the strong-drop bug, see vendor header):
-import { Idiomorph } from './idiomorph/esm/index.js'
+// Stock npm idiomorph 0.8.0 (same-tag roots nest, matching innerHTML):
+import { Idiomorph } from 'idiomorph'
 
 // idiomorph patches only the DOM nodes that actually changed between the
 // existing tree and the new HTML. During streaming, markdown is re-parsed

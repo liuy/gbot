@@ -467,7 +467,7 @@ function renderCommittedMessageDOM(
     } else if (b.kind === 'text') {
       if (!b.text) continue
       const div = appendTextBlock(content)
-      div.innerHTML = renderMarkdown(b.text)
+      morphHtml(div, renderMarkdown(b.text))
       wireCopyButtons(div)
     } else if (b.kind === 'image') {
       // Assistant image blocks should not occur in normal flow (assistant is
@@ -1675,7 +1675,7 @@ export function createChat(initial: { connected: boolean; nativeStt?: SttDeps })
       // would recreate the invisible empty div this design removes; a later
       // real delta self-heals through the mount path.
       currentTextDiv = appendTextBlock(streamContainer, progressAnchor())
-      currentTextDiv.innerHTML = renderMarkdown(currentPendingText.block.text)
+      morphHtml(currentTextDiv, renderMarkdown(currentPendingText.block.text))
       wireCopyButtons(currentTextDiv)
     } else if (currentTextDiv && currentPendingText) {
       morphHtml(currentTextDiv, renderMarkdown(currentPendingText.block.text))
@@ -2349,7 +2349,7 @@ export function createChat(initial: { connected: boolean; nativeStt?: SttDeps })
             // mount nothing until real content arrives.
             if (domContainer && e.text.trim()) {
               const div = appendTextBlock(domContainer)
-              div.innerHTML = renderMarkdown(e.text)
+              morphHtml(div, renderMarkdown(e.text))
               wireCopyButtons(div)
               currentSubAgentTextDiv.set(parentID, div)
             }
@@ -2389,7 +2389,7 @@ export function createChat(initial: { connected: boolean; nativeStt?: SttDeps })
             // renders nothing and its empty div would split tool grouping.
             const anchor = progressHandles?.root ?? null
             currentTextDiv = appendTextBlock(streamContainer, anchor)
-            currentTextDiv.innerHTML = renderMarkdown(currentPendingText.block.text)
+            morphHtml(currentTextDiv, renderMarkdown(currentPendingText.block.text))
       wireCopyButtons(currentTextDiv)
           }
         }

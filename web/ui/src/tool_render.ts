@@ -50,7 +50,9 @@ function highlightLine(line: string): string {
   }
 }
 
-function escapeHtml(s: string): string {
+// Exported for setToolSummary: the plain-text branch morphs the summary as
+// HTML, so literal <>&'" in a summary must reach the DOM as text.
+export function escapeHtml(s: string): string {
   return s
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
