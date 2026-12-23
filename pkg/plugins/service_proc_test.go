@@ -47,7 +47,7 @@ func TestStartServiceProc_MissingBinary(t *testing.T) {
 	}
 	defer func() { _ = log.Close() }()
 	missing := filepath.Join(t.TempDir(), exeName("no-such-svc", "goos"))
-	_, err = startServiceProc(missing, nil, nil, t.TempDir(), log)
+	_, err = startServiceProc(missing, nil, nil, t.TempDir(), log, true)
 	if err == nil {
 		t.Fatal("startServiceProc must fail for a missing binary")
 	}
@@ -94,5 +94,17 @@ func TestStopProc_AlreadyExited(t *testing.T) {
 	}
 	if _, err := os.Stat(statePath); !os.IsNotExist(err) {
 		t.Errorf("the exit mode acts before the listener; state file err = %v, want not-exist", err)
+	}
+}
+
+// The spawn-site predicate is a one-liner, but its negation would kill the
+// detach serve on every daemon restart — the e440ddb4 guarantee. Pin both
+// branches so the inline expression cannot drift from the gate contract.
+func TestOrphanKillForFollowsLifecycle(t *testing.T) {
+	if !orphanKillFor(&ServiceSpec{}) {
+		t.Error("orphanKillFor(empty) = false, want true: empty lifecycle reads as managed")
+	}
+	if orphanKillFor(&ServiceSpec{Lifecycle: lifecycleDetach}) {
+		t.Error("orphanKillFor(detach) = true, want false: detach survives daemon death")
 	}
 }

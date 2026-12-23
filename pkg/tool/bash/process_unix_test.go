@@ -8,14 +8,16 @@ import (
 	"strconv"
 	"syscall"
 	"testing"
+
+	"github.com/liuy/gbot/pkg/testproc"
 )
 
 func TestKillProcessTree(t *testing.T) {
 	t.Parallel()
 
 	cmd := exec.Command("sleep", "60")
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	if err := cmd.Start(); err != nil {
+	setSysProcAttrForGroup(cmd)
+	if err := testproc.Start(cmd); err != nil {
 		t.Fatal(err)
 	}
 
@@ -51,8 +53,8 @@ func TestKillProcess(t *testing.T) {
 	t.Parallel()
 
 	cmd := exec.Command("sleep", "60")
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	if err := cmd.Start(); err != nil {
+	setSysProcAttrForGroup(cmd)
+	if err := testproc.Start(cmd); err != nil {
 		t.Fatal(err)
 	}
 	pid := cmd.Process.Pid
@@ -91,8 +93,8 @@ func TestKillProcessTree_Setsid(t *testing.T) {
 	t.Parallel()
 
 	cmd := exec.Command("sleep", "60")
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	if err := cmd.Start(); err != nil {
+	setSysProcAttrForGroup(cmd)
+	if err := testproc.Start(cmd); err != nil {
 		t.Fatal(err)
 	}
 

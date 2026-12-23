@@ -10,11 +10,11 @@ import (
 	"os/exec"
 	"strings"
 	"sync"
-	"syscall"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	"github.com/liuy/gbot/pkg/testproc"
 	"github.com/liuy/gbot/pkg/tool/job"
 	"github.com/liuy/gbot/pkg/types"
 )
@@ -407,8 +407,8 @@ func TestBashRegistry_Kill_RealPID(t *testing.T) {
 
 	// Spawn a real sleep process in its own process group
 	cmd := exec.Command("sleep", "300")
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	if err := cmd.Start(); err != nil {
+	setSysProcAttrForGroup(cmd)
+	if err := testproc.Start(cmd); err != nil {
 		t.Skipf("can't spawn sleep process: %v", err)
 	}
 	pid := cmd.Process.Pid

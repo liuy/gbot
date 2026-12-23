@@ -1034,7 +1034,7 @@ func (m *Manager) spawnService(plugin, id string, svc *serviceRuntime, binPath s
 	if err != nil {
 		return nil, nil, err
 	}
-	proc, err := startServiceProc(binPath, args, envMapToSlice(env), dataDir, log)
+	proc, err := startServiceProc(binPath, args, envMapToSlice(env), dataDir, log, orphanKillFor(svc.spec))
 	if err != nil {
 		_ = log.Close()
 		return nil, nil, err

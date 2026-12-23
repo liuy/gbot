@@ -359,6 +359,8 @@ func (r *ProtocolRunner) spawnPipes(opts spawnOpts) (*hostProc, error) {
 	}
 	// pid == pgid is what lets killGroup(-pid) reach the whole tree.
 	mcp.SetProcessGroup(cmd)
+	// crash-orphan backstop: if this process dies without teardown, the kernel kills the server
+	mcp.SetPdeathsig(cmd)
 	// Pipes-only child under the windowsgui parent: without CREATE_NO_WINDOW
 	// it allocates a console that stays up for its lifetime. The pty path
 	// (ConPTY) must not carry the flag, so it is set here and not in a

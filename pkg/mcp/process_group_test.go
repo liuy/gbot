@@ -52,7 +52,7 @@ func cleanupMarkers() {
 func spawnGroupTree(t *testing.T, top, bg string) (*stdioProcTransport, int) {
 	t.Helper()
 	top, bg = pidMarker(top), pidMarker(bg)
-	script := "sh -c 'while :; do sleep 1; done # " + bg + "' & exec sh -c 'while :; do sleep 1; done # " + top + "'"
+	script := "sh -c 'for i in $(seq 600); do sleep 1; done # " + bg + "' & exec sh -c 'for i in $(seq 600); do sleep 1; done # " + top + "'"
 	tr := startTestStdio(t, script, true)
 	return tr, waitPidOf(t, bg)
 }

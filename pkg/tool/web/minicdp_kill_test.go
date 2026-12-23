@@ -18,6 +18,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/liuy/gbot/pkg/testproc"
 )
 
 func setNoChromeEnv(t *testing.T) {
@@ -91,7 +93,7 @@ func TestCDKGetWithProxyProxyChangeTearsDown(t *testing.T) {
 	// Absolute path: the env above empties PATH. The Wait goroutine captures
 	// the local cmd — getWithProxy nils pool.cmd during the teardown.
 	cmd := exec.Command("/bin/sleep", "30")
-	if err := cmd.Start(); err != nil {
+	if err := testproc.Start(cmd); err != nil {
 		t.Fatalf("start placeholder process: %v", err)
 	}
 	pool.cmd = cmd
@@ -141,7 +143,7 @@ func TestCDKResetClearsState(t *testing.T) {
 	dataDir := t.TempDir()
 	pool := &ChromePool{ready: true, baseURL: "http://x:1", dataDir: dataDir, proxyURL: "http://x:1"}
 	cmd := exec.Command("/bin/sleep", "30")
-	if err := cmd.Start(); err != nil {
+	if err := testproc.Start(cmd); err != nil {
 		t.Fatalf("start placeholder process: %v", err)
 	}
 	pool.cmd = cmd

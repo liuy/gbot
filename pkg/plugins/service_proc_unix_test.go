@@ -50,7 +50,7 @@ func TestStartServiceProc_RunsBinaryWithEnv(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p, err := startServiceProc(script, nil, []string{"PORT=4242"}, dir, log)
+	p, err := startServiceProc(script, nil, []string{"PORT=4242"}, dir, log, true)
 	if err != nil {
 		t.Fatalf("startServiceProc: %v", err)
 	}

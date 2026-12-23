@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/liuy/gbot/pkg/testproc"
 )
 
 // This file ports the 2026-10-17 incident reproduction (E1 harness,
@@ -145,7 +147,7 @@ func e1Spawn(role, cfgPath, logPath string) (*exec.Cmd, *os.File, error) {
 	cmd.Env = append(os.Environ(), "GBOT_E1_ROLE="+role, "GBOT_E1_CFG="+cfgPath)
 	cmd.Stdout = logF
 	cmd.Stderr = logF
-	if err := cmd.Start(); err != nil {
+	if err := testproc.Start(cmd); err != nil {
 		if cerr := logF.Close(); cerr != nil {
 			return nil, nil, fmt.Errorf("spawn %s: %w (log close: %v)", role, err, cerr)
 		}

@@ -66,7 +66,7 @@ func TestConnectToServer_ConnectFailure_KillsProcessGroup(t *testing.T) {
 	cfg := ScopedMcpServerConfig{
 		Config: &StdioConfig{
 			Command: "sh",
-			Args:    []string{"-c", fmt.Sprintf("sh -c 'while :; do sleep 1; done # %s' & exec sleep 60", bg)},
+			Args:    []string{"-c", fmt.Sprintf("sh -c 'for i in $(seq 600); do sleep 1; done # %s' & exec sleep 60", bg)},
 		},
 		Scope: ScopeUser,
 	}
@@ -121,6 +121,7 @@ func startTestStdio(t *testing.T, script string, detached bool) *stdioProcTransp
 	t.Cleanup(cleanupMarkers)
 	cmd := exec.Command("sh", "-c", script)
 	SetProcessGroup(cmd)
+	SetPdeathsig(cmd)
 	cmd.Stderr = os.Stderr
 	tr := newStdioProcTransport("lifecycle-test", cmd, detached)
 	conn, err := tr.Connect(context.Background())
@@ -139,8 +140,8 @@ func TestStdioTeardown_ClosesStdinBeforeSignals(t *testing.T) {
 	eofMarker := filepath.Join(t.TempDir(), "stdin-eof")
 	bg := pidMarker("t1-bg")
 	script := fmt.Sprintf(
-		"sh -c 'trap \"\" TERM; while :; do sleep 1; done # %s' & "+
-			"trap \"\" TERM; while IFS= read -r line; do :; done; echo eof > %s; while :; do sleep 1; done",
+		"sh -c 'trap \"\" TERM; for i in $(seq 600); do sleep 1; done # %s' & "+
+			"trap \"\" TERM; while IFS= read -r line; do :; done; echo eof > %s; for i in $(seq 600); do sleep 1; done",
 		bg, filepath.ToSlash(eofMarker))
 	tr := startTestStdio(t, script, true)
 	grandchild := waitPidOf(t, bg)
@@ -164,8 +165,8 @@ func TestStdioTeardown_ClosesStdinBeforeSignals(t *testing.T) {
 func TestStdioTeardown_GroupTermKillsCooperativeTree(t *testing.T) {
 	bg := pidMarker("t2-bg")
 	script := fmt.Sprintf(
-		"sh -c 'trap \"exit 1\" TERM; while :; do sleep 1; done # %s' & "+
-			"exec sh -c 'trap \"exit 1\" TERM; while :; do sleep 1; done'",
+		"sh -c 'trap \"exit 1\" TERM; for i in $(seq 600); do sleep 1; done # %s' & "+
+			"exec sh -c 'trap \"exit 1\" TERM; for i in $(seq 600); do sleep 1; done'",
 		bg)
 	tr := startTestStdio(t, script, true)
 	grandchild := waitPidOf(t, bg)
@@ -188,8 +189,8 @@ func TestStdioTeardown_GroupTermKillsCooperativeTree(t *testing.T) {
 func TestStdioTeardown_KillsStubbornTree(t *testing.T) {
 	bg := pidMarker("t3-bg")
 	script := fmt.Sprintf(
-		"sh -c 'trap \"\" TERM; while :; do sleep 1; done # %s' & "+
-			"exec sh -c 'trap \"\" TERM; while :; do sleep 1; done'",
+		"sh -c 'trap \"\" TERM; for i in $(seq 600); do sleep 1; done # %s' & "+
+			"exec sh -c 'trap \"\" TERM; for i in $(seq 600); do sleep 1; done'",
 		bg)
 	tr := startTestStdio(t, script, true)
 	grandchild := waitPidOf(t, bg)
@@ -216,7 +217,7 @@ func TestStdioTeardown_KillsStubbornTree(t *testing.T) {
 func TestStdioTeardown_IdempotentAndConcurrent(t *testing.T) {
 	bg := pidMarker("t4-bg")
 	script := fmt.Sprintf(
-		"sh -c 'while :; do sleep 1; done # %s' & exec sh -c 'while :; do sleep 1; done'", bg)
+		"sh -c 'for i in $(seq 600); do sleep 1; done # %s' & exec sh -c 'for i in $(seq 600); do sleep 1; done'", bg)
 	tr := startTestStdio(t, script, true)
 	grandchild := waitPidOf(t, bg)
 
@@ -244,7 +245,7 @@ func TestStdioTeardown_IdempotentAndConcurrent(t *testing.T) {
 func TestStdioTeardown_AlreadyDeadGroupIsPrompt(t *testing.T) {
 	bg := pidMarker("t5-bg")
 	script := fmt.Sprintf(
-		"sh -c 'while :; do sleep 1; done # %s' & exec sh -c 'while :; do sleep 1; done'", bg)
+		"sh -c 'for i in $(seq 600); do sleep 1; done # %s' & exec sh -c 'for i in $(seq 600); do sleep 1; done'", bg)
 	tr := startTestStdio(t, script, true)
 	grandchild := waitPidOf(t, bg)
 
@@ -268,8 +269,8 @@ func TestStdioTeardown_AlreadyDeadGroupIsPrompt(t *testing.T) {
 func TestStdioTeardown_NonDetached_StopsAfterLeaderExit(t *testing.T) {
 	bg := pidMarker("t6-bg")
 	script := fmt.Sprintf(
-		"sh -c 'trap \"\" TERM; while :; do sleep 1; done # %s' & "+
-			"exec sh -c 'while :; do sleep 1; done'",
+		"sh -c 'trap \"\" TERM; for i in $(seq 600); do sleep 1; done # %s' & "+
+			"exec sh -c 'for i in $(seq 600); do sleep 1; done'",
 		bg)
 	tr := startTestStdio(t, script, false)
 	grandchild := waitPidOf(t, bg)
@@ -291,8 +292,8 @@ func TestStdioTeardown_NonDetached_StopsAfterLeaderExit(t *testing.T) {
 func TestStdioTeardown_NonDetached_LogsLeaderTermExit(t *testing.T) {
 	bg := pidMarker("t6l-bg")
 	script := fmt.Sprintf(
-		"sh -c 'trap \"\" TERM; while :; do sleep 1; done # %s' & "+
-			"exec sh -c 'while :; do sleep 1; done'",
+		"sh -c 'trap \"\" TERM; for i in $(seq 600); do sleep 1; done # %s' & "+
+			"exec sh -c 'for i in $(seq 600); do sleep 1; done'",
 		bg)
 	tr := startTestStdio(t, script, false)
 	waitPidOf(t, bg)
@@ -318,7 +319,7 @@ func TestStdioTeardown_NonDetached_LogsLeaderTermExit(t *testing.T) {
 func TestStdioTeardown_NonDetached_StubbornLeaderStillKilled(t *testing.T) {
 	bg := pidMarker("t6b-bg")
 	script := fmt.Sprintf(
-		"exec sh -c 'trap \"\" TERM; sh -c \"while :; do sleep 1; done # %s\" & while :; do sleep 1; done'", bg)
+		"exec sh -c 'trap \"\" TERM; sh -c \"for i in $(seq 600); do sleep 1; done # %s\" & for i in $(seq 600); do sleep 1; done'", bg)
 	tr := startTestStdio(t, script, false)
 	waitPidOf(t, bg)
 	leader := tr.cmd.Process.Pid
@@ -336,7 +337,7 @@ func TestStdioTeardown_NonDetached_StubbornLeaderStillKilled(t *testing.T) {
 func TestStdioTeardown_SweepFiresAfterCooperativeLeaderExit(t *testing.T) {
 	bg := pidMarker("t10-bg")
 	script := fmt.Sprintf(
-		"sh -c 'trap \"\" TERM; while :; do sleep 1; done # %s' & exec sh -c 'while :; do sleep 1; done'", bg)
+		"sh -c 'trap \"\" TERM; for i in $(seq 600); do sleep 1; done # %s' & exec sh -c 'for i in $(seq 600); do sleep 1; done'", bg)
 	tr := startTestStdio(t, script, true)
 	grandchild := waitPidOf(t, bg)
 	leader := tr.cmd.Process.Pid
@@ -358,9 +359,10 @@ func TestStdioTeardown_SweepFiresAfterCooperativeLeaderExit(t *testing.T) {
 func TestStdioConn_CloseTearsDownTree(t *testing.T) {
 	bg := pidMarker("conn-bg")
 	script := fmt.Sprintf(
-		"sh -c 'while :; do sleep 1; done # %s' & exec sleep 300", bg)
+		"sh -c 'for i in $(seq 600); do sleep 1; done # %s' & exec sleep 300", bg)
 	cmd := exec.Command("sh", "-c", script)
 	SetProcessGroup(cmd)
+	SetPdeathsig(cmd)
 	cmd.Stderr = os.Stderr
 	tr := newStdioProcTransport("lifecycle-test", cmd, processGroupApplied())
 	conn, err := tr.Connect(context.Background())
@@ -386,7 +388,7 @@ func TestStdioConn_CloseTearsDownTree(t *testing.T) {
 // exactly one Connect per transport): exec.Cmd rejects the reuse with
 // "already started", so no second live connection can ever be handed out.
 func TestStdioTransport_DoubleConnectFails(t *testing.T) {
-	tr := startTestStdio(t, "exec sh -c 'while :; do sleep 1; done'", true)
+	tr := startTestStdio(t, "exec sh -c 'for i in $(seq 600); do sleep 1; done'", true)
 
 	_, err := tr.Connect(context.Background())
 	if err == nil {
@@ -405,7 +407,7 @@ func TestStdioTransport_DoubleConnectFails(t *testing.T) {
 func TestStdioTeardown_LogsTermStepAndLeaderExit(t *testing.T) {
 	bg := pidMarker("log-bg")
 	script := fmt.Sprintf(
-		"sh -c 'while :; do sleep 1; done # %s' & exec sh -c 'while :; do sleep 1; done'", bg)
+		"sh -c 'for i in $(seq 600); do sleep 1; done # %s' & exec sh -c 'for i in $(seq 600); do sleep 1; done'", bg)
 	tr := startTestStdio(t, script, true)
 	grandchild := waitPidOf(t, bg)
 
@@ -443,8 +445,8 @@ func TestStdioTeardown_LogsTermStepAndLeaderExit(t *testing.T) {
 func TestStdioTeardown_ProductionGraces_ObserveStubbornExit(t *testing.T) {
 	bg := pidMarker("prod-bg")
 	script := fmt.Sprintf(
-		"sh -c 'trap \"\" TERM; while :; do sleep 1; done # %s' & "+
-			"exec sh -c 'trap \"\" TERM; while :; do sleep 1; done'", bg)
+		"sh -c 'trap \"\" TERM; for i in $(seq 600); do sleep 1; done # %s' & "+
+			"exec sh -c 'trap \"\" TERM; for i in $(seq 600); do sleep 1; done'", bg)
 	tr := startTestStdio(t, script, true)
 	grandchild := waitPidOf(t, bg)
 
@@ -464,8 +466,8 @@ func TestStdioTeardown_ProductionGraces_ObserveStubbornExit(t *testing.T) {
 func TestStdioTeardown_LogsSurvivedSIGKILL(t *testing.T) {
 	bg := pidMarker("kill-log-bg")
 	script := fmt.Sprintf(
-		"sh -c 'trap \"\" TERM; while :; do sleep 1; done # %s' & "+
-			"exec sh -c 'trap \"\" TERM; while :; do sleep 1; done'", bg)
+		"sh -c 'trap \"\" TERM; for i in $(seq 600); do sleep 1; done # %s' & "+
+			"exec sh -c 'trap \"\" TERM; for i in $(seq 600); do sleep 1; done'", bg)
 	tr := startTestStdio(t, script, true)
 	waitPidOf(t, bg)
 
@@ -489,7 +491,7 @@ func TestStdioTeardown_LogsSurvivedSIGKILL(t *testing.T) {
 // transport grabs-and-nulls), but the guard must log on an already-closed
 // stdin when it happens — and stay silent on the first close.
 func TestStdioTeardown_LogsAlreadyClosedStdinOnlyOnRepeat(t *testing.T) {
-	tr := startTestStdio(t, "exec sh -c 'while :; do sleep 1; done'", true)
+	tr := startTestStdio(t, "exec sh -c 'for i in $(seq 600); do sleep 1; done'", true)
 
 	first := withCapturedLogs(t, func() {
 		tr.proc.teardown(time.Nanosecond, time.Nanosecond)
@@ -550,7 +552,7 @@ func TestConnectToServer_ConnectedClose_KillsProcessGroup(t *testing.T) {
 		Config: &StdioConfig{
 			Command: "sh",
 			Args: []string{"-c", fmt.Sprintf(
-				"sh -c 'while :; do sleep 1; done # %s' & exec %q -test.run=TestHelperNeverRuns", bg, exe)},
+				"sh -c 'for i in $(seq 600); do sleep 1; done # %s' & exec %q -test.run=TestHelperNeverRuns", bg, exe)},
 			Env: map[string]string{
 				"GBOT_TEST_MCP_HELPER":   "1",
 				"GBOT_TEST_MCP_PID_FILE": pidFile,
@@ -625,14 +627,14 @@ func rawInitializeScript(bg, protocolVersion string) string {
 	// The go-sdk v1.9 connect flow sends SEP-2575 "server/discover" after
 	// initialize; a raw server must answer every request (error responses
 	// included) or the client's discover probe waits forever.
-	tpl := `sh -c 'while :; do sleep 1; done # %BG%' & sleep 2; ` +
+	tpl := `sh -c 'for i in $(seq 600); do sleep 1; done # %BG%' & sleep 2; ` +
 		`while IFS= read -r line; do case "$line" in ` +
 		`*initialize*) id=${line##*\"id\":}; id=${id%%,*}; printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"%PV%","capabilities":{},"serverInfo":{"name":"raw","version":"1"}}}
 ' "$id" ;; ` +
 		`*) id=${line##*\"id\":}; id=${id%%,*}; ` +
 		`if [ -n "$id" ]; then printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32601,"message":"method not found"}}
 ' "$id"; fi ;; ` +
-		`esac; done; while :; do sleep 1; done`
+		`esac; done; for i in $(seq 600); do sleep 1; done`
 	tpl = strings.ReplaceAll(tpl, "%BG%", bg)
 	return strings.ReplaceAll(tpl, "%PV%", protocolVersion)
 }

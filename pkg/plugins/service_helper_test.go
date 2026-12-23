@@ -120,7 +120,7 @@ func spawnFakeService(t *testing.T, mode string, extraArgs ...string) (*serviceP
 	if err != nil {
 		t.Fatalf("openCappedLog: %v", err)
 	}
-	p, err := startServiceProc(bin, args, env, dir, log)
+	p, err := startServiceProc(bin, args, env, dir, log, true)
 	if err != nil {
 		t.Fatalf("startServiceProc: %v", err)
 	}

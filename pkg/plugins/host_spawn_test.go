@@ -29,6 +29,7 @@ import (
 	"github.com/dop251/goja_nodejs/eventloop"
 
 	"github.com/liuy/gbot/pkg/mcp"
+	"github.com/liuy/gbot/pkg/testproc"
 	"github.com/liuy/gbot/pkg/transport"
 )
 
@@ -930,7 +931,7 @@ func TestTrackProcOnDeadRunnerKills(t *testing.T) {
 	e.runner.Close()
 	cmd := exec.Command("sleep", "30")
 	mcp.SetProcessGroup(cmd)
-	if err := cmd.Start(); err != nil {
+	if err := testproc.Start(cmd); err != nil {
 		t.Fatal(err)
 	}
 	pid := cmd.Process.Pid
@@ -1292,7 +1293,7 @@ func sessionProbe(t *testing.T) int {
 	t.Helper()
 	probe := exec.Command("sleep", "30")
 	probe.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	if err := probe.Start(); err != nil {
+	if err := testproc.Start(probe); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = probe.Process.Kill(); _ = probe.Wait() })

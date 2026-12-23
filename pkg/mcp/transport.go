@@ -469,6 +469,8 @@ func newStdioTransport(name string, cfg *StdioConfig, scope ConfigScope, trusted
 	// Own process group so teardown's group signals reap the whole tree
 	// (crash-orphaned descendants included) — see stdio_lifecycle.go.
 	SetProcessGroup(cmd)
+	// crash-orphan backstop: if this process dies without teardown, the kernel kills the server
+	SetPdeathsig(cmd)
 	cmd.Stderr = &stderrLineLogger{server: name}
 
 	// Source: client.ts:953-956 — env is subprocessEnv() merged with server env.

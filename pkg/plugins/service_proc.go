@@ -33,12 +33,24 @@ type serviceProc struct {
 // line to the dying daemon's fd table, and registration could never re-wire
 // another process's stdout. Stdout and Stderr being the same *os.File makes
 // exec give both streams that one descriptor, so the child's own write order
-// is preserved.
-func startServiceProc(binPath string, args []string, env []string, cwd string, log *cappedLog) (*serviceProc, error) {
+// is preserved. orphanKill gates the Pdeathsig backstop: detach serves must
+// survive a graceful restart (e440ddb4), and Pdeathsig fires on parent death
+// by any means, so only managed services get it.
+// orphanKillFor reports whether a spawn must die with the daemon: managed
+// services do, detach services survive daemon death by design (the e440ddb4
+// guarantee), so their spawns never take the Pdeathsig backstop.
+func orphanKillFor(spec *ServiceSpec) bool {
+	return spec.Lifecycle != lifecycleDetach
+}
+
+func startServiceProc(binPath string, args []string, env []string, cwd string, log *cappedLog, orphanKill bool) (*serviceProc, error) {
 	cmd := exec.Command(binPath, args...)
 	cmd.Dir = cwd
 	cmd.Env = mergeEnv(os.Environ(), env)
 	mcp.SetProcessGroup(cmd)
+	if orphanKill {
+		mcp.SetPdeathsig(cmd)
+	}
 	proc.HideWindow(cmd)
 	f := log.file()
 	cmd.Stdout = f

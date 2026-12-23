@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/liuy/gbot/pkg/project"
+	"github.com/liuy/gbot/pkg/testproc"
 )
 
 func TestRunStop_NotRunning(t *testing.T) {
@@ -111,7 +112,7 @@ func spawnTrapChild(t *testing.T) int {
 	}
 	sleepPidPath := filepath.Join(t.TempDir(), "sleep.pid")
 	cmd := exec.Command("sh", "-c", fmt.Sprintf(`trap "" TERM; sleep 30 & echo $! > %s; wait`, sleepPidPath))
-	if err := cmd.Start(); err != nil {
+	if err := testproc.Start(cmd); err != nil {
 		t.Skipf("cannot spawn sh: %v", err)
 	}
 	done := make(chan struct{})
@@ -155,7 +156,7 @@ func spawnSleeper(t *testing.T) *exec.Cmd {
 	if runtime.GOOS == "windows" {
 		c = exec.Command("cmd", "/c", "ping", "-n", "30", "127.0.0.1", ">nul")
 	}
-	if err := c.Start(); err != nil {
+	if err := testproc.Start(c); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {

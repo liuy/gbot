@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/liuy/gbot/pkg/testproc"
+
 	_ "modernc.org/sqlite"
 )
 
@@ -33,7 +35,7 @@ func createDBWithClosedWriter(t *testing.T) string {
 		"WRITER_DB_PATH="+dbPath,
 		"WRITER_READY_FILE="+ready,
 	)
-	if err := cmd.Start(); err != nil {
+	if err := testproc.Start(cmd); err != nil {
 		t.Fatalf("start helper: %v", err)
 	}
 	deadline := time.Now().Add(10 * time.Second) // REAL-TIME: bounded wait for helper subprocess readiness
