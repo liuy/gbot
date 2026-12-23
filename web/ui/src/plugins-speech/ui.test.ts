@@ -74,7 +74,12 @@ interface Mounted {
   putHint: HTMLDivElement
   binHint: HTMLDivElement
   svcAddr: HTMLSpanElement
+  svcHead: HTMLDivElement
+  svcChev: HTMLSpanElement
   svcItems: HTMLDivElement
+  modelsHead: HTMLDivElement
+  modelsChev: HTMLSpanElement
+  modelsItems: HTMLDivElement
   hostIn: HTMLInputElement
   portIn: HTMLInputElement
   backendRow: HTMLDivElement
@@ -122,8 +127,12 @@ async function mountCard(): Promise<Mounted> {
   const cfgBody = pgCfg.children[0] as HTMLDivElement
   const svcSec = cfgBody.children[2] as HTMLDivElement
   const svcItems = svcSec.children[1] as HTMLDivElement
+  const svcHead = svcSec.children[0] as HTMLDivElement
+  const svcChev = svcHead.children[2] as HTMLSpanElement
   const modelsSec = cfgBody.children[3] as HTMLDivElement
   const modelsItems = modelsSec.children[1] as HTMLDivElement
+  const modelsHead = modelsSec.children[0] as HTMLDivElement
+  const modelsChev = modelsHead.children[2] as HTMLSpanElement
   const m: Mounted = {
     container,
     slot: ctx.slot,
@@ -136,7 +145,12 @@ async function mountCard(): Promise<Mounted> {
     putHint: cfgBody.children[0] as HTMLDivElement,
     binHint: cfgBody.children[1] as HTMLDivElement,
     svcAddr: svcSec.children[0].children[1] as HTMLSpanElement,
+    svcHead,
+    svcChev,
     svcItems,
+    modelsHead,
+    modelsChev,
+    modelsItems,
     addrVal: svcItems.children[0].children[1] as HTMLSpanElement,
     addrPanel: svcItems.children[0].children[3] as HTMLDivElement,
     hostIn: (svcItems.children[0].children[3].children[0].children[1]) as HTMLInputElement,
@@ -243,6 +257,9 @@ function monRowValues(m: Mounted): string[] {
 
 beforeEach(() => {
   vi.stubGlobal('fetch', vi.fn(okFetch))
+  // Fold persistence is real localStorage; a previous case's writes would
+  // otherwise decide the next mount's defaults.
+  localStorage.clear()
 })
 afterEach(() => {
   for (const m of mounted) m.cleanup()
@@ -490,6 +507,32 @@ describe('speech card', () => {
     expect(m.skipSw.classList.contains('on')).toBe(false)
   })
   describe('server section', () => {
+    it('fold states persist across remounts, defaults on first mount', async () => {
+      const m = await mountCard()
+      await feed(m, stateFrame())
+      // First mount defaults: server and models open, STT folded.
+      expect(m.svcItems.classList.contains('hidden')).toBe(false)
+      expect(m.svcChev.classList.contains('rotate-90')).toBe(true)
+      expect(m.modelsItems.classList.contains('hidden')).toBe(false)
+      expect(m.modelsChev.classList.contains('rotate-90')).toBe(true)
+      expect(m.sttPanel.classList.contains('hidden')).toBe(true)
+      // Folding writes through.
+      m.svcHead.click()
+      m.modelsHead.click()
+      m.sttRow.children[0].click()
+      expect(localStorage.getItem('speech_server_open')).toBe('0')
+      expect(localStorage.getItem('speech_models_open')).toBe('0')
+      expect(localStorage.getItem('speech_stt_open')).toBe('1')
+      // A remount restores all three.
+      const m2 = await mountCard()
+      await feed(m2, stateFrame())
+      expect(m2.svcItems.classList.contains('hidden')).toBe(true)
+      expect(m2.svcChev.classList.contains('rotate-90')).toBe(false)
+      expect(m2.modelsItems.classList.contains('hidden')).toBe(true)
+      expect(m2.modelsChev.classList.contains('rotate-90')).toBe(false)
+      expect(m2.sttPanel.classList.contains('hidden')).toBe(false)
+      expect(m2.sttChev.classList.contains('rotate-90')).toBe(true)
+    })
     it('rows fold STT into the server section; the TTS row follows, HF last', async () => {
       const m = await mountCard()
       await feed(m, stateFrame())

@@ -141,7 +141,7 @@ export function mount(container, ctx) {
   svcTitle.textContent = 'Server'
   const svcAddr = el('span', 'ml-auto text-[12px] text-t2 font-mono')
   const CHEV_CLS = 'text-t3 text-[15px] leading-none transition-transform duration-200'
-  const svcChev = el('span', CHEV_CLS + ' rotate-90')
+  const svcChev = el('span', CHEV_CLS)
   svcChev.textContent = '›'
   svcHead.append(svcTitle, svcAddr, svcChev)
   const svcItems = el('div', 'px-2.5 pb-2.5 divide-y divide-hairline')
@@ -236,7 +236,7 @@ export function mount(container, ctx) {
   // panel carries the two recognition switches. The summary names the
   // enabled ones in their own words; a disabled switch simply does not
   // appear in it.
-  const sttPanel = el('div', 'hidden')
+  const sttPanel = el('div', '')
   const skipRow = frow('Skip silence')
   const skipSw = el('button', 'plugin-switch')
   skipSw.type = 'button'
@@ -260,10 +260,6 @@ export function mount(container, ctx) {
   sttHead.append(sttTail)
   const sttGroup = el('div')
   sttGroup.append(sttHead, sttPanel)
-  sttHead.addEventListener('click', () => {
-    const open = sttPanel.classList.toggle('hidden')
-    sttChev.classList.toggle('rotate-90', !open)
-  })
   // The TTS row is one switch, no summary: which model loads is the Models
   // section's fact (the TTS tab), this row only says whether one loads at
   // all. The serve restart that follows rides the card's status dot.
@@ -283,7 +279,7 @@ export function mount(container, ctx) {
   const modelsTitle = el('span', 'text-[12px] text-t2')
   modelsTitle.textContent = 'Models'
   const modelsCount = el('span', 'ml-auto text-[12px] text-t2 font-mono')
-  const modelsChev = el('span', CHEV_CLS + ' rotate-90')
+  const modelsChev = el('span', CHEV_CLS)
   modelsChev.textContent = '›'
   modelsHead.append(modelsTitle, modelsCount, modelsChev)
   const modelsItems = el('div', 'px-2.5 pb-2.5')
@@ -658,16 +654,26 @@ export function mount(container, ctx) {
     putConfig()
   })
 
-  // Fold toggles (both start open, like the prototype).
-  for (const [head, chev, items] of [
-    [svcHead, svcChev, svcItems],
-    [modelsHead, modelsChev, modelsItems],
-  ]) {
+  // Fold states persist per device (the apps plugin's convention): read once
+  // at mount, written on every toggle. The default rules only the first
+  // visit; after that the stored value is the whole truth.
+  function bindFold(head, items, chev, key, defaultOpen) {
+    const stored = localStorage.getItem(key)
+    let open = stored == null ? defaultOpen : stored === '1'
+    const apply = () => {
+      items.classList.toggle('hidden', !open)
+      chev.classList.toggle('rotate-90', open)
+    }
+    apply()
     head.addEventListener('click', () => {
-      items.classList.toggle('hidden')
-      chev.classList.toggle('rotate-90')
+      open = !open
+      localStorage.setItem(key, open ? '1' : '0')
+      apply()
     })
   }
+  bindFold(svcHead, svcItems, svcChev, 'speech_server_open', true)
+  bindFold(modelsHead, modelsItems, modelsChev, 'speech_models_open', true)
+  bindFold(sttHead, sttPanel, sttChev, 'speech_stt_open', false)
 
   // ---- frames
   channel.setOnMessage((data) => {
