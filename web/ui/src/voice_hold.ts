@@ -19,6 +19,9 @@ export interface VoiceHoldDeps {
   sendText(text: string): void // direct-send pipeline (sendUserMessage)
   editIntoBar(text: string): void // joinSttText-prepend into the input bar
   openVoicePage(): void // slide-armed voice face (mountVoicePage in chat.ts)
+  // Read late, every arm/release: a tts-off config kills the voice entry
+  // (the face has no speech to play) while dictation stays fully usable.
+  voicePageAvailable(): boolean
   endUtterance(): void // inputBar.endSttUtterance: clear the pendingStart anchor
   stop(): Promise<void> // sttSession.stop: stop frame + done wait (5s fallback)
   teardown(): void // sttSession.teardown: hard abort, no stop frame, no onDone
@@ -254,7 +257,9 @@ export function createVoiceHold(deps: VoiceHoldDeps): VoiceHoldHandle {
       doCancel()
       return
     }
-    if (armed === 'voice') {
+    // Backstop for a mid-hold config flip: a tts-off release must not strand
+    // the hold on a face that cannot speak; it settles as plain dictation.
+    if (armed === 'voice' && deps.voicePageAvailable()) {
       doCancel()
       deps.openVoicePage()
       return
@@ -376,7 +381,14 @@ export function createVoiceHold(deps: VoiceHoldDeps): VoiceHoldHandle {
     const near = Math.max(0, Math.min(1, 1 - (dist - CIRCLE_NEAR_DIST) / CIRCLE_RAMP_DIST))
     chip.style.opacity = (0.2 + near * 0.8).toFixed(2)
     chip.style.transform = `scale(${(1 + near * 0.5).toFixed(2)})`
-    if (p >= 1 && (vertical ? Math.abs(dy) : Math.abs(dx)) >= SLIDE_ARM_AXIS_PX) {
+    // The voice arm is config-gated: tts-off means the face cannot speak, so
+    // the left slide reveals its chip but never latches; the hold stays a
+    // fully usable dictation (cancel/edit arms untouched).
+    if (
+      p >= 1 &&
+      (vertical ? Math.abs(dy) : Math.abs(dx)) >= SLIDE_ARM_AXIS_PX &&
+      (side !== 'voice' || deps.voicePageAvailable())
+    ) {
       chip.classList.add('vh-chip-active')
       chip.style.opacity = '1'
       barEl?.classList.add(

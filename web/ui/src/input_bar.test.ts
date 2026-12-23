@@ -1189,6 +1189,41 @@ describe('input wrap hold-to-talk', () => {
     vi.useRealTimers()
   })
 
+  it('setSttAvailable(false) drops the hold hint and disarms the hold press', () => {
+    vi.useFakeTimers()
+    const ib = mount()
+    ib.setSttAvailable(false)
+    // No STT default: no hint text at all (an empty placeholder, not a
+    // fallback message), and the press itself must not arm.
+    expect(ib.textarea.placeholder).toBe('')
+    expect(ib.textarea.hasAttribute('data-i18n-placeholder')).toBe(false)
+    const talk = vi.fn()
+    ib.onHoldTalk(talk)
+    const wrap = taWrapOf(ib)
+    wrap.dispatchEvent(pev('pointerdown', { x: 60, y: 70 }))
+    vi.advanceTimersByTime(600)
+    expect(talk).not.toHaveBeenCalled()
+    // Re-enabled: the hint and the hold come back.
+    ib.setSttAvailable(true)
+    expect(ib.textarea.placeholder).toBe('Hold to talk')
+    expect(ib.textarea.getAttribute('data-i18n-placeholder')).toBe('sttHoldHint')
+    wrap.dispatchEvent(pev('pointerdown', { x: 60, y: 70 }))
+    vi.advanceTimersByTime(300)
+    expect(talk).toHaveBeenCalledTimes(1)
+    vi.useRealTimers()
+  })
+  it('unavailable outranks the keyboard hint; re-enabling restores it', () => {
+    const ib = mount()
+    ib.setHoldHintKeyboard(true)
+    expect(ib.textarea.placeholder).toBe('Hold right Alt to talk')
+    ib.setSttAvailable(false)
+    expect(ib.textarea.placeholder).toBe('')
+    expect(ib.textarea.hasAttribute('data-i18n-placeholder')).toBe(false)
+    ib.setSttAvailable(true)
+    expect(ib.textarea.placeholder).toBe('Hold right Alt to talk')
+    expect(ib.textarea.getAttribute('data-i18n-placeholder')).toBe('sttHoldHintKeyboard')
+  })
+
   it('a second finger cannot tear down the armed hold (down and up sides)', () => {
     vi.useFakeTimers()
     const ib = mount()

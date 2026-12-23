@@ -862,6 +862,11 @@ export function createChat(initial: { connected: boolean; nativeStt?: SttDeps })
   const inputBar = createInputBar({ connected: initial.connected })
   // The desktop bridge is live: the hold hint teaches the right Alt key.
   if (initial.nativeStt) inputBar.setHoldHintKeyboard(true)
+  // One source of truth for the config frame's stt/tts flags: sttOK feeds
+  // the input bar's hint/hold gate AND the keyboard arm rule; ttsOK gates
+  // the voice page entry. Both are read late from closures below.
+  let sttOK = true
+  let ttsOK = true
   // composer-col is the stable hook the desktop shell CSS lifts the cap
   // from (index.css); mx-auto centers under a cap and is inert without one.
   inputBar.root.className = 'composer-col mx-auto px-5 pb-3 pt-1'
@@ -929,6 +934,9 @@ export function createChat(initial: { connected: boolean; nativeStt?: SttDeps })
     },
     endUtterance: () => inputBar.endSttUtterance(),
     openVoicePage: () => mountVoicePage(),
+    // Read at arm/release time, not mount time: a config frame can flip tts
+    // mid-hold (engine switch) and the overlay must honor it immediately.
+    voicePageAvailable: () => ttsOK,
     stop: () => sttSession.stop(),
     teardown: () => sttSession.teardown(),
     status: (m) => inputBar.setSttStatus(m),
@@ -962,16 +970,16 @@ export function createChat(initial: { connected: boolean; nativeStt?: SttDeps })
     startHoldSession(origin, () => inputBar.holdPointerDownId() === origin.pointerId)
   })
   // Keyboard hold-to-talk: same hold state machine, synthesized pointer
-  // events. canArm carries the overlay rules — only the voice face vetoes
-  // (a live conversation and dictation would fight over the mic); the
-  // settings page deliberately does NOT: speaking does not require closing
-  // it. The closures read those late-declared consts lazily, same shape as
+  // events. canArm carries the overlay rules: the voice face (a live
+  // conversation and dictation would fight over the mic) and a stt-off
+  // config veto; the settings page deliberately does NOT: speaking does not
+  // require closing it. The closures read those late-declared consts lazily, same shape as
   // onEscLayered below; keydown fires long after createChat returned.
   // The keyboard listeners live on window (survive DOM teardown), so the
   // instance's cleanup must detach them or a remount stacks handlers.
   const voiceKeys = attachVoiceKeys({
     textarea: inputBar.textarea,
-    canArm: () => !voiceFace,
+    canArm: () => !voiceFace && sttOK,
     requestHold: (origin, stillHeld) => startHoldSession(origin, stillHeld),
     isHoldGesturing: () => hold.active,
   })
@@ -3065,7 +3073,9 @@ export function createChat(initial: { connected: boolean; nativeStt?: SttDeps })
         lastEngines = { engines: msg.engines.engines, activeID: msg.engines.activeID }
         header.setEngines(msg.engines.engines, msg.engines.activeID)
         inputBar.setThinking(msg.config.thinking ?? 'auto')
-        inputBar.setSttAvailable(!!msg.config.stt)
+        sttOK = !!msg.config.stt
+        ttsOK = !!msg.config.tts
+        inputBar.setSttAvailable(sttOK)
         setDegradedBanner(msg.config.degraded)
         if (msg.tasks) taskPanel.setTasks(msg.tasks.tasks)
         if (msg.jobs) {
@@ -3189,7 +3199,9 @@ export function createChat(initial: { connected: boolean; nativeStt?: SttDeps })
       case 'config':
         header.setModels(msg.models, msg.current.provider, msg.current.model)
         inputBar.setThinking(msg.thinking ?? 'auto')
-        inputBar.setSttAvailable(!!msg.stt)
+        sttOK = !!msg.stt
+        ttsOK = !!msg.tts
+        inputBar.setSttAvailable(sttOK)
         setDegradedBanner(msg.degraded)
         return
       case 'model_switched':

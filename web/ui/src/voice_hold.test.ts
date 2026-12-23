@@ -36,6 +36,7 @@ function makeDeps() {
     stop: vi.fn(async () => {}),
     teardown: vi.fn(() => {}),
     openVoicePage: vi.fn(() => {}),
+    voicePageAvailable: () => true,
     status: vi.fn((_m: string | null) => {}),
     level: vi.fn(() => 0),
   }
@@ -383,6 +384,51 @@ describe('voice hold state machine', () => {
     expect(deps.editIntoBar).not.toHaveBeenCalled()
     expect(deps.endUtterance).not.toHaveBeenCalled()
     expect(h.active).toBe(false)
+    expect(document.querySelector('.vh-root')).toBeNull()
+  })
+
+  it('tts off: the left slide never arms voice; release settles as plain dictation', () => {
+    const deps = makeDeps()
+    const h = createVoiceHold({ ...deps, voicePageAvailable: () => false })
+    h.begin({ x: 100, y: 100, pointerId: 1 })
+    h.appendDelta('话')
+    document.dispatchEvent(pointer('pointermove', 40, 100, 1)) // would arm voice
+    const root = rootEl()
+    expect(h.armed).toBeNull()
+    expect(root.querySelector('.vh-chip-voice')!.classList.contains('vh-chip-active')).toBe(false)
+    expect(root.querySelector('.vh-bar')!.classList.contains('vh-armed-voice')).toBe(false)
+    // Dictation is fully usable: edit on the right still arms.
+    document.dispatchEvent(pointer('pointermove', 160, 100, 1))
+    expect(h.armed).toBe('edit')
+    document.dispatchEvent(pointer('pointermove', 100, 100, 1)) // back to neutral
+    expect(h.armed).toBeNull()
+    document.dispatchEvent(pointer('pointerup', 100, 100, 1))
+    // The plain release path: stop fires, the face never opens.
+    expect(deps.openVoicePage).not.toHaveBeenCalled()
+    expect(deps.stop).toHaveBeenCalledTimes(1)
+    expect(deps.teardown).not.toHaveBeenCalled()
+    h.finishWithText('话定稿')
+    expect(deps.sendText).toHaveBeenCalledTimes(1)
+    expect(deps.sendText).toHaveBeenCalledWith('话定稿')
+    expect(deps.editIntoBar).not.toHaveBeenCalled()
+  })
+
+  it('tts flips off mid-hold: an armed-voice release degrades to the plain release, not a stranded overlay', () => {
+    let tts = true
+    const deps = makeDeps()
+    const h = createVoiceHold({ ...deps, voicePageAvailable: () => tts })
+    h.begin({ x: 100, y: 100, pointerId: 1 })
+    h.appendDelta('话')
+    document.dispatchEvent(pointer('pointermove', 40, 100, 1)) // arms while tts on
+    expect(h.armed).toBe('voice')
+    tts = false // the config frame lands mid-hold
+    document.dispatchEvent(pointer('pointerup', 40, 100, 1))
+    expect(deps.openVoicePage).not.toHaveBeenCalled()
+    expect(deps.stop).toHaveBeenCalledTimes(1)
+    expect(deps.teardown).not.toHaveBeenCalled()
+    expect(document.querySelector('.vh-root')).toBeTruthy() // waiting for done
+    h.finishWithText('话定稿')
+    expect(deps.sendText).toHaveBeenCalledWith('话定稿')
     expect(document.querySelector('.vh-root')).toBeNull()
   })
 

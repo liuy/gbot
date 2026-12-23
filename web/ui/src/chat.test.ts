@@ -5564,6 +5564,95 @@ describe('voice prompt restore', () => {
     return { sttWs }
   }
 
+  // Availability gate matrix (config frame stt/tts booleans): stt off kills
+  // the hold hint and every hold start; stt on + tts off keeps dictation but
+  // never opens the face; both on is the full behavior.
+  it('stt:false empties the hold hint and no hold ever starts (pointer and keyboard paths)', async () => {
+    vi.useFakeTimers()
+    mountWithRoot()
+    dispatch({ type: 'connect_status', connected: true })
+    dispatch({ type: 'config', models: [], current: { provider: '', model: '' }, thinking: 'auto', stt: false, tts: false })
+    const ta = document.querySelector('textarea') as HTMLTextAreaElement
+    expect(ta.placeholder).toBe('')
+    expect(ta.hasAttribute('data-i18n-placeholder')).toBe(false)
+    const wrap = ta.parentElement as HTMLElement
+    wrap.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, cancelable: true, clientX: 10, clientY: 10 }))
+    await vi.advanceTimersByTimeAsync(600)
+    // The pointer path never arms: no mic session, no hold overlay.
+    expect(sttSocks().length).toBe(0)
+    expect(document.querySelector('.vh-root')).toBeNull()
+    // The keyboard path dies in canArm: right Alt starts nothing either.
+    window.dispatchEvent(new KeyboardEvent('keydown', { code: 'AltRight' }))
+    await flushMicrotasks()
+    expect(sttSocks().length).toBe(0)
+    expect(document.querySelector('.vh-root')).toBeNull()
+  })
+  it('the metadata frame drives the same gates as the config frame', async () => {
+    vi.useFakeTimers()
+    mountWithRoot()
+    dispatch({ type: 'connect_status', connected: true })
+    dispatch({
+      type: 'metadata',
+      connect: { connected: true },
+      config: { models: [], current: { provider: '', model: '' }, stt: false, tts: false },
+      engines: { engines: [], activeID: '' },
+      stats: { usage: { input_tokens: 0, output_tokens: 0 } },
+    })
+    const ta = document.querySelector('textarea') as HTMLTextAreaElement
+    expect(ta.placeholder).toBe('')
+    // Recovery through the same frame type: stt back on restores the hint.
+    dispatch({
+      type: 'metadata',
+      connect: { connected: true },
+      config: { models: [], current: { provider: '', model: '' }, stt: true, tts: true },
+      engines: { engines: [], activeID: '' },
+      stats: { usage: { input_tokens: 0, output_tokens: 0 } },
+    })
+    expect(ta.placeholder).toBe('Hold to talk')
+    expect(ta.getAttribute('data-i18n-placeholder')).toBe('sttHoldHint')
+    vi.useRealTimers()
+  })
+  it('stt on, tts off: the hold dictates normally and the voice slide never opens the face', async () => {
+    vi.useFakeTimers()
+    mountWithRoot()
+    dispatch({ type: 'connect_status', connected: true })
+    dispatch({ type: 'config', models: [], current: { provider: '', model: '' }, thinking: 'auto', stt: true, tts: false })
+    const ta = document.querySelector('textarea') as HTMLTextAreaElement
+    expect(ta.placeholder).toBe('Hold to talk')
+    const wrap = ta.parentElement as HTMLElement
+    wrap.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, cancelable: true, clientX: 10, clientY: 10 }))
+    await vi.advanceTimersByTimeAsync(300)
+    await flushMicrotasks()
+    const sttWs = lastStt()
+    sttWs.dispatch('{"type":"partial","text":"你好"}')
+    await flushMicrotasks()
+    // The left slide (the voice entry) stays unarmed; the release settles
+    // as plain dictation.
+    document.dispatchEvent(new MouseEvent('pointermove', { bubbles: true, cancelable: true, clientX: -70, clientY: 10 }))
+    document.dispatchEvent(new MouseEvent('pointerup', { bubbles: true, cancelable: true, clientX: -70, clientY: 10 }))
+    await flushMicrotasks()
+    expect(document.querySelector('.voice-mic')).toBeNull()
+    sttWs.dispatch('{"type":"done","text":"你好。"}')
+    await flushMicrotasks()
+    expect(userBubbleTexts()).toEqual(['你好。'])
+  })
+
+  it('stt and tts both on: the voice slide still opens the face', async () => {
+    vi.useFakeTimers()
+    mountWithRoot()
+    dispatch({ type: 'connect_status', connected: true })
+    enableVoice()
+    const ta = document.querySelector('textarea') as HTMLTextAreaElement
+    const wrap = ta.parentElement as HTMLElement
+    wrap.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, cancelable: true, clientX: 10, clientY: 10 }))
+    await vi.advanceTimersByTimeAsync(300)
+    await flushMicrotasks()
+    document.dispatchEvent(new MouseEvent('pointermove', { bubbles: true, cancelable: true, clientX: -70, clientY: 10 }))
+    document.dispatchEvent(new MouseEvent('pointerup', { bubbles: true, cancelable: true, clientX: -70, clientY: 10 }))
+    await flushMicrotasks()
+    expect(document.querySelector('.voice-mic')).toBeTruthy()
+  })
+
 
   it('voice final renders its user bubble in the chat timeline before any engine event', async () => {
     vi.useFakeTimers()
@@ -7812,7 +7901,9 @@ describe('chat mutation kills: dictation and hold-to-talk', () => {
     vi.useFakeTimers()
     mountWithRoot()
     dispatch({ type: 'connect_status', connected: true })
-    dispatch({ type: 'config', models: [], current: { provider: 'p', model: 'm' }, stt: true })
+    // The face entry needs tts on the frame too (the gate matrix): a
+    // tts-less config keeps the slide a plain dictation.
+    dispatch({ type: 'config', models: [], current: { provider: 'p', model: 'm' }, stt: true, tts: true })
     await holdTalkStart()
     const sock = sttSocks()[sttSocks().length - 1]
     sock.dispatch('{"type":"delta","text":"转语音"}')
@@ -7823,6 +7914,30 @@ describe('chat mutation kills: dictation and hold-to-talk', () => {
     expect(sock.closed).toBe(true)
     vi.useRealTimers()
   })
+
+  it('metadata tts:false keeps the voice slide from opening the face', async () => {
+    vi.useFakeTimers()
+    mountWithRoot()
+    dispatch({ type: 'connect_status', connected: true })
+    dispatch({
+      type: 'metadata',
+      connect: { connected: true },
+      config: { models: [], current: { provider: 'p', model: 'm' }, stt: true, tts: false },
+      engines: { engines: [], activeID: '' },
+      stats: { usage: { input_tokens: 0, output_tokens: 0 } },
+    })
+    await holdTalkStart()
+    const sock = sttSocks()[sttSocks().length - 1]
+    sock.dispatch('{"type":"delta","text":"转语音"}')
+    // The same left slide that opens the face when tts is on: here it must
+    // release as plain dictation, no face.
+    document.dispatchEvent(new MouseEvent('pointermove', { bubbles: true, cancelable: true, clientX: -70, clientY: 10 }))
+    document.dispatchEvent(new MouseEvent('pointerup', { bubbles: true, cancelable: true, clientX: -70, clientY: 10 }))
+    await flushMicrotasks()
+    expect(document.querySelector('.voice-page')).toBeNull()
+    vi.useRealTimers()
+  })
+
 })
 
 // ── batch 5: residual escapes ───────────────────────────────────────────────
@@ -10247,7 +10362,9 @@ describe('desktop keyboard dictation', () => {
     const native = makeNativeDeps()
     mountNative(native.deps)
     dispatch({ type: 'connect_status', connected: true })
-    enableStt()
+    // The face entry needs tts on the frame too (the gate matrix): a
+    // tts-less config keeps the slide a plain dictation.
+    dispatch({ type: 'config', models: [], current: { provider: 'p', model: 'm' }, stt: true, tts: true })
     keyHold('keydown')
     await vi.advanceTimersByTimeAsync(300)
     await flushMicrotasks()

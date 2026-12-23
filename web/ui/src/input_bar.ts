@@ -124,6 +124,8 @@ export interface InputBarHandles {
   onHistoryPicker: (cb: () => string[]) => void
   // STT rendering: progressive append + commit-replace. joinSttText runs
   // here and only here — this module owns the textarea value.
+  // stt-off rules the hold hint EMPTY (no fallback copy, no i18n key) and
+  // disarms the 300ms press; the flag re-reads the keyboard mode on return.
   setSttAvailable: (a: boolean) => void
   setSttListening: (on: boolean) => void
   beginSttUtterance: () => void
@@ -171,6 +173,12 @@ export function createInputBar(initial: {
   let holdTalkCb: ((origin: { x: number; y: number; pointerId: number }) => void) | null = null
   let holdArmed = false
   let holdPointerDownId: number | null = null
+  // Availability and the desktop keyboard mode both drive the hold hint;
+  // availability outranks the wording: stt-off means NO text (the user ruled
+  // out fallback copy and new i18n keys), so the key drops too or a
+  // retranslate pass would resurrect the hint.
+  let sttAvailable = true
+  let holdHintKeyboard = false
   // STT span markers: pendingStart anchors this utterance's span; appended
   // is the span content as last rendered by STT (delta appends + partial
   // replaces). commit compares against appended — user edits diverge and
@@ -238,8 +246,20 @@ export function createInputBar(initial: {
   })
   // fieldSizing is non-standard TS lib type; cast via setProperty.
   ;(textarea.style as unknown as Record<string, string>).fieldSizing = 'content'
-  textarea.placeholder = t('sttHoldHint')
-  textarea.setAttribute('data-i18n-placeholder', 'sttHoldHint')
+  // One funnel for the hint: setSttAvailable and setHoldHintKeyboard both
+  // write through it so re-enabling STT restores whichever wording the
+  // keyboard mode last picked.
+  const applyPlaceholder = (): void => {
+    if (!sttAvailable) {
+      textarea.placeholder = ''
+      textarea.removeAttribute('data-i18n-placeholder')
+      return
+    }
+    const key = holdHintKeyboard ? 'sttHoldHintKeyboard' : 'sttHoldHint'
+    textarea.placeholder = t(key)
+    textarea.setAttribute('data-i18n-placeholder', key)
+  }
+  applyPlaceholder()
   taWrap.appendChild(textarea)
   taWrap.addEventListener('click', () => textarea.focus())
   // Hold-to-talk binding (voice-hold demo): press the input wrap ≥300ms
@@ -299,6 +319,10 @@ export function createInputBar(initial: {
     // timer or rebind the listeners (its onUp would disarm finger #1's
     // slide mid-gesture).
     if (holdArmed) return
+    // Config gate, same rule as the IME gate below: an stt-off press mounts
+    // nothing, so it must not stamp holdPointerDownId (the chat-side
+    // liveness gate reads it) nor start the arm timer.
+    if (!sttAvailable) return
     if (e.pointerType === 'touch' && keyboardUp()) return
     const origin = { x: e.clientX, y: e.clientY, pointerId: e.pointerId }
     // Stamped after the IME gate: a gated press mounts nothing, so its id
@@ -1327,7 +1351,10 @@ export function createInputBar(initial: {
     onHistoryPicker: (cb) => {
       historyPickerCb = cb
     },
-    setSttAvailable: () => {},
+    setSttAvailable: (a) => {
+      sttAvailable = a
+      applyPlaceholder()
+    },
     setSttListening: () => {},
     beginSttUtterance: () => {
       pendingStart = textarea.value.length
@@ -1371,9 +1398,8 @@ export function createInputBar(initial: {
       holdTalkCb = cb
     },
     setHoldHintKeyboard: (on) => {
-      const key = on ? 'sttHoldHintKeyboard' : 'sttHoldHint'
-      textarea.placeholder = t(key)
-      textarea.setAttribute('data-i18n-placeholder', key)
+      holdHintKeyboard = on
+      applyPlaceholder()
     },
     holdPointerDownId: () => holdPointerDownId,
     setConnected: (c: boolean) => {
