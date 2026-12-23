@@ -86,8 +86,15 @@ interface Mounted {
   deviceVal: HTMLSpanElement
   devicePanel: HTMLDivElement
   deviceSeg: HTMLDivElement
-  skipSw: HTMLButtonElement
+    sttRow: HTMLDivElement
+    sttSum: HTMLSpanElement
+    sttPanel: HTMLDivElement
+    sttChev: HTMLSpanElement
+    skipSw: HTMLButtonElement
   noiseSw: HTMLButtonElement
+  ttsRow: HTMLDivElement
+  ttsSw: HTMLButtonElement
+  hfRow: HTMLDivElement
   modelHint: HTMLDivElement
   chipRow: HTMLDivElement
   mlist: HTMLDivElement
@@ -143,8 +150,17 @@ async function mountCard(): Promise<Mounted> {
     deviceVal: svcItems.children[2].children[1] as HTMLSpanElement,
     devicePanel: svcItems.children[2].children[3] as HTMLDivElement,
     deviceSeg: svcItems.children[2].children[3].children[0] as HTMLDivElement,
-    skipSw: svcItems.children[3].children[1] as HTMLButtonElement,
-    noiseSw: svcItems.children[4].children[1] as HTMLButtonElement,
+    // children[3] is the STT fold: its row head carries the summary, the
+    // panel below it the two switches.
+    sttRow: svcItems.children[3] as HTMLDivElement,
+    sttSum: svcItems.children[3].children[0].children[1].children[0] as HTMLSpanElement,
+    sttPanel: svcItems.children[3].children[1] as HTMLDivElement,
+    sttChev: svcItems.children[3].children[0].children[1].children[1] as HTMLSpanElement,
+    skipSw: svcItems.children[3].children[1].children[0].children[1] as HTMLButtonElement,
+    noiseSw: svcItems.children[3].children[1].children[1].children[1] as HTMLButtonElement,
+    ttsRow: svcItems.children[4] as HTMLDivElement,
+    ttsSw: svcItems.children[4].children[1] as HTMLButtonElement,
+    hfRow: svcItems.children[5] as HTMLDivElement,
     modelHint: modelsItems.children[0] as HTMLDivElement,
     chipRow: modelsItems.children[1] as HTMLDivElement,
     mlist: modelsItems.children[2] as HTMLDivElement,
@@ -472,6 +488,91 @@ describe('speech card', () => {
     expect(calls).toHaveLength(2)
     expect(JSON.parse(calls[1][1].body).skipSilence).toBe(false)
     expect(m.skipSw.classList.contains('on')).toBe(false)
+  })
+  describe('server section', () => {
+    it('rows fold STT into the server section; the TTS row follows, HF last', async () => {
+      const m = await mountCard()
+      await feed(m, stateFrame())
+      // auto backend hides the Device row, but it keeps its slot in order.
+      expect(m.deviceRow.classList.contains('hidden')).toBe(true)
+      expect(m.sttRow.children[0].children[0].textContent).toBe('STT')
+      expect(m.ttsRow.children[0].textContent).toBe('TTS')
+      expect(m.hfRow.children[0].textContent).toBe('HF Endpoint')
+    })
+    it('the STT head sums the enabled switches in their own words; folds its panel', async () => {
+      const m = await mountCard()
+      await feed(m, stateFrame())
+      expect(m.sttSum.textContent).toBe('skip silence')
+      m.noiseSw.click()
+      await tick()
+      expect(m.sttSum.textContent).toBe('skip silence · noise removal')
+      m.skipSw.click()
+      await tick()
+      expect(m.sttSum.textContent).toBe('noise removal')
+      m.noiseSw.click()
+      await tick()
+      expect(m.sttSum.textContent).toBe('')
+      // The head folds the panel like every picker row: it starts folded
+      // with an unrotated chevron glyph, and the chevron turns with it.
+      expect(m.sttPanel.classList.contains('hidden')).toBe(true)
+      expect(m.sttChev.textContent).toBe('›')
+      expect(m.sttChev.classList.contains('rotate-90')).toBe(false)
+      m.sttRow.children[0].click()
+      expect(m.sttPanel.classList.contains('hidden')).toBe(false)
+      expect(m.sttChev.classList.contains('rotate-90')).toBe(true)
+      m.sttRow.children[0].click()
+      expect(m.sttPanel.classList.contains('hidden')).toBe(true)
+      expect(m.sttChev.classList.contains('rotate-90')).toBe(false)
+    })
+    it('the TTS switch defaults off and PUTs the field on toggle, deletes it on toggle off', async () => {
+      const m = await mountCard()
+      await feed(m, stateFrame())
+      expect(m.ttsSw.classList.contains('on')).toBe(false)
+      m.ttsSw.click()
+      await tick()
+      let calls = (globalThis as { fetch: Mock }).fetch.mock.calls
+      expect(calls).toHaveLength(1)
+      // The first downloaded synthesis model is what a bare on loads.
+      expect(JSON.parse(calls[0][1].body).ttsModel).toBe('qwen3-tts-0.6b')
+      expect(m.ttsSw.classList.contains('on')).toBe(true)
+      m.ttsSw.click()
+      await tick()
+      calls = (globalThis as { fetch: Mock }).fetch.mock.calls
+      expect(calls).toHaveLength(2)
+      // Off deletes the field outright, not an empty string: the config has
+      // no default semantics for it.
+      expect('ttsModel' in JSON.parse(calls[1][1].body)).toBe(false)
+      expect(m.ttsSw.classList.contains('on')).toBe(false)
+    })
+    it('the applied frame and the state frame both settle the switch', async () => {
+      const m = await mountCard()
+      await feed(m, stateFrame())
+      // Models-row publication goes through the same field.
+      ;(m.chipRow.children[1] as HTMLElement).click() // the TTS tab
+      modelRow(m, 'qwen3-tts-0.6b').click()
+      await tick()
+      expect(m.ttsSw.classList.contains('on')).toBe(true)
+      // The daemon's applied reply re-settles the switch (it is what lands
+      // after every PUT, including a toggle off done elsewhere).
+      await feed(m, { type: 'applied', config: { ...BASE_CONFIG, ttsModel: '' } })
+      expect(m.ttsSw.classList.contains('on')).toBe(false)
+      // A fresh state frame with no ttsModel field (server dropped it) keeps
+      // the switch off too.
+      const cfg = { ...BASE_CONFIG }
+      delete cfg.ttsModel
+      await feed(m, stateFrame({ config: cfg }))
+      expect(m.ttsSw.classList.contains('on')).toBe(false)
+    })
+    it('the switch is a no-op with no downloaded synthesis model: nothing to load', async () => {
+      const m = await mountCard()
+      await feed(m, stateFrame({
+        models: MODELS.map((mm) => (mm.task === 'synthesis' ? { ...mm, downloaded: false } : mm)),
+      }))
+      m.ttsSw.click()
+      await tick()
+      expect((globalThis as { fetch: Mock }).fetch).not.toHaveBeenCalled()
+      expect(m.ttsSw.classList.contains('on')).toBe(false)
+    })
   })
 
   describe('monitor', () => {

@@ -232,6 +232,11 @@ export function mount(container, ctx) {
   devicePick.panel.append(deviceSeg)
   const deviceFold = () => { devicePick.panel.classList.add('hidden'); deviceChev.classList.remove('rotate-90') }
 
+  // The STT fold: a picker-shaped row (label + summary + chevron) whose
+  // panel carries the two recognition switches. The summary names the
+  // enabled ones in their own words; a disabled switch simply does not
+  // appear in it.
+  const sttPanel = el('div', 'hidden')
   const skipRow = frow('Skip silence')
   const skipSw = el('button', 'plugin-switch')
   skipSw.type = 'button'
@@ -240,11 +245,37 @@ export function mount(container, ctx) {
   const noiseSw = el('button', 'plugin-switch')
   noiseSw.type = 'button'
   noiseRow.append(noiseSw)
+  sttPanel.append(skipRow, noiseRow)
+  const sttHead = frow('STT')
+  sttHead.style.cursor = 'pointer'
+  const sttSum = el('span', 'text-[12px] text-t2 font-mono leading-[18px]')
+  const sttChev = el('span', CHEV_CLS)
+  sttChev.textContent = '›'
+  sttChev.style.marginTop = '1.5px'
+  // The summary and chevron group on the right (label left), the shape every
+  // picker row uses; a bare three-child frow would spread the summary to
+  // the row's middle.
+  const sttTail = el('span', 'flex items-center gap-1.5')
+  sttTail.append(sttSum, sttChev)
+  sttHead.append(sttTail)
+  const sttGroup = el('div')
+  sttGroup.append(sttHead, sttPanel)
+  sttHead.addEventListener('click', () => {
+    const open = sttPanel.classList.toggle('hidden')
+    sttChev.classList.toggle('rotate-90', !open)
+  })
+  // The TTS row is one switch, no summary: which model loads is the Models
+  // section's fact (the TTS tab), this row only says whether one loads at
+  // all. The serve restart that follows rides the card's status dot.
+  const ttsRow = frow('TTS')
+  const ttsSw = el('button', 'plugin-switch')
+  ttsSw.type = 'button'
+  ttsRow.append(ttsSw)
 
   const hfRow = frow('HF Endpoint')
   const hfVal = el('span', 'text-[12px] text-t2 font-mono leading-[18px]')
   hfRow.append(hfVal)
-  svcItems.append(addrPick.row, backendRow, deviceRow, skipRow, noiseRow, hfRow)
+  svcItems.append(addrPick.row, backendRow, deviceRow, sttGroup, ttsRow, hfRow)
 
   // Models fold: chips + the row list.
   const modelsSec = el('div', 'border-t border-hairline')
@@ -391,6 +422,8 @@ export function mount(container, ctx) {
 
     skipSw.classList.toggle('on', config.skipSilence === true)
     noiseSw.classList.toggle('on', config.noiseRemoval === true)
+    syncSttSum()
+    syncTtsSw()
     modelsCount.textContent = String(models.length)
     renderModels()
     renderHints()
@@ -572,15 +605,42 @@ export function mount(container, ctx) {
   portIn.addEventListener('change', commitText)
 
   // The switches toggle their own class immediately and PUT right away.
-  function switchToggle(key, sw) {
+  function switchToggle(key, sw, after) {
     return () => {
       config = Object.assign({}, config, { [key]: !config[key] })
       sw.classList.toggle('on', config[key] === true)
+      if (after) after()
       putConfig()
     }
   }
-  skipSw.addEventListener('click', switchToggle('skipSilence', skipSw))
-  noiseSw.addEventListener('click', switchToggle('noiseRemoval', noiseSw))
+  function syncSttSum() {
+    const on = []
+    if (config.skipSilence === true) on.push('skip silence')
+    if (config.noiseRemoval === true) on.push('noise removal')
+    sttSum.textContent = on.join(' · ')
+  }
+  function syncTtsSw() {
+    ttsSw.classList.toggle('on', !!config.ttsModel)
+  }
+  skipSw.addEventListener('click', switchToggle('skipSilence', skipSw, syncSttSum))
+  noiseSw.addEventListener('click', switchToggle('noiseRemoval', noiseSw, syncSttSum))
+  ttsSw.addEventListener('click', () => {
+    if (config.ttsModel) {
+      // Off deletes the field outright: the config has no default semantics
+      // for it, and an empty string would just be a second spelling of off.
+      const next = Object.assign({}, config)
+      delete next.ttsModel
+      config = next
+    } else {
+      // A bare on must point somewhere: the first downloaded synthesis
+      // model. The Models section's TTS tab stays the model's fact source.
+      const first = models.find((m) => m.task === 'synthesis' && m.downloaded && m.name)
+      if (!first) return
+      config = Object.assign({}, config, { ttsModel: first.name })
+    }
+    syncTtsSw()
+    putConfig()
+  })
 
   // Fold toggles (both start open, like the prototype).
   for (const [head, chev, items] of [

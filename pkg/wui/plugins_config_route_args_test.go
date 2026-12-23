@@ -213,6 +213,22 @@ func TestPluginConfigPutEmptyTTSModelOmitted(t *testing.T) {
 	if calls := ctrl.got(); len(calls) != 2 || calls[0] != "restart speech/speech" || calls[1] != "restart speech/speech" {
 		t.Fatalf("control calls = %v, want two restarts", calls)
 	}
+	// A body with no ttsModel field at all is the switch's off spelling
+	// (the card deletes the field, it does not blank it): same args, restart
+	// again so the serve unloads the TTS model.
+	if status, _ := putBody(t, srv, `{"model":"qwen3-asr-0.6b"}`); status != http.StatusOK {
+		t.Fatalf("field-absent PUT status = %d, want 200", status)
+	}
+	data, err = os.ReadFile(argsPath(t))
+	if err != nil {
+		t.Fatalf("read args file: %v", err)
+	}
+	if string(data) != want {
+		t.Fatalf("args file with absent ttsModel = %q, want %q", data, want)
+	}
+	if calls := ctrl.got(); len(calls) != 3 || calls[2] != "restart speech/speech" {
+		t.Fatalf("control calls = %v, want the third restart", calls)
+	}
 }
 
 // The stop gate keys on the recognition model only: a config with no model
