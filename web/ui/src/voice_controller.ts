@@ -282,6 +282,10 @@ export function createVoiceController(deps: VoiceControllerDeps): VoiceControlle
     // silent hold) is not an utterance: no message, no voice flag — the
     // round never happened.
     if (!/[^\s。，！？.,!?~—]/u.test(text)) return
+    // The rolling partial stream cuts mid-sentence (its batch went out while
+    // the user was still speaking); the final is the corrected whole. Refresh
+    // the face so the page settles on what was actually committed.
+    deps.onPartial?.(text)
     deps.sendUtterance(text)
   }
 

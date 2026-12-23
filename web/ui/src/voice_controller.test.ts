@@ -81,8 +81,10 @@ class FakeMic implements VoiceMicLike {
   teardownCalls = 0
   micRMSValue = 0
   onDone: (text: string) => void
-  constructor(onDone: (text: string) => void) {
+  onPartial: (text: string) => void
+  constructor(onDone: (text: string) => void, onPartial: (text: string) => void = () => {}) {
     this.onDone = onDone
+    this.onPartial = onPartial
   }
   start(): Promise<void> {
     this.startCalls++
@@ -100,6 +102,9 @@ class FakeMic implements VoiceMicLike {
   }
   emitFinal(text: string): void {
     this.onDone(text)
+  }
+  emitPartial(text: string): void {
+    this.onPartial(text)
   }
 }
 
@@ -174,21 +179,23 @@ function setup() {
   let mic: FakeMic | null = null
   const states: VoiceState[] = []
   const utterances: string[] = []
+  const partials: string[] = []
   const blockStore = createEventBlockStore()
   const controller = createVoiceController({
     conn: c.conn as never,
     createTTSQueue: (opts) => (ttsQueue = new FakeTTSQueue(opts)),
-    createMic: (opts) => (mic = new FakeMic(opts.onDone)),
+    createMic: (opts) => (mic = new FakeMic(opts.onDone, opts.onPartial)),
     createPlayback: () => pb.pb,
     getPromptTexts: () => [],
     blockStore,
     onState: (s) => states.push(s),
+    onPartial: (t) => partials.push(t),
     sendUtterance: (t: string) => {
       utterances.push(t)
     },
   })
   return {
-    controller, conn: c, pb, utterances, blockStore,
+    controller, conn: c, pb, utterances, blockStore, partials,
     mic: () => mic!, ttsQueue: () => ttsQueue!, states,
   }
 }
@@ -303,6 +310,33 @@ describe('VoiceController', () => {
     mic().emitFinal('第二句。')
     expect(utterances).toEqual(['你好世界。', '第二句。'])
     expect(controller.state()).toBe('wait')
+  })
+  // The page's transcript must settle on the final text, not the last
+  // rolling partial: the partial stream cuts mid-sentence (the batch went
+  // out while the user was still speaking), the final is the corrected
+  // whole utterance. handleMicDone refreshes the face so what stays on
+  // screen matches what was committed to the chat.
+  it('a final settles the page transcript on the final text, not the stale partial', () => {
+    const { controller, mic, utterances, partials } = setup()
+    controller.open({ autoListen: false })
+    controller.hold(true)
+    mic().emitPartial('之前说了呀，一直是输')
+    mic().emitFinal('之前说了呀，一直是输液的。')
+    expect(utterances).toEqual(['之前说了呀，一直是输液的。'])
+    expect(partials).toEqual(['之前说了呀，一直是输', '之前说了呀，一直是输液的。'])
+  })
+  // An empty final (ambient noise) must not stamp anything on the face: the
+  // round never happened. The stale partial stays until the next round's
+  // first frame overwrites it — stamping a noise "final" instead would be
+  // worse.
+  it('an empty final refreshes nothing', () => {
+    const { controller, mic, utterances, partials } = setup()
+    controller.open({ autoListen: false })
+    controller.hold(true)
+    mic().emitPartial('嗯')
+    mic().emitFinal('。，')
+    expect(utterances).toEqual([])
+    expect(partials).toEqual(['嗯'])
   })
 
   // Teardown sends nothing (the off frame died with voice mode): finals of the
@@ -1020,13 +1054,17 @@ describe('VoiceController', () => {
   })
 
   it('a late mic final after teardown routes nowhere', () => {
-    const { controller, mic, utterances } = setup()
+    const { controller, mic, utterances, partials } = setup()
     controller.open({ autoListen: false })
     controller.hold(true)
+    mic().emitPartial('嗯')
     controller.hold(false)
     controller.teardown()
     mic().emitFinal('迟到的识别。')
     expect(utterances).toEqual([])
+    // The opened guard also holds for the page refresh: the straggler final
+    // must not stamp the closed face.
+    expect(partials).toEqual(['嗯'])
   })
 
   it('the custom mic receives the onPartial wiring and the prompt-text fallback', () => {
