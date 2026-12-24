@@ -202,7 +202,7 @@ func TestPluginSettingsPut_EnableRepublishesAudioSettings(t *testing.T) {
 	}
 	// auto is the stt sentinel; the tts model rides the provider so
 	// SaveTTSDefault's membership check and ResolveTTS both accept it.
-	requireModels(t, "speech", pub.Models, "auto", "qwen3-tts-1.7b")
+	requireModels(t, "speech", pub.Models, "auto")
 	if doc.STT.Default != "speech/auto" {
 		t.Errorf("stt.default = %q, want speech/auto", doc.STT.Default)
 	}
@@ -327,7 +327,7 @@ func TestPluginSettingsPut_EnableAudioColdStartCreatesSettings(t *testing.T) {
 	if pub.URL != "http://127.0.0.1:8084/v1" {
 		t.Errorf("speech.url = %q, want the default endpoint", pub.URL)
 	}
-	requireModels(t, "speech", pub.Models, "auto", "qwen3-tts-1.7b")
+	requireModels(t, "speech", pub.Models, "auto")
 	if doc.STT.Default != "speech/auto" {
 		t.Errorf("stt.default = %q, want speech/auto", doc.STT.Default)
 	}

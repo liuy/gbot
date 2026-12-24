@@ -161,13 +161,11 @@ func serveAudioProvider(name string, obj map[string]any) config.Provider {
 	if f, ok := obj["port"].(float64); ok && f >= 1 && f <= 65535 && f == math.Trunc(f) {
 		port = int(f)
 	}
-	ttsModel, _ := obj["ttsModel"].(string)
-	ttsModel = strings.TrimSpace(ttsModel)
+	// The catalog carries the auto sentinel only: the mounted models are the
+	// plugin card's business, and a concrete entry here would pin the default
+	// against the auto delegation.
 	var models config.Models
 	models.Set("auto", config.ModelConfig{})
-	if ttsModel != "" {
-		models.Set(ttsModel, config.ModelConfig{})
-	}
 	return config.Provider{
 		Name:   name,
 		URL:    fmt.Sprintf("http://%s:%d/v1", host, port),

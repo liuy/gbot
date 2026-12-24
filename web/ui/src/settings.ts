@@ -778,7 +778,9 @@ export function createSettingsPage(
                 payload.stt = { provider: p.name, model: name }
               } else {
                 await saveTTSDefault(p.name, name, payload.tts?.voice ?? '')
-                payload.tts = { provider: p.name, model: name }
+                // The server keeps the voice; local state must too, or the
+                // re-render drops the radio dot off a configured voice.
+                payload.tts = { provider: p.name, model: name, voice: payload.tts?.voice ?? '' }
               }
               valueEl.textContent = `${p.name} / ${name}`
               unit.classList.remove('opacity-55')

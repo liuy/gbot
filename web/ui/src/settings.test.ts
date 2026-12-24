@@ -455,7 +455,7 @@ const AUDIO_PAYLOAD: SettingsPayload = {
       url: 'http://127.0.0.1:8082/v1',
       type: 'audio',
       keys: [],
-      models: { 'stt-stream': {}, 'tts-voice': {} },
+      models: { 'stt-stream': {}, 'tts-voice': {}, auto: {} },
     },
   ],
   default: PAYLOAD.default,
@@ -2834,7 +2834,7 @@ describe('STT settings surface', () => {
         url: 'http://127.0.0.1:8082/v1',
         type: 'audio',
         keys: [],
-        models: { 'stt-stream': {}, stt: {} },
+        models: { 'stt-stream': {}, stt: {}, auto: {} },
       },
     ],
     stt: { provider: 'audiocpp', model: 'stt-stream' },
@@ -2891,11 +2891,12 @@ describe('STT settings surface', () => {
     })
   })
 
-  it('TTS third card: audio-only models, PUT /api/settings/tts on select, grey when unset', async () => {
-    let putBody: { provider: string; model: string } | undefined
+  it('TTS third card: no model rows, inert voice rows, grey when unset', async () => {
+    let putBody: { provider: string; model: string; voice?: string } | undefined
     const page = await openPage(
       makeFetchHandler({
         payload: { ...STT_PAYLOAD, tts: undefined },
+        ttsVoices: ['Serena'],
         onPutTts: (b) => (putBody = b),
       }),
       { ...STT_PAYLOAD, tts: undefined },
@@ -2907,17 +2908,46 @@ describe('STT settings surface', () => {
 
     ;(ttsCard.firstElementChild as HTMLElement).click()
     const panel = page.root.querySelector('[data-tts-panel]') as HTMLElement
-    expect(panel.querySelectorAll('[data-tts-model="audiocpp/qwen3-tts-1.7b"]').length).toBe(0) // not in fixture models yet
-    const row = page.root.querySelector('[data-tts-model="audiocpp/stt"]') as HTMLElement
-    expect(row).toBeTruthy() // any audio model is selectable
-    row.click()
-    await vi.waitFor(() => expect(putBody).toEqual({ provider: 'audiocpp', model: 'stt', voice: '' }))
+    // The unset card lists every config row like the stt card does; voice
+    // rows render but stay inert until a default exists.
+    expect(panel.querySelectorAll('[data-tts-model="audiocpp/auto"]').length).toBe(1)
+    expect(panel.querySelectorAll('[data-tts-model="audiocpp/stt-stream"]').length).toBe(1)
+    expect(panel.querySelectorAll('[data-tts-model="audiocpp/stt"]').length).toBe(1)
     await vi.waitFor(() => {
-      expect(ttsCard.classList.contains('opacity-55')).toBe(false)
-      expect((ttsCard.querySelector('.font-mono') as HTMLElement).textContent).toBe('audiocpp / stt')
+      expect(panel.querySelectorAll('[data-tts-voice]')).toHaveLength(1)
     })
+    const voiceRow = panel.querySelector('[data-tts-voice]') as HTMLElement
+    expect(voiceRow.className).toContain('opacity-55')
+    // Setting the default from the unset state carries the empty voice, not
+    // a placeholder string, and a second click routes the stored local
+    // state through the same fallback.
+    ;(panel.querySelector('[data-tts-model="audiocpp/auto"]') as HTMLElement).click()
+    await vi.waitFor(() => expect(putBody).toEqual({ provider: 'audiocpp', model: 'auto', voice: '' }))
+    putBody = undefined
+    ;(page.root.querySelector('[data-tts-model="audiocpp/auto"]') as HTMLElement).click()
+    await vi.waitFor(() => expect(putBody).toEqual({ provider: 'audiocpp', model: 'auto', voice: '' }))
   })
 
+  it('clicking the auto sentinel PUTs the triple and keeps the configured voice selected', async () => {
+    let putBody: { provider: string; model: string; voice?: string } | undefined
+    const payload = { ...AUDIO_PAYLOAD, tts: { provider: 'audiocpp', model: 'auto', voice: 'Serena' } }
+    const page = await openPage(
+      makeFetchHandler({ payload, onPutTts: (b) => (putBody = b), ttsVoices: ['Aiden', 'Serena'] }),
+      payload,
+    )
+    ;(page.root.querySelector('[data-tts-card]') as HTMLElement).firstElementChild!.dispatchEvent(
+      new MouseEvent('click', { bubbles: true }),
+    )
+    await vi.waitFor(() => expect(page.root.querySelector('[data-tts-model="audiocpp/auto"]')).toBeTruthy())
+    ;(page.root.querySelector('[data-tts-model="audiocpp/auto"]') as HTMLElement).click()
+    await vi.waitFor(() => expect(putBody).toEqual({ provider: 'audiocpp', model: 'auto', voice: 'Serena' }))
+    // The re-render must keep the voice dot: the row handler mirrors what the
+    // server does (the default moves, the voice stays).
+    await vi.waitFor(() => {
+      const serena = page.root.querySelector('[data-tts-voice="Serena"]') as HTMLElement
+      expect(serena.firstElementChild!.className).toContain('border-blue')
+    })
+  })
   it('TTS voice rows: engine catalog renders as radio rows (no select popup), tapping PUTs tts.voice', async () => {
     let putBody: { provider: string; model: string; voice?: string } | undefined
     const page = await openPage(
@@ -2962,8 +2992,9 @@ describe('STT settings surface', () => {
   it('audio task probe: a failed first probe retries on the next card open (badges self-heal)', async () => {
     let released = false
     let modelsCalls = 0
+    const payload = { ...STT_PAYLOAD, providers: STT_PAYLOAD.providers.map((p) => (p.name === 'audiocpp' ? { ...p, models: { 'stt-stream': {}, stt: {} } } : p)) }
     const base = makeFetchHandler({
-      payload: STT_PAYLOAD,
+      payload,
       models: { mode: 'fetched', models: [{ id: 'stt-stream', task: 'asr' }, { id: 'stt', task: 'tts' }] },
     })
     const handler = vi.fn(async (url: string, init?: RequestInit) => {
@@ -2973,7 +3004,7 @@ describe('STT settings surface', () => {
       }
       return base(url, init)
     })
-    const page = await openPage(handler, STT_PAYLOAD)
+    const page = await openPage(handler, payload)
     const sttCard = page.root.querySelector('[data-stt-card]') as HTMLElement
     ;(sttCard.firstElementChild as HTMLElement).click()
     // The gated first probe errors; its cache-drop lands with it.
@@ -2999,8 +3030,9 @@ describe('STT settings surface', () => {
   it('audio task probe: a REJECTED probe also retries (catch-branch cache drop)', async () => {
     let released = false
     let modelsCalls = 0
+    const payload = { ...STT_PAYLOAD, providers: STT_PAYLOAD.providers.map((p) => (p.name === 'audiocpp' ? { ...p, models: { 'stt-stream': {}, stt: {} } } : p)) }
     const base = makeFetchHandler({
-      payload: STT_PAYLOAD,
+      payload,
       models: { mode: 'fetched', models: [{ id: 'stt-stream', task: 'asr' }, { id: 'stt', task: 'tts' }] },
     })
     const handler = vi.fn(async (url: string, init?: RequestInit) => {
@@ -3010,7 +3042,7 @@ describe('STT settings surface', () => {
       }
       return base(url, init)
     })
-    const page = await openPage(handler, STT_PAYLOAD)
+    const page = await openPage(handler, payload)
     const sttCard = page.root.querySelector('[data-stt-card]') as HTMLElement
     ;(sttCard.firstElementChild as HTMLElement).click()
     await vi.waitFor(() => expect(modelsCalls).toBe(1))
@@ -3100,7 +3132,7 @@ describe('audio model task badges', () => {
         url: 'http://127.0.0.1:8082/v1',
         type: 'audio',
         keys: [],
-        models: { 'asr-m': {}, 'tts-m': {}, 'plain-m': {} },
+        models: { 'asr-m': {}, 'tts-m': {}, 'plain-m': {}, auto: {} },
       },
     ],
     stt: { provider: 'audiocpp', model: 'asr-m' },
@@ -3132,10 +3164,13 @@ describe('audio model task badges', () => {
     ;(ttsCard.firstElementChild as HTMLElement).click()
     await vi.waitFor(() => {
       const ttsPanel = page.root.querySelector('[data-tts-panel]') as HTMLElement
+      // Same listing rule as the stt card: task-gated models hide, everything
+      // else (the fixture's auto sentinel included) is selectable.
+      expect(ttsPanel.querySelectorAll('[data-tts-model="audiocpp/auto"]').length).toBe(1)
       expect(ttsPanel.querySelectorAll('[data-tts-model="audiocpp/tts-m"]').length).toBe(1)
-      expect(ttsPanel.querySelectorAll('[data-stt-model="audiocpp/asr-m"]').length).toBe(0)
-      expect(ttsPanel.querySelectorAll('[data-tts-model="audiocpp/asr-m"]').length).toBe(0)
       expect(ttsPanel.querySelectorAll('[data-tts-model="audiocpp/plain-m"]').length).toBe(1)
+      expect(ttsPanel.querySelectorAll('[data-tts-model="audiocpp/asr-m"]').length).toBe(0)
+      expect(ttsPanel.querySelectorAll('[data-stt-model="audiocpp/asr-m"]').length).toBe(0)
     })
   })
 
@@ -3190,7 +3225,7 @@ describe('audio model task badges', () => {
     ;(sttCard.firstElementChild as HTMLElement).click()
     await vi.waitFor(() => {
       const sttPanel = page.root.querySelector('[data-stt-panel]') as HTMLElement
-      expect(sttPanel.querySelectorAll('[data-stt-model]').length).toBe(3)
+      expect(sttPanel.querySelectorAll('[data-stt-model]').length).toBe(4)
     })
   })
 
@@ -3201,13 +3236,13 @@ describe('audio model task badges', () => {
     ;(sttCard.firstElementChild as HTMLElement).click()
     // The panel must render the full list immediately (fetch never blocks)
     const sttPanel = page.root.querySelector('[data-stt-panel]') as HTMLElement
-    expect(sttPanel.querySelectorAll('[data-stt-model]').length).toBe(3)
+    expect(sttPanel.querySelectorAll('[data-stt-model]').length).toBe(4)
     // ...and stay that way once the failed fetch settles — no toast either.
     await vi.waitFor(() =>
       expect(mock).toHaveBeenCalledWith('/api/settings/models', expect.objectContaining({ method: 'POST' })),
     )
     for (let i = 0; i < 10; i++) await Promise.resolve()
-    expect(sttPanel.querySelectorAll('[data-stt-model]').length).toBe(3)
+    expect(sttPanel.querySelectorAll('[data-stt-model]').length).toBe(4)
     expect((page.root.querySelector('[data-toast]') as HTMLElement).classList.contains('toast-show')).toBe(false)
   })
 })
@@ -3686,6 +3721,7 @@ describe('default model cards', () => {
       models: [
         { id: 'stt-stream', task: 'tts' },
         { id: 'tts-voice', task: 'tts' },
+        { id: 'auto', task: 'tts' },
       ],
     }
     const page = await openPage(makeFetchHandler({ payload: AUDIO_PAYLOAD, models }), AUDIO_PAYLOAD)
@@ -3724,12 +3760,19 @@ describe('default model cards', () => {
     await vi.waitFor(() => expect(toastText(page)).toBe(t('saveFailed')('stt write failed')))
   })
 
-  it('a failed TTS select PUT toasts saveFailed', async () => {
-    const page = await openPage(makeFetchHandler({ payload: { ...AUDIO_PAYLOAD, tts: undefined }, ttsPutError: true }), { ...AUDIO_PAYLOAD })
+  it('a failed TTS voice PUT toasts saveFailed', async () => {
+    const page = await openPage(
+      makeFetchHandler({
+        payload: { ...AUDIO_PAYLOAD, tts: { provider: 'audiocpp', model: 'tts-voice' } },
+        ttsPutError: true,
+      }),
+      { ...AUDIO_PAYLOAD, tts: { provider: 'audiocpp', model: 'tts-voice' } },
+    )
     ;(page.root.querySelector('[data-tts-card]') as HTMLElement).firstElementChild!.dispatchEvent(
       new MouseEvent('click', { bubbles: true }),
     )
-    ;(page.root.querySelector('[data-tts-model="audiocpp/tts-voice"]') as HTMLElement).click()
+    await vi.waitFor(() => expect(page.root.querySelector('[data-tts-voice="Aiden"]')).toBeTruthy())
+    ;(page.root.querySelector('[data-tts-voice="Aiden"]') as HTMLElement).click()
     await vi.waitFor(() => expect(toastText(page)).toBe(t('saveFailed')('tts write failed')))
   })
 
@@ -3750,15 +3793,16 @@ describe('default model cards', () => {
     expect((serena.firstElementChild as HTMLElement).className).toContain('border-t3')
     expect((aiden.children[1] as HTMLElement).className).toBe('text-xs font-mono text-blue')
     expect((serena.children[1] as HTMLElement).className).toBe('text-xs font-mono')
-    // The voice group is the second non-row header (after the provider group).
+    // Two headers: the provider group (the auto row renders under it) and
+    // the voice group below.
     const headers = Array.from((page.root.querySelector('[data-tts-panel]') as HTMLElement).children).filter(
       (el) => !el.hasAttribute('data-tts-voice') && !el.hasAttribute('data-tts-model'),
     )
     expect(headers.map((h) => h.textContent)).toEqual(['audiocpp', t('ttsVoice')])
+    expect((headers[0] as HTMLElement).className).toBe('text-[11px] text-t3 font-medium pt-2.5 pb-1')
     expect((headers[1] as HTMLElement).className).toBe(
       'text-[11px] text-t3 font-medium pt-2.5 pb-1 border-t border-hairline',
     )
-    expect((headers[0] as HTMLElement).className).toBe('text-[11px] text-t3 font-medium pt-2.5 pb-1')
   })
 
   it('selecting a voice PUTs the triple with the voice, re-renders, and no-ops on the same voice', async () => {
@@ -6273,7 +6317,7 @@ describe('mutate round two', () => {
     })
   })
 
-  it('a non-Error rejection on stt or tts selects toasts the bare error word', async () => {
+  it('a non-Error rejection on stt selects or tts voice rows toasts the bare error word', async () => {
     const page = await openPage(makeFetchHandler({ payload: AUDIO_PAYLOAD, sttPutReject: 'kaboom' }), AUDIO_PAYLOAD)
     ;(page.root.querySelector('[data-stt-card]') as HTMLElement).firstElementChild!.dispatchEvent(
       new MouseEvent('click', { bubbles: true }),
@@ -6281,14 +6325,8 @@ describe('mutate round two', () => {
     ;(page.root.querySelector('[data-stt-model="audiocpp/stt-stream"]') as HTMLElement).click()
     await vi.waitFor(() => expect(toastText(page)).toBe(t('saveFailed')('error')))
 
-    const page2 = await openPage(makeFetchHandler({ payload: AUDIO_PAYLOAD, ttsPutReject: 'kaboom' }), AUDIO_PAYLOAD)
-    ;(page2.root.querySelector('[data-tts-card]') as HTMLElement).firstElementChild!.dispatchEvent(
-      new MouseEvent('click', { bubbles: true }),
-    )
-    ;(page2.root.querySelector('[data-tts-model="audiocpp/tts-voice"]') as HTMLElement).click()
-    await vi.waitFor(() => expect(toastText(page2)).toBe(t('saveFailed')('error')))
-    // The VOICE row's own catch site (not the model row's) fires on a
-    // rejection during a voice change.
+    // The VOICE row's own catch site fires on a rejection during a voice
+    // change; model rows no longer exist on the tts card.
     const page3 = await openPage(
       makeFetchHandler({
         payload: { ...AUDIO_PAYLOAD, tts: { provider: 'audiocpp', model: 'tts-voice' } },
@@ -6860,7 +6898,7 @@ describe('mutate round three', () => {
     const models = () =>
       asrOnly
         ? { mode: 'fetched', models: [{ id: 'stt-stream', task: 'asr' }] }
-        : { mode: 'fetched', models: [{ id: 'stt-stream', task: 'tts' }, { id: 'tts-voice', task: 'tts' }] }
+        : { mode: 'fetched', models: [{ id: 'stt-stream', task: 'tts' }, { id: 'tts-voice', task: 'tts' }, { id: 'auto', task: 'tts' }] }
     const mock = vi.fn(async (url: string, init?: RequestInit) => {
       if (url === '/api/settings/models') {
         return { ok: true, status: 200, json: async () => models() }
@@ -6875,7 +6913,7 @@ describe('mutate round three', () => {
     )
     await vi.waitFor(() => {
       expect(mock.mock.calls.filter(([u]) => u === '/api/settings/models')).toHaveLength(1)
-      expect(sttPanel().querySelectorAll('[data-stt-model]').length).toBe(2)
+      expect(sttPanel().querySelectorAll('[data-stt-model]').length).toBe(3)
     })
     // Collapse before editing so the post-save open is a fresh expansion.
     ;(page.root.querySelector('[data-stt-card]') as HTMLElement).firstElementChild!.dispatchEvent(

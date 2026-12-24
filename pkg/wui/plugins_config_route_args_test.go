@@ -359,8 +359,8 @@ func TestPluginConfigPutPublishesServeCatalogWithTTSModel(t *testing.T) {
 		}
 		auto := strings.Index(string(data), `"auto": {}`)
 		tts := strings.Index(string(data), `"qwen3-tts-1.7b": {}`)
-		if auto < 0 || tts < 0 || auto > tts {
-			t.Fatalf("PUT %d: catalog entries auto at %d, tts at %d, want auto present and first", i+1, auto, tts)
+		if auto < 0 || tts >= 0 {
+			t.Fatalf("PUT %d: catalog carries auto at %d and a stale model entry at %d, want the sentinel only", i+1, auto, tts)
 		}
 	}
 	doc := readEnableAudioSettings(t)
@@ -368,7 +368,7 @@ func TestPluginConfigPutPublishesServeCatalogWithTTSModel(t *testing.T) {
 	if pub.URL != "http://127.0.0.1:8084/v1" {
 		t.Errorf("speech.url = %q, want the default endpoint", pub.URL)
 	}
-	requireModels(t, "speech", pub.Models, "auto", "qwen3-tts-1.7b")
+	requireModels(t, "speech", pub.Models, "auto")
 	if doc.STT.Default != "speech/auto" {
 		t.Errorf("stt.default = %q, want speech/auto", doc.STT.Default)
 	}
