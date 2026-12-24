@@ -150,7 +150,7 @@ export function createVoiceController(deps: VoiceControllerDeps): VoiceControlle
   // prosody drifted between sentences. The buffer waits for the run
   // boundary (text_end / tool_start / query_end) and POSTs once.
   let bodyRun = ''
-  // Drain semantics: a turn that wrote audio waits for the worklet's stop
+  // Drain semantics: a turn that wrote audio waits for the playback's stop
   // event; a turn with none (everything swallowed by the renderer) idles as
   // soon as its queue settles.
   let wroteAudio = false
@@ -168,7 +168,7 @@ export function createVoiceController(deps: VoiceControllerDeps): VoiceControlle
   }
 
   const maybeIdleAfterDrain = (): void => {
-    // audioDead: the worklet never loaded, so drained can never fire —
+    // audioDead: the audio graph never primed, so drained can never fire —
     // without this the round wedges in speak and blocks the mic (v1 no
     // barge-in) until the page closes.
     if (queryEnded && ttsQueue && ttsQueue.inFlight() === 0 && st === 'speak' && (!wroteAudio || drained || audioDead)) {
@@ -327,13 +327,13 @@ export function createVoiceController(deps: VoiceControllerDeps): VoiceControlle
       onError: (message) => deps.onTTSError?.(message),
       onSettled: maybeIdleAfterDrain,
       // TTS is bounded data: when every item settles, the fetch streams are
-      // done — tell the worklet instead of letting silence heuristics guess.
+      // done — tell the playback instead of letting silence heuristics guess.
       onEOS: () => playback?.end(),
     })
     mic = buildMic()
     openedSessionID = deps.currentSessionID?.()
     // Prime the audio graph here: open rides the mount click's user
-    // activation, so the worklet is warm long before the first TTS PCM.
+    // activation, so the audio graph is warm long before the first TTS PCM.
     // A failed prime kills audio for THIS session only — the flag describes
     // this playback, and a rejection landing after teardown/reopen belongs
     // to a session that no longer exists.

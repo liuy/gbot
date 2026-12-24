@@ -278,7 +278,7 @@ describe('VoiceController', () => {
     expect(controller.state()).toBe('idle')
     expect(pb.ensured).toBe(0)
     controller.open({ autoListen: false })
-    // open rides the mount click's user activation — the worklet is warm
+    // open rides the mount click's user activation — the audio graph is warm
     // long before the first TTS PCM arrives.
     expect(pb.ensured).toBe(1)
     controller.hold(true)
@@ -460,7 +460,7 @@ describe('VoiceController', () => {
     expect(ttsQueue().aborts).toBe(0) // body enqueued: the round must drain
     expect(controller.state()).toBe('speak') // items still in flight
     ttsQueue().settle()
-    expect(controller.state()).toBe('speak') // the worklet still holds PCM
+    expect(controller.state()).toBe('speak') // the playback still holds PCM
     pb.drain()
     expect(controller.state()).toBe('idle')
   })
@@ -480,7 +480,7 @@ describe('VoiceController', () => {
     ttsQueue().emitPCM(new Uint8Array([1]))
     conn.emit(ev('query_end'))
     expect(controller.state()).toBe('speak')
-    pb.drain() // worklet finished first
+    pb.drain() // playback finished first
     expect(controller.state()).toBe('speak') // queue item still in flight
     ttsQueue().settle()
     expect(controller.state()).toBe('idle')
@@ -735,7 +735,7 @@ describe('VoiceController', () => {
     ttsQueue().emitPCM(new Uint8Array([1])) // PCM is in the scheduler's queue
     ttsQueue().settle()
     expect(pb.endCalls).toBe(1)
-    expect(controller.state()).toBe('speak') // PCM still in the worklet
+    expect(controller.state()).toBe('speak') // PCM still in the playback
     pb.drain()
     expect(controller.state()).toBe('idle')
   })
@@ -765,7 +765,7 @@ describe('VoiceController', () => {
     const onTTSError = vi.fn()
     const pb = fakePlayback()
     const livePb = fakePlayback()
-    const deadPb = { ...pb.pb, ensureAudio: () => Promise.reject(new Error('worklet blocked')) }
+    const deadPb = { ...pb.pb, ensureAudio: () => Promise.reject(new Error('audio blocked')) }
     let useDead = true
     const controller = createVoiceController({
       conn: c.conn as never,
@@ -781,7 +781,7 @@ describe('VoiceController', () => {
     await vi.runAllTimersAsync()
     expect(onTTSError).toHaveBeenCalledWith('tts: audio unavailable')
     // The round must settle to idle with no drain — drained can never fire
-    // when the worklet never loaded (the pre-fix wedge: stuck in speak,
+    // when the audio graph never primed (the pre-fix wedge: stuck in speak,
     // mic blocked by no-barge-in until the page closes).
     c.emit(ev('query_start'))
     c.emit(ev('text_start'))
@@ -1149,7 +1149,7 @@ describe('VoiceController', () => {
     queue!.settle()
     c.emit(ev('query_end'))
     expect(controller.state()).toBe('speak') // drained can never fire: the prime owns the audio
-    rejectPrime(new Error('worklet blocked'))
+    rejectPrime(new Error('audio blocked'))
     await vi.runAllTimersAsync()
     expect(onTTSError).toHaveBeenCalledWith('tts: audio unavailable')
     expect(controller.state()).toBe('idle')
