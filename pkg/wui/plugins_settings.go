@@ -247,7 +247,7 @@ func republishAudioSettings(p *plugins.ResolvedPlugin) {
 	// Voice is not the enable's decision: whatever the user picked stays, and
 	// only its absence passes empty so the engine default applies.
 	voice := userSettingsVoice(p.Name)
-	if err := config.SaveTTSDefault(p.Name, ttsModel, voice); err != nil {
+	if err := config.SaveTTSDefault(p.Name, "auto", voice); err != nil {
 		slog.Warn("wui: tts auto publish", "plugin", p.Name, "error", err)
 	}
 }

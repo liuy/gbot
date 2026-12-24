@@ -206,8 +206,8 @@ func TestPluginSettingsPut_EnableRepublishesAudioSettings(t *testing.T) {
 	if doc.STT.Default != "speech/auto" {
 		t.Errorf("stt.default = %q, want speech/auto", doc.STT.Default)
 	}
-	if doc.TTS.Default != "speech/qwen3-tts-1.7b" {
-		t.Errorf("tts.default = %q, want speech/qwen3-tts-1.7b (trimmed)", doc.TTS.Default)
+	if doc.TTS.Default != "speech/auto" {
+		t.Errorf("tts.default = %q, want speech/auto: the default follows the mounted model like stt", doc.TTS.Default)
 	}
 	if doc.TTS.Voice != "Serena" {
 		t.Errorf("tts.voice = %q, want Serena preserved through the default overwrite", doc.TTS.Voice)
@@ -331,8 +331,8 @@ func TestPluginSettingsPut_EnableAudioColdStartCreatesSettings(t *testing.T) {
 	if doc.STT.Default != "speech/auto" {
 		t.Errorf("stt.default = %q, want speech/auto", doc.STT.Default)
 	}
-	if doc.TTS.Default != "speech/qwen3-tts-1.7b" {
-		t.Errorf("tts.default = %q, want speech/qwen3-tts-1.7b", doc.TTS.Default)
+	if doc.TTS.Default != "speech/auto" {
+		t.Errorf("tts.default = %q, want speech/auto", doc.TTS.Default)
 	}
 	if doc.TTS.Voice != "" {
 		t.Errorf("tts.voice = %q, want empty (no config voice, no seeded voice)", doc.TTS.Voice)
@@ -502,8 +502,8 @@ func TestPluginSettingsPut_EnableBrokenProjectSettingsKeepsVoice(t *testing.T) {
 	if doc.TTS.Voice != "Serena" {
 		t.Errorf("tts.voice = %q, want Serena kept despite the unreadable project settings", doc.TTS.Voice)
 	}
-	if doc.TTS.Default != "speech/qwen3-tts-1.7b" {
-		t.Errorf("tts.default = %q, want speech/qwen3-tts-1.7b", doc.TTS.Default)
+	if doc.TTS.Default != "speech/auto" {
+		t.Errorf("tts.default = %q, want speech/auto", doc.TTS.Default)
 	}
 	requireNoPublishWarns(t, warns)
 }
@@ -531,7 +531,7 @@ func TestPluginSettingsPut_EnableVoiceReadDegradationWarns(t *testing.T) {
 		t.Fatalf("voice-read warn attrs = %v, want the error carried", got[0])
 	}
 	doc := readEnableAudioSettings(t)
-	if doc.TTS.Default != "speech/qwen3-tts-1.7b" {
+	if doc.TTS.Default != "speech/auto" {
 		t.Errorf("tts.default = %q, want the publish to proceed past the degraded voice read", doc.TTS.Default)
 	}
 }

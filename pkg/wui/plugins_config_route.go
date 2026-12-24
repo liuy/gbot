@@ -128,7 +128,7 @@ func applyServiceArgs(p *plugins.ResolvedPlugin, obj map[string]any, services Se
 			// first install has no tts default at all, and without this the
 			// voice entry stays gated off no matter what the card mounts.
 			if ttsModel, _ := obj["ttsModel"].(string); strings.TrimSpace(ttsModel) != "" {
-				if err := config.SaveTTSDefault(p.Name, strings.TrimSpace(ttsModel), userSettingsVoice(p.Name)); err != nil {
+				if err := config.SaveTTSDefault(p.Name, "auto", userSettingsVoice(p.Name)); err != nil {
 					slog.Warn("wui: tts auto publish", "plugin", p.Name, "error", err)
 				}
 			}

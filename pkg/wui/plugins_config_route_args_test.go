@@ -374,7 +374,7 @@ func TestPluginConfigPutPublishesServeCatalogWithTTSModel(t *testing.T) {
 	}
 	// The card mounting a synthesis model takes tts.default back: a first
 	// install has none and the voice entry would stay gated off forever.
-	if doc.TTS.Default != "speech/qwen3-tts-1.7b" {
-		t.Errorf("tts.default = %q, want speech/qwen3-tts-1.7b", doc.TTS.Default)
+	if doc.TTS.Default != "speech/auto" {
+		t.Errorf("tts.default = %q, want speech/auto", doc.TTS.Default)
 	}
 }
