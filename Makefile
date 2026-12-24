@@ -136,15 +136,6 @@ endif
 # thresholds default to -1, so --ignore-msi-with-no-mutations would suppress
 # nothing).
 #
-# test/mutesting-blacklist.txt carries the MD5 of survivors that no test may
-# kill: production magnitudes of the package-var timers (tests shorten them by
-# design, so the value itself is untestable), semantically equivalent mutants
-# (a deferred Unlock turned into an immediate one is benign single-goroutine),
-# and unreachable error paths (loopback :0 cannot fail to listen). The
-# checksums are the [checksum: ...] field of the escaped lines; each entry's
-# class is recorded beside it in the file that listed it, never here — the
-# blacklist file itself is checksums only (the tool rejects other content).
-#
 # The recipe must stay ONE \-continued command: `exit 0` in its own recipe line
 # ends only that line's shell and make runs the next line anyway, which would drop
 # the skip guards straight into go-mutesting.
