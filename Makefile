@@ -160,7 +160,7 @@ ifdef MUTATE_PKG
 	  exit 0; }; \
 	echo "mutate: package mode, scope $(MUTATE_PKG)"; \
 	GOCACHE=$$(mktemp -d /tmp/mutate-cache.XXXXXX); export GOCACHE; trap 'rm -rf "$$GOCACHE"' EXIT; \
-	go-mutesting --config test/mutesting.yaml --workers $(MUTATE_WORKERS) --no-diffs --quiet --logger-agentic-json --timeout-coefficient=3 $(MUTATE_PKG) 2>&1
+	go-mutesting --config test/mutesting.yaml --blacklist=/dev/null --workers $(MUTATE_WORKERS) --no-diffs --quiet --logger-agentic-json --timeout-coefficient=3 $(MUTATE_PKG) 2>&1
 else
 	@command -v go-mutesting >/dev/null 2>&1 || { \
 	  echo "NOTE: go-mutesting not installed, skipping mutation testing"; \
@@ -171,7 +171,7 @@ else
 	  exit 0; }; \
 	echo "mutate: diff mode, scope $(MUTATE_SCOPE), base $(MUTATE_BASE)"; \
 	git diff --unified=0 $(MUTATE_BASE) | awk '/^\+\+\+ b\//{f=$$2} length($$0)>65000{print "ERROR: " f " has a >64KB diff line (go-mutesting parser limit) — mutation would silently no-op. Commit or stash it first."; exit 1}' || exit 1; \
-	n=$$(go-mutesting --config test/mutesting.yaml --git-diff-lines --git-diff-base='$(MUTATE_BASE)' --dry-run $(MUTATE_SCOPE) | awk '/^Total:/{print $$2}'); \
+	n=$$(go-mutesting --config test/mutesting.yaml --blacklist=/dev/null --git-diff-lines --git-diff-base='$(MUTATE_BASE)' --dry-run $(MUTATE_SCOPE) | awk '/^Total:/{print $$2}'); \
 	if [ "$${n:-0}" -eq 0 ]; then \
 	  echo "NOTE: no mutants on the lines changed since $(MUTATE_BASE) inside $(MUTATE_SCOPE), nothing to mutate"; \
 	  exit 0; \
@@ -182,8 +182,7 @@ else
 	  exit 0; \
 	fi; \
 	GOCACHE=$$(mktemp -d "$${TMPDIR:-/tmp}/mutate-cache.XXXXXX"); export GOCACHE; trap 'rm -rf "$$GOCACHE"' EXIT; \
-	go-mutesting --config test/mutesting.yaml --git-diff-lines --git-diff-base='$(MUTATE_BASE)' \
-	  --blacklist test/mutesting-blacklist.txt \
+	go-mutesting --config test/mutesting.yaml --blacklist=/dev/null --git-diff-lines --git-diff-base='$(MUTATE_BASE)' \
 	  --workers $(MUTATE_WORKERS) --quiet --logger-agentic-json \
 	  --timeout-coefficient=3 $(MUTATE_SCOPE)
 endif

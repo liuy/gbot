@@ -157,7 +157,7 @@ func TestTransitionToBackground_AppliesJobNotifyOverride(t *testing.T) {
 	if len(jobs) != 1 {
 		t.Fatalf("registry holds %d jobs, want 1", len(jobs))
 	}
-	jobs[0].Complete(0, false)
+	jobs[0].Complete(0, false, nil)
 	if _, err := reg.Wait(jobs[0].ID); err != nil {
 		t.Fatalf("reg.Wait(%q): %v", jobs[0].ID, err)
 	}

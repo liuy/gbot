@@ -90,7 +90,7 @@ func TestBashRegistry_Kill(t *testing.T) {
 	// Use PID 0 to avoid killing actual processes in test
 	job := r.Spawn("sleep 100", 0, NewStreamingOutput(nil))
 
-	err := r.Kill(job.ID)
+	err := r.KillByUser(job.ID)
 	if err != nil {
 		t.Fatalf("Kill() error: %v", err)
 	}
@@ -123,9 +123,9 @@ func TestBashRegistry_Kill_AlreadyCompleted(t *testing.T) {
 	r := NewBashRegistry()
 
 	job := r.Spawn("echo done", 0, nil)
-	job.Complete(0, false)
+	job.Complete(0, false, nil)
 
-	err := r.Kill(job.ID)
+	err := r.KillByUser(job.ID)
 	if err == nil {
 		t.Error("Kill() on completed job should return error")
 	}
@@ -142,7 +142,7 @@ func TestBashRegistry_Wait(t *testing.T) {
 	started := make(chan struct{})
 	go func() {
 		<-started // block until Wait is on the stack
-		job.Complete(0, false)
+		job.Complete(0, false, nil)
 	}()
 
 	close(started) // allow goroutine to proceed
@@ -171,7 +171,7 @@ func TestBashRegistry_Wait_NonZeroExit(t *testing.T) {
 	r := NewBashRegistry()
 
 	job := r.Spawn("exit 1", 0, nil)
-	job.Complete(1, false)
+	job.Complete(1, false, nil)
 
 	code, err := r.Wait(job.ID)
 	if err != nil {
@@ -210,7 +210,7 @@ func TestBashRegistry_Remove(t *testing.T) {
 	r := NewBashRegistry()
 
 	job := r.Spawn("cmd", 1, nil)
-	job.Complete(0, false)
+	job.Complete(0, false, nil)
 
 	r.Remove(job.ID)
 
@@ -227,7 +227,7 @@ func TestBackgroundJob_Complete(t *testing.T) {
 		done:   make(chan struct{}),
 	}
 
-	job.Complete(0, false)
+	job.Complete(0, false, nil)
 
 	if job.Status != JobCompleted {
 		t.Errorf("Status = %q, want %q", job.Status, JobCompleted)
@@ -250,7 +250,7 @@ func TestBackgroundJob_Complete_NonZero(t *testing.T) {
 		done:   make(chan struct{}),
 	}
 
-	job.Complete(1, false)
+	job.Complete(1, false, nil)
 
 	if job.Status != JobFailed {
 		t.Errorf("Status = %q, want %q", job.Status, JobFailed)
@@ -271,7 +271,7 @@ func TestBackgroundJob_SetStallCancel(t *testing.T) {
 
 	// Trigger cancel via Complete
 	job.done = make(chan struct{})
-	job.Complete(0, false)
+	job.Complete(0, false, nil)
 
 	if !called {
 		t.Error("stall cancel should be called on Complete()")
@@ -287,7 +287,7 @@ func TestBashRegistry_Kill_StopsStallWatchdog(t *testing.T) {
 	stallCancelled := false
 	job.SetStallCancel(func() { stallCancelled = true })
 
-	err := r.Kill(job.ID)
+	err := r.KillByUser(job.ID)
 	if err != nil {
 		t.Fatalf("Kill() error: %v", err)
 	}
@@ -305,7 +305,7 @@ func TestBashRegistry_ConcurrentAccess(t *testing.T) {
 	for range 10 {
 		wg.Go(func() {
 			job := r.Spawn("cmd", 0, nil)
-			job.Complete(0, false)
+			job.Complete(0, false, nil)
 			r.List()
 			r.Get(job.ID)
 		})
@@ -325,7 +325,7 @@ func TestBashRegistry_Kill_NoStallCancel(t *testing.T) {
 	job := r.Spawn("cmd", 0, nil)
 	// Don't set stall cancel — cover the nil cancelStall path
 
-	err := r.Kill(job.ID)
+	err := r.KillByUser(job.ID)
 	if err != nil {
 		t.Fatalf("Kill() error: %v", err)
 	}
@@ -344,7 +344,7 @@ func TestBashRegistry_Kill_WithPID(t *testing.T) {
 	// since we're the parent. Use PID -1 to avoid actually killing anything.
 	job := r.Spawn("cmd", -1, nil)
 
-	err := r.Kill(job.ID)
+	err := r.KillByUser(job.ID)
 	if err != nil {
 		t.Fatalf("Kill() error: %v", err)
 	}
@@ -360,7 +360,7 @@ func TestBackgroundJob_Complete_StopsStallCancel(t *testing.T) {
 		cancelStall: func() { called = true },
 	}
 
-	job.Complete(0, false)
+	job.Complete(0, false, nil)
 
 	if !called {
 		t.Error("Complete() should call stall cancel")
@@ -415,7 +415,7 @@ func TestBashRegistry_Kill_RealPID(t *testing.T) {
 
 	job := r.Spawn("sleep 300", pid, nil)
 
-	err := r.Kill(job.ID)
+	err := r.KillByUser(job.ID)
 	if err != nil {
 		t.Fatalf("Kill() error: %v", err)
 	}
@@ -617,7 +617,7 @@ func TestBashRegistry_Background_CompletedTask(t *testing.T) {
 	t.Parallel()
 	r := NewBashRegistry()
 	job := r.RegisterForeground("cmd", "", nil)
-	job.Complete(0, false)
+	job.Complete(0, false, nil)
 	if r.Background(job.ID) {
 		t.Error("Background on completed job should return false")
 	}
@@ -695,7 +695,7 @@ func TestBashRegistry_HasForegroundTasks_CompletedNotCounted(t *testing.T) {
 	t.Parallel()
 	r := NewBashRegistry()
 	job := r.RegisterForeground("cmd", "", nil)
-	job.Complete(0, false)
+	job.Complete(0, false, nil)
 	if r.HasForegroundTasks() {
 		t.Error("completed foreground job should not count")
 	}
@@ -733,7 +733,7 @@ func TestBashRegistry_UnregisterForeground(t *testing.T) {
 	t.Parallel()
 	r := NewBashRegistry()
 	job := r.RegisterForeground("cmd", "", nil)
-	job.Complete(0, false)
+	job.Complete(0, false, nil)
 	r.UnregisterForeground(job.ID)
 	if _, ok := r.Get(job.ID); ok {
 		t.Error("job should be unregistered")
@@ -813,17 +813,56 @@ func TestBuildNotificationLocked_FailedWithExitCode(t *testing.T) {
 
 func TestBuildNotificationLocked_KilledWithExitCode(t *testing.T) {
 	t.Parallel()
+	// A direct killed-build without the origin flag is the agent stop:
+	// interrupted, not blamed on the user. The user variant is pinned by
+	// TestBashRegistry_Kill_NotificationNamesUserInterrupt.
 	job := &BackgroundJob{
 		ID:       "bg-4",
 		Command:  "cmd",
 		ExitCode: 137,
 	}
 	n := job.buildNotificationLocked("killed")
-	if !contains(n.Summary, "was stopped") {
-		t.Errorf("Summary should say 'was stopped' for killed, got %q", n.Summary)
+	if !contains(n.Summary, "was interrupted") {
+		t.Errorf("Summary should say 'was interrupted' for killed, got %q", n.Summary)
 	}
-	if !contains(n.Summary, "137") {
-		t.Errorf("Killed summary should include exit code 137, got %q", n.Summary)
+	if contains(n.Summary, "by user") {
+		t.Errorf("Without KilledByUser the agent stop is unattributed, got %q", n.Summary)
+	}
+	if contains(n.Summary, "137") {
+		t.Errorf("An interrupted job carries no exit code in the summary, got %q", n.Summary)
+	}
+}
+
+func TestBuildNotificationLocked_FailedWithReason(t *testing.T) {
+	t.Parallel()
+	job := &BackgroundJob{
+		ID:              "bg-5",
+		Command:         "cmd",
+		ExitCode:        137,
+		InterruptReason: "timed out after 120s",
+	}
+	n := job.buildNotificationLocked("failed")
+	if !contains(n.Summary, "timed out after 120s") {
+		t.Errorf("Summary should carry the interrupt reason, got %q", n.Summary)
+	}
+	if contains(n.Summary, "exit code") {
+		t.Errorf("A reasoned failure drops the exit-code phrasing, got %q", n.Summary)
+	}
+}
+
+func TestBuildNotificationLocked_FailedByExternalSigkill(t *testing.T) {
+	t.Parallel()
+	job := &BackgroundJob{
+		ID:       "bg-6",
+		Command:  "cmd",
+		ExitCode: 137,
+	}
+	n := job.buildNotificationLocked("failed")
+	if !contains(n.Summary, "killed (SIGKILL)") {
+		t.Errorf("An unexplained 137 should read as killed (SIGKILL), got %q", n.Summary)
+	}
+	if contains(n.Summary, "failed with exit code") {
+		t.Errorf("The generic exit-code phrasing is for explained failures, got %q", n.Summary)
 	}
 }
 
@@ -891,7 +930,7 @@ func TestBackgroundJob_Complete_WithNotification(t *testing.T) {
 		done:     make(chan struct{}),
 		onNotify: func(n JobNotification) { received = &n },
 	}
-	job.Complete(0, false)
+	job.Complete(0, false, nil)
 	if received == nil {
 		t.Fatal("should have sent notification")
 	}
@@ -909,7 +948,7 @@ func TestBackgroundJob_Complete_AlreadyNotified(t *testing.T) {
 		done:     make(chan struct{}),
 		onNotify: func(n JobNotification) { called = true },
 	}
-	job.Complete(0, false)
+	job.Complete(0, false, nil)
 	if called {
 		t.Error("should not send notification when already notified")
 	}
@@ -921,7 +960,7 @@ func TestBackgroundJob_Complete_AlreadyTerminal(t *testing.T) {
 		Status: JobCompleted,
 		done:   make(chan struct{}),
 	}
-	job.Complete(1, false)
+	job.Complete(1, false, nil)
 	// Should not change status or close done again
 	if job.ExitCode != 0 {
 		t.Error("should not update exit code on already-terminal job")
@@ -939,7 +978,7 @@ func TestBackgroundJob_Complete_WithOutput(t *testing.T) {
 		done:   make(chan struct{}),
 		Output: output,
 	}
-	job.Complete(0, false)
+	job.Complete(0, false, nil)
 	// Output.FinalUpdate should have been called — no panic is sufficient
 }
 
@@ -950,18 +989,25 @@ func TestBackgroundJob_Complete_NilOnNotify(t *testing.T) {
 		done:     make(chan struct{}),
 		onNotify: nil,
 	}
-	job.Complete(0, false) // should not panic
+	job.Complete(0, false, nil) // should not panic
 }
 
 func TestBackgroundJob_Complete_Interrupted(t *testing.T) {
 	t.Parallel()
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
 	job := &BackgroundJob{
 		Status: JobRunning,
 		done:   make(chan struct{}),
 	}
-	job.Complete(1, true)
+	job.Complete(1, true, canceled)
 	if !job.Interrupted {
 		t.Error("Interrupted should be true")
+	}
+	// The ctx is what turns the bare flag into the summary phrasing; a
+	// canceled ctx must name the user.
+	if job.InterruptReason != "interrupted by user" {
+		t.Errorf("InterruptReason = %q, want interrupted by user", job.InterruptReason)
 	}
 }
 
@@ -1065,7 +1111,7 @@ func TestBashRegistry_Kill_SetsExitCode137(t *testing.T) {
 
 	job := r.Spawn("sleep 60", 12345, nil)
 
-	err := r.Kill(job.ID)
+	err := r.KillByUser(job.ID)
 	if err != nil {
 		t.Fatalf("Kill() error: %v", err)
 	}
@@ -1085,7 +1131,7 @@ func TestBashRegistry_Kill_SetsExitCode137(t *testing.T) {
 //  notification for killed job should include exit code
 // ---------------------------------------------------------------------------
 
-func TestBashRegistry_Kill_NotificationIncludesExitCode(t *testing.T) {
+func TestBashRegistry_Kill_NotificationNamesUserInterrupt(t *testing.T) {
 	t.Parallel()
 	r := NewBashRegistry()
 
@@ -1097,7 +1143,7 @@ func TestBashRegistry_Kill_NotificationIncludesExitCode(t *testing.T) {
 	job := r.Spawn("sleep 60", 12345, nil)
 	job.Description = "my long job"
 
-	err := r.Kill(job.ID)
+	err := r.KillByUser(job.ID)
 	if err != nil {
 		t.Fatalf("Kill() error: %v", err)
 	}
@@ -1109,9 +1155,13 @@ func TestBashRegistry_Kill_NotificationIncludesExitCode(t *testing.T) {
 	if gotNotify.Status != "killed" {
 		t.Errorf("Notification Status = %q, want killed", gotNotify.Status)
 	}
-	// Notification summary should mention exit code 137
-	if !contains(gotNotify.Summary, "137") {
-		t.Errorf("Notification Summary = %q, want mention of exit code 137", gotNotify.Summary)
+	// Notification summary names the user's interrupt, not our SIGKILL's
+	// exit-code artifact.
+	if !contains(gotNotify.Summary, "was interrupted by user") {
+		t.Errorf("Notification Summary = %q, want was interrupted by user", gotNotify.Summary)
+	}
+	if contains(gotNotify.Summary, "137") {
+		t.Errorf("Notification Summary = %q, want no exit code on a user interrupt", gotNotify.Summary)
 	}
 }
 
@@ -1162,7 +1212,7 @@ func TestBashAdapterKind(t *testing.T) {
 func TestJobInfoAdapter_TerminalJobDurationMs(t *testing.T) {
 	r := NewBashRegistry()
 	done := r.Spawn("echo hi", 300, NewStreamingOutput(nil))
-	done.Complete(0, false)
+	done.Complete(0, false, nil)
 	// Pin the start deterministically: same-millisecond Spawn→Complete would
 	// make the measured duration flaky.
 	done.mu.Lock()
@@ -1265,7 +1315,7 @@ func TestJobInfoAdapter_Wait(t *testing.T) {
 	job := r.Spawn("echo done", 200, NewStreamingOutput(nil))
 
 	// Complete the job so Wait returns immediately
-	job.Complete(0, false)
+	job.Complete(0, false, nil)
 
 	adapter := NewJobInfoAdapter(r)
 	exitCode, err := adapter.Wait(job.ID)
@@ -1325,7 +1375,7 @@ func TestJobInfoAdapter_KillNotFound(t *testing.T) {
 func TestJobInfoAdapter_KillNotRunning(t *testing.T) {
 	r := NewBashRegistry()
 	job := r.Spawn("echo x", 400, NewStreamingOutput(nil))
-	job.Complete(0, false)
+	job.Complete(0, false, nil)
 
 	adapter := NewJobInfoAdapter(r)
 	err := adapter.Kill(job.ID)
@@ -1344,7 +1394,7 @@ func TestJobInfoAdapter_GetWithOutput(t *testing.T) {
 		t.Fatalf("Write() error: %v", err)
 	}
 	job := r.Spawn("echo hello", 500, s)
-	job.Complete(0, false)
+	job.Complete(0, false, nil)
 
 	adapter := NewJobInfoAdapter(r)
 	info, ok := adapter.Get(job.ID)
@@ -1445,7 +1495,7 @@ func TestJobInfoAdapter_WaitNotFound_WrapsErrNotFound(t *testing.T) {
 func TestCleanupCompleted_RemovesExpiredTasks(t *testing.T) {
 	reg := NewBashRegistry()
 	job := reg.Spawn("sleep 1", 0, nil)
-	job.Complete(0, false)
+	job.Complete(0, false, nil)
 
 	// Manually set evictAfter to past
 	job.mu.Lock()
@@ -1474,7 +1524,7 @@ func TestCleanupCompleted_KeepsRunningTasks(t *testing.T) {
 func TestCleanupCompleted_KeepsTasksWithinGrace(t *testing.T) {
 	reg := NewBashRegistry()
 	job := reg.Spawn("sleep 1", 0, nil)
-	job.Complete(0, false)
+	job.Complete(0, false, nil)
 
 	// evictAfter is set to ~3s in future by Complete()
 	reg.CleanupCompleted()
@@ -1508,7 +1558,7 @@ func TestCleanupCompleted_CompleteSetsEvictAfter(t *testing.T) {
 	reg := NewBashRegistry()
 	job := reg.Spawn("sleep 1", 0, nil)
 
-	job.Complete(0, false)
+	job.Complete(0, false, nil)
 
 	job.mu.Lock()
 	evict := job.evictAfter
@@ -1526,13 +1576,13 @@ func TestCleanupCompleted_MultipleTasks(t *testing.T) {
 	reg := NewBashRegistry()
 
 	expired := reg.Spawn("echo 1", 0, nil)
-	expired.Complete(0, false)
+	expired.Complete(0, false, nil)
 	expired.mu.Lock()
 	expired.evictAfter = time.Now().Add(-1 * time.Second) // REAL-TIME: eviction timing
 	expired.mu.Unlock()
 
 	fresh := reg.Spawn("echo 2", 0, nil)
-	fresh.Complete(0, false)
+	fresh.Complete(0, false, nil)
 	// fresh job has evictAfter ~3s in future
 
 	running := reg.Spawn("sleep 60", 0, nil)
@@ -1556,7 +1606,7 @@ func TestAdapter_List_E2E_Eviction(t *testing.T) {
 		adapter := NewJobInfoAdapter(reg)
 
 		job := reg.Spawn("echo hello", 0, NewStreamingOutput(nil))
-		job.Complete(0, false)
+		job.Complete(0, false, nil)
 
 		// Before 3s: job still visible via adapter.
 		list1 := adapter.List()
@@ -1593,7 +1643,7 @@ func TestJobInfoAdapter_PanelFieldsAndSummaries(t *testing.T) {
 		t.Fatalf("Write() error: %v", err)
 	}
 	bt := r.Spawn("echo panel", 0, s)
-	bt.Complete(0, false)
+	bt.Complete(0, false, nil)
 
 	adapter := NewJobInfoAdapter(r)
 	info, ok := adapter.Get(bt.ID)
@@ -1699,7 +1749,7 @@ func TestJobInfoAdapter_Wait_NonZeroExitCode(t *testing.T) {
 	t.Parallel()
 	r := NewBashRegistry()
 	job := r.Spawn("exit 7", 0, nil)
-	job.Complete(7, false)
+	job.Complete(7, false, nil)
 	code, err := NewJobInfoAdapter(r).Wait(job.ID)
 	if err != nil {
 		t.Fatalf("Wait error: %v", err)
@@ -1727,7 +1777,7 @@ func TestJobInfoAdapter_InfoAndSummaryFieldPins(t *testing.T) {
 		t.Fatalf("Write: %v", err)
 	}
 	bt := r.RegisterForeground("echo pins", "panel description", s)
-	bt.Complete(7, false)
+	bt.Complete(7, false, nil)
 
 	adapter := NewJobInfoAdapter(r)
 	info, ok := adapter.Get(bt.ID)
@@ -1819,7 +1869,7 @@ func TestJobInfoAdapter_ListSummariesTriggersEviction(t *testing.T) {
 		reg := NewBashRegistry()
 		adapter := NewJobInfoAdapter(reg)
 		job := reg.Spawn("echo hi", 0, NewStreamingOutput(nil))
-		job.Complete(0, false)
+		job.Complete(0, false, nil)
 
 		if got := len(adapter.ListSummaries()); got != 1 {
 			t.Fatalf("summaries before grace = %d, want 1", got)
@@ -1895,7 +1945,7 @@ func TestBackgroundJob_Complete_FailedNotificationFields(t *testing.T) {
 		Command:   "boom",
 		onNotify:  func(n JobNotification) { cp := n; got = &cp },
 	}
-	job.Complete(3, false)
+	job.Complete(3, false, nil)
 	if got == nil {
 		t.Fatal("failed completion should send a notification")
 	}
@@ -1926,7 +1976,7 @@ func TestBackgroundJob_Complete_FlushesOutput(t *testing.T) {
 		t.Fatalf("Write: %v", err)
 	}
 	job := &BackgroundJob{Status: JobRunning, done: make(chan struct{}), Output: output}
-	job.Complete(0, false)
+	job.Complete(0, false, nil)
 
 	mu.Lock()
 	defer mu.Unlock()
@@ -1958,8 +2008,8 @@ func TestRegistryOnNotifyCopiedAtRegistration(t *testing.T) {
 	bg := r.Spawn("spawned job", 0, nil)
 	fg := r.RegisterForeground("fg job", "desc", nil)
 
-	bg.Complete(0, false)
-	fg.Complete(0, false)
+	bg.Complete(0, false, nil)
+	fg.Complete(0, false, nil)
 
 	mu.Lock()
 	defer mu.Unlock()
@@ -2007,7 +2057,7 @@ func TestKillAndComplete_MarkJobNotified(t *testing.T) {
 	}
 
 	completed := r.Spawn("to complete", 0, nil)
-	completed.Complete(0, false)
+	completed.Complete(0, false, nil)
 	if r.MarkNotified(completed.ID) {
 		t.Error("Complete must mark the job notified")
 	}
@@ -2054,7 +2104,7 @@ func TestKillAndComplete_StampEndTime(t *testing.T) {
 	}
 
 	completed := &BackgroundJob{Status: JobRunning, done: make(chan struct{})}
-	completed.Complete(0, false)
+	completed.Complete(0, false, nil)
 	if completed.EndTime.IsZero() {
 		t.Error("Complete must stamp EndTime")
 	}
@@ -2161,7 +2211,7 @@ func TestKill_NotRunningPathReleasesJobLock(t *testing.T) {
 	t.Parallel()
 	r := NewBashRegistry()
 	job := r.Spawn("done", 0, nil)
-	job.Complete(0, false)
+	job.Complete(0, false, nil)
 	if err := r.Kill(job.ID); err == nil {
 		t.Error("Kill on completed job should fail")
 	}
@@ -2177,8 +2227,8 @@ func TestKill_NotRunningPathReleasesJobLock(t *testing.T) {
 func TestComplete_AlreadyTerminalReleasesJobLock(t *testing.T) {
 	t.Parallel()
 	job := &BackgroundJob{Status: JobRunning, done: make(chan struct{})}
-	job.Complete(0, false)
-	job.Complete(1, false) // terminal early-return path
+	job.Complete(0, false, nil)
+	job.Complete(1, false, nil) // terminal early-return path
 	if !job.mu.TryLock() {
 		t.Error("Complete's terminal early-return must release job.mu")
 	} else {
@@ -2271,7 +2321,7 @@ func TestStallNotification_PreventsCompletionDoubleNotify(t *testing.T) {
 		default:
 			t.Fatal("stall notification did not fire")
 		}
-		job.Complete(0, false)
+		job.Complete(0, false, nil)
 		select {
 		case n := <-ch:
 			t.Errorf("completion notification must be suppressed after a stall notification, got %+v", n)
@@ -2374,7 +2424,7 @@ func TestCleanupCompleted_EvictionLogging(t *testing.T) {
 	}
 
 	expired := reg.Spawn("done", 0, nil)
-	expired.Complete(0, false)
+	expired.Complete(0, false, nil)
 	expired.mu.Lock()
 	expired.evictAfter = time.Now().Add(-time.Second) // REAL-TIME: eviction timing
 	expired.mu.Unlock()
@@ -2701,7 +2751,7 @@ func TestTransitionToBackground_SwitchesProgressToJobLine(t *testing.T) {
 
 	// Cancel the stall watchdog started by the transition (goleak).
 	for _, j := range r.List() {
-		j.Complete(0, false)
+		j.Complete(0, false, nil)
 	}
 }
 
@@ -2729,7 +2779,7 @@ func TestComplete_EmitsJobTerminated(t *testing.T) {
 			r.OnJobEvent = rec.onJobEvent
 			job := r.Spawn("cmd "+tc.name, 0, nil)
 
-			job.Complete(tc.exitCode, tc.interrupted)
+			job.Complete(tc.exitCode, tc.interrupted, nil)
 
 			ev, ok := rec.shell(types.EventJobTerminated)
 			if !ok {
@@ -2794,8 +2844,8 @@ func TestComplete_TerminalEarlyReturnNoEmit(t *testing.T) {
 	r.OnJobEvent = rec.onJobEvent
 	job := r.Spawn("once only", 0, nil)
 
-	job.Complete(0, false)
-	job.Complete(1, false)
+	job.Complete(0, false, nil)
+	job.Complete(1, false, nil)
 
 	log := rec.events()
 	want := []string{"emit:job_started", "emit:job_terminated"}
@@ -2818,4 +2868,136 @@ func equalStrings(a, b []string) bool {
 		}
 	}
 	return true
+}
+
+// The reason must survive each ctx shape verbatim: it is the only phrasing
+// the notification carries for a daemon-caused kill.
+func TestInterruptReasonFrom_Contexts(t *testing.T) {
+	t.Parallel()
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	deadlineCtx, cancelD := context.WithDeadline(context.Background(), time.Unix(0, 0))
+	defer cancelD()
+	<-deadlineCtx.Done() // DeadlineExceeded
+
+	started := time.Unix(1000, 0)
+	cases := []struct {
+		name string
+		ctx  context.Context
+		want string
+	}{
+		{"nil ctx", nil, "interrupted"},
+		{"canceled", canceled, "interrupted by user"},
+		{"deadline", deadlineCtx, "timed out"}, // started below the epoch deadline keeps the bare form
+		{"live ctx", context.Background(), "interrupted"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			// The shared `started` (epoch+1000) sits after the Unix-0
+			// deadline, so pass a zero start there: the budget form is
+			// covered separately with a positive budget.
+			st := started
+			if tc.name == "deadline" {
+				st = time.Time{}
+			}
+			if got := interruptReasonFrom(tc.ctx, st); got != tc.want {
+				t.Errorf("interruptReasonFrom(%s) = %q, want %q", tc.name, got, tc.want)
+			}
+		})
+	}
+}
+
+// A deadline past the start yields the budget in seconds; a zero start
+// keeps the bare phrasing.
+func TestInterruptReasonFrom_DeadlineBudget(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithDeadline(context.Background(), time.Unix(1000, 0))
+	defer cancel()
+	<-ctx.Done()
+	if got := interruptReasonFrom(ctx, time.Unix(700, 0)); got != "timed out after 300s" {
+		t.Errorf("budget form = %q, want timed out after 300s", got)
+	}
+	if got := interruptReasonFrom(ctx, time.Time{}); got != "timed out" {
+		t.Errorf("zero start = %q, want timed out", got)
+	}
+}
+
+// A job that completes normally carries no reason: the failed-with-code
+// phrasing stays reachable for explained failures.
+func TestBackgroundJob_Complete_UninterruptedHasNoReason(t *testing.T) {
+	t.Parallel()
+	job := &BackgroundJob{Status: JobRunning, done: make(chan struct{})}
+	job.Complete(1, false, context.Background())
+	if job.InterruptReason != "" {
+		t.Errorf("InterruptReason = %q, want empty for a plain failure", job.InterruptReason)
+	}
+}
+
+// A run_background command that outlives its timeout must be named as such:
+// the notification says who killed it, not a bare SIGKILL attribution.
+func TestSpawnBackground_TimeoutNotificationNamesTheTimeout(t *testing.T) {
+	t.Parallel()
+	r := NewBashRegistry()
+	notify := make(chan JobNotification, 1)
+	in := Input{Command: "sleep 5", Description: "slow", RunInBackground: true}
+	_, err := spawnBackground(in, t.TempDir(), 50*time.Millisecond, r, nil, func(n JobNotification) {
+		notify <- n
+	})
+	if err != nil {
+		t.Fatalf("spawnBackground: %v", err)
+	}
+	var got JobNotification
+	select {
+	case got = <-notify:
+	case <-time.After(10 * time.Second):
+		t.Fatal("no notification arrived")
+	}
+	if !contains(got.Summary, "timed out after") {
+		t.Errorf("Summary = %q, want a timeout attribution", got.Summary)
+	}
+	if contains(got.Summary, "SIGKILL") {
+		t.Errorf("Summary = %q, our own timeout is not an external kill", got.Summary)
+	}
+}
+
+// The agent's Job-tool stop is not the user's act: the summary names the
+// interrupt without pinning it on the user.
+func TestBashRegistry_Kill_AgentStopNotBlamedOnUser(t *testing.T) {
+	t.Parallel()
+	r := NewBashRegistry()
+	var gotNotify JobNotification
+	r.OnNotify = func(n JobNotification) { gotNotify = n }
+	job := r.Spawn("sleep 60", 0, NewStreamingOutput(nil))
+	if err := r.Kill(job.ID); err != nil {
+		t.Fatalf("Kill() error: %v", err)
+	}
+	if !contains(gotNotify.Summary, "was interrupted") {
+		t.Errorf("Summary = %q, want was interrupted", gotNotify.Summary)
+	}
+	if contains(gotNotify.Summary, "by user") {
+		t.Errorf("Summary = %q, an agent stop must not blame the user", gotNotify.Summary)
+	}
+}
+
+// The adapter is MultiRegistry's front door for user stops: the summary
+// must name the user and a miss must translate to job.ErrNotFound.
+func TestJobInfoAdapter_KillByUser(t *testing.T) {
+	t.Parallel()
+	r := NewBashRegistry()
+	var gotNotify JobNotification
+	r.OnNotify = func(n JobNotification) { gotNotify = n }
+	bg := r.Spawn("sleep 60", 0, nil)
+	adapter := &JobInfoAdapter{reg: r}
+
+	if err := adapter.KillByUser(bg.ID); err != nil {
+		t.Fatalf("KillByUser: %v", err)
+	}
+	if !contains(gotNotify.Summary, "was interrupted by user") {
+		t.Errorf("Summary = %q, want was interrupted by user", gotNotify.Summary)
+	}
+	err := adapter.KillByUser("bg-nope")
+	if !errors.Is(err, job.ErrNotFound) {
+		t.Errorf("KillByUser on a miss = %v, want job.ErrNotFound", err)
+	}
 }

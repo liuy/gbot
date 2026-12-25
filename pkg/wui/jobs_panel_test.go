@@ -1574,7 +1574,7 @@ func TestRegisterEngine_SlotFullyWiredForJobs(t *testing.T) {
 	// involved. Complete flushes the buffered delta deterministically
 	// (terminated's emitEvent drains buffers first).
 	_, _ = bgOut.Write([]byte("sleeping\n"))
-	bt.Complete(0, false)
+	bt.Complete(0, false, nil)
 	tail := readJobOutput(t, ws2)
 	if tail.JobID != bt.ID || tail.Tail != "sleeping" {
 		t.Errorf("event-pushed job_output = {%s %q}, want {%s sleeping}", tail.JobID, tail.Tail, bt.ID)

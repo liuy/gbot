@@ -932,7 +932,7 @@ func TestSpawnBackground_TaskStaysRunning(t *testing.T) {
 	}
 
 	// Give the goroutine time to start the command.
-	// With Bug 1 (PTY sync), job.Complete(0, false) is called immediately
+	// With Bug 1 (PTY sync), job.Complete(0, false, nil) is called immediately
 	// before the process even starts, so the job will be JobCompleted here.
 	runtime.Gosched()
 

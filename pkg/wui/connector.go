@@ -235,7 +235,7 @@ func (a *engineAdapter) KillJob(id string) error {
 	if refs.JobReg == nil {
 		return fmt.Errorf("job registry not available")
 	}
-	return refs.JobReg.Kill(id)
+	return refs.JobReg.KillByUser(id)
 }
 
 func (a *engineAdapter) JobTail(id string) (string, bool) {

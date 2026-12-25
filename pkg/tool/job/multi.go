@@ -72,14 +72,32 @@ func (m *MultiRegistry) Get(id string) (*JobInfo, bool) {
 // Prefix-matched IDs go directly to the owning registry.
 // Others fall back to linear scan with ErrNotFound skip logic.
 func (m *MultiRegistry) Kill(id string) error {
+	return m.killWithOrigin(id, false)
+}
+
+// KillByUser routes to a child's KillByUser when it distinguishes the
+// user's stop from the agent's (bash does); others fall back to Kill.
+func (m *MultiRegistry) KillByUser(id string) error {
+	return m.killWithOrigin(id, true)
+}
+
+func (m *MultiRegistry) killWithOrigin(id string, byUser bool) error {
+	killOne := func(reg Registry) error {
+		if byUser {
+			if k, ok := reg.(interface{ KillByUser(string) error }); ok {
+				return k.KillByUser(id)
+			}
+		}
+		return reg.Kill(id)
+	}
 	if reg := m.routeByPrefix(id); reg != nil {
-		if err := reg.Kill(id); err != nil {
+		if err := killOne(reg); err != nil {
 			return fmt.Errorf("kill %q: %w", id, err)
 		}
 		return nil
 	}
 	for _, reg := range m.registries {
-		if err := reg.Kill(id); err == nil {
+		if err := killOne(reg); err == nil {
 			return nil
 		} else if !errors.Is(err, ErrNotFound) {
 			return err

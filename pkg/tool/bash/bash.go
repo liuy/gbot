@@ -521,7 +521,10 @@ func executePTYAutoBg(ctx context.Context, in Input, cwd string, timeout time.Du
 			// result.then() (Shell.ts:416-420), which only resolves in
 			// #handleExit. Before Complete so Wait() implies the file is gone.
 			_ = os.Remove(cwdFile)
-			job.Complete(ptyExitCode, ptyInterrupted)
+			// ptyInterrupted only covers the run's internal deadline; a
+			// canceled ctx (ESC/teardown) is the user's kill and must name
+			// them even though the flag is false.
+			job.Complete(ptyExitCode, ptyInterrupted || ctx.Err() != nil, ctx)
 		}, jobNotify)
 	}
 }
@@ -698,7 +701,7 @@ func executeNonPTYAutoBg(ctx context.Context, in Input, cwd string, timeout time
 			// result.then() (Shell.ts:416-420), which only resolves in
 			// #handleExit. Before Complete so Wait() implies the file is gone.
 			_ = os.Remove(cwdFile)
-			job.Complete(exitCode, false)
+			job.Complete(exitCode, false, nil)
 		}, jobNotify)
 	}
 }
@@ -960,9 +963,10 @@ func spawnBackground(in Input, cwd string, timeout time.Duration, registry *Bash
 
 			ptyDone := make(chan struct{})
 			var ptyExitCode int
+			var ptyTimedOut bool
 			go func() {
 				defer close(ptyDone)
-				ptyExitCode, _, _ = runPTYCommand(taskCtx, wrappedCmd, cwd, baseEnv,
+				ptyExitCode, ptyTimedOut, _ = runPTYCommand(taskCtx, wrappedCmd, cwd, baseEnv,
 					screen,
 					timeout,
 					emitAskInput,
@@ -977,7 +981,21 @@ func spawnBackground(in Input, cwd string, timeout time.Duration, registry *Bash
 			// Wait for ptyCommand to finish before completing the job
 			<-ptyDone
 			s.Cleanup()
-			job.Complete(ptyExitCode, taskCtx.Err() == context.Canceled)
+			// runPTYCommand kills on its own deadline but taskCtx carries no
+			// deadline, so a parallel deadline-carrying ctx tells Complete
+			// the timeout budget; the process lifecycle itself is unchanged.
+			// Anchored on the job start so the budget reads the configured
+			// timeout, and already expired by the time we get here.
+			reasonCtx, reasonCancel := taskCtx, func() {}
+			if timeout > 0 {
+				deadline := job.StartTime
+				if deadline.IsZero() {
+					deadline = time.Now()
+				}
+				reasonCtx, reasonCancel = context.WithDeadline(taskCtx, deadline.Add(timeout))
+			}
+			defer reasonCancel()
+			job.Complete(ptyExitCode, ptyTimedOut || taskCtx.Err() != nil, reasonCtx)
 		}()
 	} else {
 		// Non-PTY path: use exec.Command
@@ -998,7 +1016,7 @@ func spawnBackground(in Input, cwd string, timeout time.Duration, registry *Bash
 			cmd.Stderr = &stderr
 
 			if err := cmd.Start(); err != nil {
-				job.Complete(-1, false)
+				job.Complete(-1, false, nil)
 				return
 			}
 
@@ -1018,7 +1036,7 @@ func spawnBackground(in Input, cwd string, timeout time.Duration, registry *Bash
 			}
 
 			s.Cleanup()
-			job.Complete(exitCode, taskCtx.Err() == context.Canceled)
+			job.Complete(exitCode, taskCtx.Err() != nil, taskCtx)
 			s.Cleanup()
 		}()
 	}

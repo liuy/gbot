@@ -110,7 +110,7 @@ func (inst *Instance) RunTUI() error {
 	app.SetKillAllFn(func() {
 		for _, t := range inst.MainRefs.JobReg.List() {
 			if t.Status == "running" {
-				_ = inst.MainRefs.JobReg.Kill(t.ID)
+				_ = inst.MainRefs.JobReg.KillByUser(t.ID)
 			}
 		}
 	})

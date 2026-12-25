@@ -1,6 +1,7 @@
 package bash
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -123,10 +124,17 @@ type BackgroundJob struct {
 	Status      JobStatus
 	ExitCode    int
 	Interrupted bool // Source: guards.ts:15 — result.interrupted
-	OutputPath  string
-	Output      *StreamingOutput
-	cancelStall func()
-	done        chan struct{}
+	// InterruptReason carries the summary phrasing for a kill/timeout the
+	// daemon itself caused: "interrupted by user" or "timed out after Ns".
+	// Empty for external deaths, which the summary reports by exit code.
+	InterruptReason string
+	// KilledByUser marks a Kill routed from a user surface (UI stop button,
+	// TUI kill-all); the Job tool's own stop leaves it false.
+	KilledByUser bool
+	OutputPath   string
+	Output       *StreamingOutput
+	cancelStall  func()
+	done         chan struct{}
 	// Context fields
 	CWD         string
 	Description string
@@ -429,7 +437,18 @@ func (r *BashRegistry) UnregisterForeground(id string) {
 
 // Kill terminates a background job by sending SIGKILL to its process tree.
 // Source: killShellTasks.ts:16-46 — killTask()
+// Kill stops a job on the agent's own initiative (the Job tool's stop).
 func (r *BashRegistry) Kill(id string) error {
+	return r.killWithOrigin(id, false)
+}
+
+// KillByUser stops a job the way the UI stop button and the TUI's kill-all
+// do: the summary names the user as the interrupting side.
+func (r *BashRegistry) KillByUser(id string) error {
+	return r.killWithOrigin(id, true)
+}
+
+func (r *BashRegistry) killWithOrigin(id string, byUser bool) error {
 	r.mu.Lock()
 	job, ok := r.jobs[id]
 	r.mu.Unlock()
@@ -460,6 +479,7 @@ func (r *BashRegistry) Kill(id string) error {
 	job.EndTime = time.Now()
 	job.ExitCode = 128 + int(syscall.SIGKILL)
 	job.Interrupted = true
+	job.KilledByUser = byUser
 	job.evictAfter = time.Now().Add(3 * time.Second) // Source: framework.ts:25 — STOPPED_DISPLAY_MS
 
 	// Send killed notification
@@ -491,10 +511,32 @@ func (r *BashRegistry) Kill(id string) error {
 // Complete — source: LocalShellTask.tsx:226-244 (result handler)
 // ---------------------------------------------------------------------------
 
+// interruptReasonFrom phrases why the daemon killed its own command: the
+// ctx distinguishes the user's interrupt from the timeout deadline, and the
+// deadline distance from the job start gives the timeout budget in seconds.
+func interruptReasonFrom(ctx context.Context, started time.Time) string {
+	if ctx == nil {
+		return "interrupted"
+	}
+	switch ctx.Err() {
+	case context.Canceled:
+		return "interrupted by user"
+	case context.DeadlineExceeded:
+		reason := "timed out"
+		if d, ok := ctx.Deadline(); ok && !started.IsZero() {
+			reason += fmt.Sprintf(" after %ds", int64(d.Sub(started).Seconds()+0.5))
+		}
+		return reason
+	default:
+		return "interrupted"
+	}
+}
+
 // Complete marks a job as completed with the given exit code.
-// The interrupted flag indicates whether the command was killed/timed out.
+// The interrupted flag indicates whether the command was killed/timed out;
+// ctx tells which of the two it was (nil when the caller has none).
 // Source: LocalShellTask.tsx:226-244 — result handler in spawnShellTask
-func (t *BackgroundJob) Complete(exitCode int, interrupted bool) {
+func (t *BackgroundJob) Complete(exitCode int, interrupted bool, ctx context.Context) {
 	t.mu.Lock()
 
 	if IsTerminalJobStatus(t.Status) {
@@ -511,6 +553,9 @@ func (t *BackgroundJob) Complete(exitCode int, interrupted bool) {
 	t.EndTime = time.Now()
 	t.ExitCode = exitCode
 	t.Interrupted = interrupted
+	if interrupted {
+		t.InterruptReason = interruptReasonFrom(ctx, t.StartTime)
+	}
 
 	if exitCode == 0 {
 		t.Status = JobCompleted
@@ -610,13 +655,27 @@ func (t *BackgroundJob) buildNotificationLocked(status string) *JobNotification 
 	var summary string
 	switch status {
 	case "killed":
-		summary = fmt.Sprintf("%s\"%s\" was stopped (exit code %d)", BackgroundBashSummaryPrefix, desc, t.ExitCode)
+		// The exit code is an artifact of our SIGKILL, not a property of
+		// the command; only KillByUser names the user as the actor.
+		phrasing := "was interrupted"
+		if t.KilledByUser {
+			phrasing = "was interrupted by user"
+		}
+		summary = fmt.Sprintf("%s\"%s\" %s", BackgroundBashSummaryPrefix, desc, phrasing)
 	case "completed":
 		// Source: LocalShellTask.tsx:148 — always show exit code
 		summary = fmt.Sprintf("%s\"%s\" completed (exit code %d)", BackgroundBashSummaryPrefix, desc, t.ExitCode)
 	case "failed":
-		// Source: LocalShellTask.tsx:150 — always show exit code
-		summary = fmt.Sprintf("%s\"%s\" failed with exit code %d", BackgroundBashSummaryPrefix, desc, t.ExitCode)
+		if t.InterruptReason != "" {
+			summary = fmt.Sprintf("%s\"%s\" %s", BackgroundBashSummaryPrefix, desc, t.InterruptReason)
+		} else if t.ExitCode == 137 {
+			// We did not kill this one: someone else sent SIGKILL (OOM
+			// killer, a stray kill -9). Name the signal, not the bare code.
+			summary = fmt.Sprintf("%s\"%s\" was killed (SIGKILL)", BackgroundBashSummaryPrefix, desc)
+		} else {
+			// Source: LocalShellTask.tsx:150 — always show exit code
+			summary = fmt.Sprintf("%s\"%s\" failed with exit code %d", BackgroundBashSummaryPrefix, desc, t.ExitCode)
+		}
 	default:
 		summary = fmt.Sprintf("%s\"%s\" %s", BackgroundBashSummaryPrefix, desc, status)
 	}

@@ -193,7 +193,7 @@ func TestWireEngine_BashJobOutputDeltaFlow(t *testing.T) {
 	if _, err := out.Write([]byte("hello\nworld\n")); err != nil {
 		t.Fatalf("Write: %v", err)
 	}
-	bgJob.Complete(0, false)
+	bgJob.Complete(0, false, nil)
 
 	events := collector.Events()
 	startedIdx, deltaIdx, termIdx := -1, -1, -1

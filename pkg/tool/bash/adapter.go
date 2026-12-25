@@ -30,6 +30,17 @@ func (a *JobInfoAdapter) Get(id string) (*job.JobInfo, bool) {
 	return backgroundJobToInfo(bt), true
 }
 
+// KillByUser stops a job the user asked for; the summary names them.
+// Same not-found translation as Kill: MultiRegistry's linear scan relies
+// on ErrNotFound to skip to the next registry.
+func (a *JobInfoAdapter) KillByUser(id string) error {
+	err := a.reg.KillByUser(id)
+	if err != nil && isBashNotFound(err) {
+		return fmt.Errorf("kill %q: %w", id, job.ErrNotFound)
+	}
+	return err
+}
+
 // Kill terminates a running job by ID.
 // Translates bash-specific "not found" errors into job.ErrNotFound
 // so that MultiRegistry can properly skip to the next registry.

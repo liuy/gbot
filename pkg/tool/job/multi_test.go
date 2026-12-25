@@ -313,3 +313,39 @@ func TestMulti_ListSummaries(t *testing.T) {
 		t.Error("summary-capable registry fell back to List(): sum-via-list must not appear")
 	}
 }
+
+// originStub records which kill surface fired; only Kill distinguishes the
+// agent's stop, KillByUser the user's.
+type originStub struct {
+	*stubRegistry
+	agentKills int
+	userKills  int
+}
+
+func (o *originStub) Kill(id string) error {
+	o.agentKills++
+	return o.stubRegistry.Kill(id)
+}
+
+func (o *originStub) KillByUser(id string) error {
+	o.userKills++
+	return o.stubRegistry.Kill(id)
+}
+
+func TestMulti_KillOriginRouting(t *testing.T) {
+	stub := &originStub{stubRegistry: newStubRegistry(&JobInfo{ID: "bg-1", Status: "running"})}
+	m := NewMultiRegistry(stub)
+
+	if err := m.Kill("bg-1"); err != nil {
+		t.Fatalf("Kill: %v", err)
+	}
+	if stub.agentKills != 1 || stub.userKills != 0 {
+		t.Fatalf("after Kill: agent=%d user=%d, want 1/0", stub.agentKills, stub.userKills)
+	}
+	if err := m.KillByUser("bg-1"); err != nil {
+		t.Fatalf("KillByUser: %v", err)
+	}
+	if stub.agentKills != 1 || stub.userKills != 1 {
+		t.Fatalf("after KillByUser: agent=%d user=%d, want 1/1", stub.agentKills, stub.userKills)
+	}
+}
