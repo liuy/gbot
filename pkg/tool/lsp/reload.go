@@ -25,9 +25,23 @@ import (
 // so reloading a worktree touches only that worktree's servers and does not
 // spawn a process for every configured spec. Without file=, every configured
 // server at the launch root reloads, matching omp's workspace path.
+//
+// The handler starts with a registry rescan (same spec source as boot,
+// lsp.DefaultServers) so servers installed after daemon start join the reload
+// and get a discovery receipt line; nothing changed means no extra line.
 func reload(ctx context.Context, reg *lsp.Registry, in Input, workingDir string) (*tool.ToolResult, error) {
+	added, removed := reg.Rescan(lsp.DefaultServers)
+	var outputs []string
+	if line := rescanSummary(added, removed); line != "" {
+		outputs = append(outputs, line)
+	}
 	specs := reg.Snapshot()
 	if len(specs) == 0 {
+		// The receipt survives the error return: a rescan that removed the last
+		// server is exactly when the model needs to see what disappeared.
+		if line := rescanSummary(added, removed); line != "" {
+			return nil, fmt.Errorf("%s\nno language servers configured", line)
+		}
 		return nil, fmt.Errorf("no language servers configured")
 	}
 	root := targetRoot(reg, in, workingDir)
@@ -41,11 +55,28 @@ func reload(ctx context.Context, reg *lsp.Registry, in Input, workingDir string)
 		}
 	}
 
-	var outputs []string
 	for _, spec := range specs {
 		outputs = append(outputs, reloadServer(ctx, reg, spec, root))
 	}
 	return &tool.ToolResult{Data: strings.Join(outputs, "\n")}, nil
+}
+
+// rescanSummary renders one receipt line for the PATH changes the reload-time
+// rescan picked up; empty when nothing changed, so a routine reload stays
+// noise-free.
+func rescanSummary(added, removed []lsp.ServerSpec) string {
+	if len(added) == 0 && len(removed) == 0 {
+		return ""
+	}
+	names := func(specs []lsp.ServerSpec) string {
+		out := make([]string, len(specs))
+		for i, s := range specs {
+			out[i] = s.Name
+		}
+		return strings.Join(out, ", ")
+	}
+	return fmt.Sprintf("Discovered language servers: added %d [%s]; removed %d [%s]",
+		len(added), names(added), len(removed), names(removed))
 }
 
 // reloadServer implements omp's three-step reload strategy against `root`.

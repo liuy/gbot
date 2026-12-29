@@ -68,6 +68,14 @@ func newFakeEnv(t *testing.T, handlerFactory func(dir string) fakeHandler) (*lsp
 
 	dir := t.TempDir()
 
+	// reload rescans lsp.DefaultServers on every call. Without this stub the
+	// host's installed servers (gopls, …) leak into the fake registry and the
+	// reload loop spawns real processes; the fakels entry carries a resolvable
+	// command so the injected client's spec survives the rescan unchanged.
+	prevServers := lsp.DefaultServers
+	lsp.DefaultServers = []lsp.ServerSpec{{Name: "fakels", Command: "go", FileExts: []string{".go"}, Language: "Fake"}}
+	t.Cleanup(func() { lsp.DefaultServers = prevServers })
+
 	clientConn, serverConn := net.Pipe()
 
 	var handler fakeHandler

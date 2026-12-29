@@ -111,6 +111,79 @@ func (r *Registry) Start(ctx context.Context, specs []ServerSpec) {
 	r.mu.Unlock()
 }
 
+// Rescan re-checks PATH for specs and merges the result into the running
+// registry, returning what changed. Used by the reload action and by the lazy
+// retry in ForFileInRoot so servers installed after boot become usable without
+// a daemon restart.
+//
+// PATH-only (no Discover): a freshly installed binary whose handshake would
+// fail surfaces the same spawn error on first ForFile as boot produces for a
+// broken binary — Registry.Scan takes the same shortcut.
+//
+// Merge is append-only and removals never touch live clients:
+//   - new names are appended after the frozen boot prefix. symbol#N numbering
+//     rendered into # Environment is positional; re-sorting would invalidate
+//     the prompt prefix cache the way an unsorted Start once did.
+//   - vanished names leave specs/extToSpec routing but keep serving from the
+//     live map until natural death — the Dead-channel eviction goroutine
+//     reaps them, and a respawn attempt dies at lookpath on its own. Killing
+//     here would sever in-flight requests for no reason.
+//
+// extToSpec conflicts are first-wins, unlike Scan's last-wins: mid-session the
+// existing routing is already baked into client references and rendered server
+// lists, so a newly seen spec must not steal an owned extension.
+// Known-specs-never-reclaim follows from that rule: if the first claimant of
+// an extension is later removed, an extension it once rejected stays unrouted
+// until process restart. Unreachable with the production spec source
+// (DefaultServers extensions are pairwise disjoint), accepted by design.
+func (r *Registry) Rescan(specs []ServerSpec) (added []ServerSpec, removed []ServerSpec) {
+	alive := ScanServers(specs)
+	aliveNames := make(map[string]struct{}, len(alive))
+	for _, s := range alive {
+		aliveNames[s.Name] = struct{}{}
+	}
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	known := make(map[string]struct{}, len(r.specs))
+	for _, s := range r.specs {
+		known[s.Name] = struct{}{}
+	}
+
+	// Removals first: a vanished spec frees its extensions so a replacement
+	// spotted in the same rescan can claim them.
+	var kept []ServerSpec
+	for _, s := range r.specs {
+		if _, ok := aliveNames[s.Name]; ok {
+			kept = append(kept, s)
+			continue
+		}
+		removed = append(removed, s)
+		for _, ext := range s.FileExts {
+			if cur, ok := r.extToSpec[ext]; ok && cur.Name == s.Name {
+				delete(r.extToSpec, ext)
+			}
+		}
+	}
+	r.specs = kept
+
+	for _, s := range alive {
+		if _, ok := known[s.Name]; ok {
+			continue
+		}
+		known[s.Name] = struct{}{}
+		added = append(added, s)
+		r.specs = append(r.specs, s)
+		for _, ext := range s.FileExts {
+			if _, claimed := r.extToSpec[ext]; !claimed {
+				r.extToSpec[ext] = s
+			}
+		}
+	}
+	return added, removed
+}
+
 // sortSpecsByName pins r.specs to name-ascending order. Discover appends results
 // in goroutine-completion order, so without this the list reshuffles every process
 // start — which shifts symbol#N numbering across restarts and invalidated the
@@ -194,7 +267,17 @@ func (r *Registry) ForFileInRoot(ctx context.Context, path, root string) (*Clien
 	spec, ok := r.extToSpec[ext]
 	r.mu.RUnlock()
 	if !ok {
-		return nil, fmt.Errorf("no lsp server for file extension %q (path: %s)", ext, path)
+		// A server installed after boot is invisible to extToSpec until a PATH
+		// rescan. Rescan once and re-check; still nothing means no server
+		// claims this extension — report the original miss. No loop: each call
+		// pays at most one scan.
+		r.Rescan(DefaultServers)
+		r.mu.RLock()
+		spec, ok = r.extToSpec[ext]
+		r.mu.RUnlock()
+		if !ok {
+			return nil, fmt.Errorf("no lsp server for file extension %q (path: %s)", ext, path)
+		}
 	}
 
 	return r.clientFor(ctx, spec, root)

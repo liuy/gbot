@@ -434,6 +434,15 @@ func TestReload_ScopesToTheFilesExtension(t *testing.T) {
 	reg, dir, cleanup := newFakeEnv(t, nil)
 	defer cleanup()
 
+	// fakepy is injected below but absent from the shared stub; this entry
+	// stops the reload-time rescan from dropping it from routing.
+	prev := lsp.DefaultServers
+	lsp.DefaultServers = []lsp.ServerSpec{
+		{Name: "fakels", Command: "go", FileExts: []string{".go"}, Language: "Fake"},
+		{Name: "fakepy", Command: "go", FileExts: []string{".py"}, Language: "Python"},
+	}
+	t.Cleanup(func() { lsp.DefaultServers = prev })
+
 	goPath := filepath.Join(dir, "x.go")
 	if err := os.WriteFile(goPath, []byte("package main\n"), 0o644); err != nil {
 		t.Fatal(err)

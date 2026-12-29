@@ -71,6 +71,12 @@ func TestIntegration_Reload_DidChangeConfigPath(t *testing.T) {
 
 // TestReload_NoServers verifies that reload errors when no servers configured.
 func TestReload_NoServers(t *testing.T) {
+	// reload rescans lsp.DefaultServers first; the real list would pull the
+	// host's installed servers into this empty registry.
+	prev := lsp.DefaultServers
+	lsp.DefaultServers = nil
+	t.Cleanup(func() { lsp.DefaultServers = prev })
+
 	reg := lsp.NewRegistry("/tmp")
 	_, err := New(reg).Call(context.Background(), mustInput(t, Input{
 		Action: "reload",
@@ -94,6 +100,11 @@ func TestIntegration_Reload_FileScopesToWorktreeRoot(t *testing.T) {
 		writeGoFile(t, filepath.Join(dir, "a", "use.go"), "package a\n\nfunc use() {}\n")
 	}
 	reg := lsp.NewRegistry(mainDir)
+	// The injected fakels spec's command is not on PATH; this keepalive entry
+	// stops the reload-time rescan from dropping it from routing.
+	prev := lsp.DefaultServers
+	lsp.DefaultServers = []lsp.ServerSpec{{Name: "fakels", Command: "go", FileExts: []string{".go"}, Language: "Fake"}}
+	t.Cleanup(func() { lsp.DefaultServers = prev })
 	spec := lsp.ServerSpec{Name: "fakels", Language: "Fake", FileExts: []string{".go"}, Command: "fake-lsp"}
 	// Launch root only: one injected client, none for wtDir.
 	clientConn, serverConn := net.Pipe()
@@ -344,5 +355,111 @@ func TestReloadServer_NotifyFallbackMessage(t *testing.T) {
 	got := reloadServer(context.Background(), reg, lsp.ServerSpec{Name: "fakels"}, dir)
 	if got != "Reloaded fakels" {
 		t.Errorf("reloadServer request-fail+notify-ok = %q, want Reloaded fakels", got)
+	}
+}
+
+// TestRescanSummary pins the receipt format: both counts render on one line,
+// and no changes at all must produce the empty string that keeps a routine
+// reload noise-free.
+func TestRescanSummary(t *testing.T) {
+	if got := rescanSummary(nil, nil); got != "" {
+		t.Errorf("rescanSummary(nil, nil) = %q, want empty", got)
+	}
+	got := rescanSummary(nil, []lsp.ServerSpec{{Name: "gopls"}})
+	want := "Discovered language servers: added 0 []; removed 1 [gopls]"
+	if got != want {
+		t.Errorf("rescanSummary(removal-only) = %q, want %q", got, want)
+	}
+	got = rescanSummary([]lsp.ServerSpec{{Name: "clangd"}, {Name: "pyright-langserver"}}, nil)
+	want = "Discovered language servers: added 2 [clangd, pyright-langserver]; removed 0 []"
+	if got != want {
+		t.Errorf("rescanSummary(addition-only) = %q, want %q", got, want)
+	}
+}
+
+// TestReload_RescanReportsDiscovery: reload rescans PATH first, so a server
+// installed after boot joins the registry and gets a discovery receipt line.
+// `go version` stands in for the new binary: resolvable by lookpath, exits
+// immediately, so its reload line fails fast without a real LSP handshake.
+func TestReload_RescanReportsDiscovery(t *testing.T) {
+	reg, _, cleanup := newFakeEnv(t, nil)
+	defer cleanup()
+
+	prev := lsp.DefaultServers
+	lsp.DefaultServers = []lsp.ServerSpec{
+		{Name: "fakels", Command: "go", FileExts: []string{".go"}, Language: "Fake"},
+		{Name: "gobot-test-new", Command: "go", Args: []string{"version"}, FileExts: []string{".gobotnew"}, Language: "New"},
+	}
+	t.Cleanup(func() { lsp.DefaultServers = prev })
+
+	result, err := New(reg).Call(context.Background(), mustInput(t, Input{
+		Action: "reload",
+	}), basicCtx())
+	if err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	got := result.Data.(string)
+	if !strings.Contains(got, "Discovered language servers: added 1 [gobot-test-new]; removed 0 []") {
+		t.Errorf("missing discovery receipt: %q", got)
+	}
+	if !strings.Contains(got, "Reloaded fakels") {
+		t.Errorf("discovery replaced the reload output: %q", got)
+	}
+}
+
+// TestReload_RescanReportsRemovalAndKeepsLiveClient: a spec whose binary
+// vanished leaves routing with a receipt, while its running client keeps
+// serving — reload's rescan must not kill live processes.
+func TestReload_RescanReportsRemovalAndKeepsLiveClient(t *testing.T) {
+	reg, _, cleanup := newFakeEnv(t, nil)
+	defer cleanup()
+
+	prev := lsp.DefaultServers
+	lsp.DefaultServers = []lsp.ServerSpec{
+		{Name: "fakels", Command: "gbot-vanished-binary", FileExts: []string{".go"}, Language: "Fake"},
+		{Name: "gobot-test-new", Command: "go", Args: []string{"version"}, FileExts: []string{".gobotnew"}, Language: "New"},
+	}
+	t.Cleanup(func() { lsp.DefaultServers = prev })
+
+	result, err := New(reg).Call(context.Background(), mustInput(t, Input{
+		Action: "reload",
+	}), basicCtx())
+	if err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	got := result.Data.(string)
+	if !strings.Contains(got, "added 1 [gobot-test-new]; removed 1 [fakels]") {
+		t.Errorf("missing removal receipt: %q", got)
+	}
+	live := reg.LiveServers()
+	if len(live) != 1 || live[0].Spec.Name != "fakels" {
+		t.Fatalf("LiveServers = %+v, want the injected fakels client still serving: routing removal must not kill live clients", live)
+	}
+}
+
+// TestReload_ReceiptSurvivesEmptyRegistryError: when the rescan removes the
+// last server, the receipt must ride on the error — that removal is exactly
+// what the model needs to see, and the plain "no language servers configured"
+// error would discard it.
+func TestReload_ReceiptSurvivesEmptyRegistryError(t *testing.T) {
+	reg, _, cleanup := newFakeEnv(t, nil)
+	defer cleanup()
+	prev := lsp.DefaultServers
+	lsp.DefaultServers = nil // nothing on PATH: the rescan removes fakels entirely
+	t.Cleanup(func() { lsp.DefaultServers = prev })
+	result, err := New(reg).Call(context.Background(), mustInput(t, Input{
+		Action: "reload",
+	}), basicCtx())
+	if err == nil {
+		t.Fatalf("expected error for empty registry, got result %+v", result)
+	}
+	if !strings.Contains(err.Error(), "Discovered language servers") {
+		t.Fatalf("receipt lost on error path: %q", err.Error())
+	}
+	if !strings.Contains(err.Error(), "removed 1 [fakels]") {
+		t.Fatalf("receipt missing removal detail: %q", err.Error())
+	}
+	if !strings.Contains(err.Error(), "no language servers configured") {
+		t.Fatalf("error lost the underlying cause: %q", err.Error())
 	}
 }
