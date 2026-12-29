@@ -253,3 +253,49 @@ func TestParseFlags_AndroidForcesHeadless(t *testing.T) {
 		t.Errorf("NoTUI=%v DaemonMode=%v, want both true", got.NoTUI, got.DaemonMode)
 	}
 }
+
+// UnknownFlag is the scan main runs before ParseFlags so a mistyped flag
+// fails loudly instead of vanishing into parseFlags' silent default case.
+// Only dash-prefixed tokens are flags, so ports, subcommands and positionals
+// must all pass untouched.
+func TestUnknownFlag(t *testing.T) {
+	tests := []struct {
+		name     string
+		args     []string
+		wantFlag string
+		wantBad  bool
+	}{
+		{"typo'd long flag", []string{"--hepl"}, "--hepl", true},
+		{"unknown short flag", []string{"-x"}, "-x", true},
+		{"bare dash is flag-shaped", []string{"-"}, "-", true},
+		{"first unknown wins", []string{"--foo", "-bar"}, "--foo", true},
+		{"unknown after subcommand", []string{"start", "--hepl"}, "--hepl", true},
+		{"no args", nil, "", false},
+		{"empty token is not a flag", []string{""}, "", false},
+		{"port value is not a flag", []string{"-p", "9000"}, "", false},
+		{"subcommand after port is not a flag", []string{"-p", "9000", "start"}, "", false},
+		{"positional after bare -p is not a flag", []string{"-p", "restart"}, "", false},
+		{"known flag after bare -p", []string{"-p", "-v"}, "", false},
+		{"lifecycle scope flag passes", []string{"status", "--all"}, "", false},
+		{"flag-first lifecycle form", []string{"--here", "start"}, "", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			gotFlag, bad := UnknownFlag(tt.args)
+			if bad != tt.wantBad {
+				t.Errorf("UnknownFlag(%q) bad = %v, want %v", tt.args, bad, tt.wantBad)
+			}
+			if gotFlag != tt.wantFlag {
+				t.Errorf("UnknownFlag(%q) flag = %q, want %q", tt.args, gotFlag, tt.wantFlag)
+			}
+		})
+	}
+
+	// Direct walk over every accepted token: a mutated or dropped member of
+	// the known set must fail here, token by token.
+	for _, token := range []string{"-d", "--daemon", "-v", "--verbose", "--here", "--all", "-p", "--port", "--version", "-h", "--help"} {
+		if flag, bad := UnknownFlag([]string{token}); bad {
+			t.Errorf("UnknownFlag(%q) = (%q, true), want accepted", token, flag)
+		}
+	}
+}

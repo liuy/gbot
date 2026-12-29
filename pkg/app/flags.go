@@ -58,6 +58,36 @@ func parseFlags(goos string, stdin *os.File, args []string) Options {
 	return opts
 }
 
+// knownFlags is every token the CLI accepts as a flag: parseFlags' own
+// cases, the lifecycle scope flags parseScopeArgs reads out of the same argv
+// (--all never reaches parseFlags but `gbot status --all` does reach this
+// scan), and the pure reads main intercepts before parsing (--version,
+// --help/-h). Keep in sync when adding a flag to either consumer.
+var knownFlags = map[string]bool{
+	"-d": true, "--daemon": true,
+	"-v": true, "--verbose": true,
+	"--here": true, "--all": true,
+	"-p": true, "--port": true,
+	"--version": true, "-h": true, "--help": true,
+}
+
+// UnknownFlag reports the first dash-prefixed token no gbot flag accepts.
+// main consults it before ParseFlags so a mistyped flag fails loudly instead
+// of vanishing into parseFlags' silent default (which booted the TUI as if
+// nothing had been said). No consumption walk for -p's value is needed: the
+// value must be all digits (IsPortNumber), so it can never be dash-prefixed,
+// and subcommand/positional tokens carry no dash either. Internal helper
+// flags need no entry here — the shell-launch helper is dispatched before
+// this scan and never parses argv as flags.
+func UnknownFlag(args []string) (string, bool) {
+	for _, a := range args {
+		if strings.HasPrefix(a, "-") && !knownFlags[a] {
+			return a, true
+		}
+	}
+	return "", false
+}
+
 // noConsoleDaemon reports whether a TUI has no console to run in: the
 // windowsgui installer build never gets one, even from cmd or wt.exe (a GUI
 // process does not attach to its parent's console), and the TUI would die

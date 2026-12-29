@@ -53,6 +53,11 @@ func main() {
 	if printVersion(os.Args[1:], os.Stdout) {
 		os.Exit(0)
 	}
+	// --help mirrors --version: a pure read that must answer in every
+	// environment (no tty, no console) before any daemon or TUI boots.
+	if printHelp(os.Args[1:], os.Stdout) {
+		os.Exit(0)
+	}
 	// windowsgui swallows panics too — log before the default crash print.
 	defer func() {
 		if r := recover(); r != nil {
@@ -60,6 +65,13 @@ func main() {
 			panic(r)
 		}
 	}()
+	// parseFlags skips tokens it does not know, so a mistyped flag used to
+	// boot the TUI as if nothing had been said (`gbot --hepl`). Fail loudly
+	// instead; this runs before ParseFlags and sees the same argv.
+	if flag, bad := app.UnknownFlag(os.Args[1:]); bad {
+		fmt.Fprint(os.Stderr, unknownFlagMessage(flag))
+		os.Exit(2)
+	}
 	opts := app.ParseFlags(os.Args[1:])
 
 	// WeChat login subcommand: `gbot wechat login` or `gbot -d wechat login`.

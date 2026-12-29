@@ -69,6 +69,14 @@ exclude_dirs:
 #    unobservable there. os.Args[0:] is equivalent outright — the superset
 #    still contains the token. printVersion itself is covered in
 #    version_test.go; the hook is verified by running gbot --version.
+# 7. cmd/gbot/main.go printHelp/UnknownFlag gates in main() (run of
+#    2026-12-29): the same class as 5 — main() glue is unobservable to
+#    in-process tests, and the placement/shape tests parse main.go from
+#    disk, which mutate's -overlay mutants never touch, so exit codes,
+#    argv slices and writers there always escape. Verified by running the
+#    real binary: gbot --help / -h (stdout, exit 0) and gbot --hepl
+#    (stderr, exit 2); TestMain_HelpGateShape pins the disk shape against
+#    manual edits.
 # 6. pkg/cua/router behaviorally-equivalent mutants (run of 2026-12-10, the
 #    kills of that run landed as test(router): pin escaped mutants...):
 #    - hostfunc.go isAllBase64/normalizeImageBytes: any byte a loosened
