@@ -16270,11 +16270,12 @@ func TestTaskListReaderAdapter_PendingOnly(t *testing.T) {
 
 	// An unreadable tasks dir (a regular file where the dir should be)
 	// surfaces as the adapter's error, not as an empty list. A merely missing
-	// dir is an empty list by contract, so the blocker must be a file.
+	// dir is an empty list by contract, so the blocker must be a file. SetDir
+	// cannot fail anymore (dir creation is lazy); the read surfaces the error.
 	blocker := filepath.Join(t.TempDir(), "blocker")
 	mustWriteFile(t, blocker, []byte("not a dir"))
-	if err := tl.SetDir(blocker); err == nil {
-		t.Fatal("SetDir onto a regular file unexpectedly succeeded")
+	if err := tl.SetDir(blocker); err != nil {
+		t.Fatalf("SetDir: %v", err)
 	}
 	if _, err := adapter.ListPending(); err == nil {
 		t.Error("ListPending succeeded over an unreadable tasks dir, want the storage error")
@@ -17409,7 +17410,9 @@ func TestSetTaskDirForSession_SubEngineAndBrokenDirs(t *testing.T) {
 	t.Cleanup(func() { sub.Close() })
 	sub.SetSessionID("sub-with-no-tasklist")
 
-	// A home whose .gbot path is a regular file makes SetDir's MkdirAll fail.
+	// A home whose .gbot path is a regular file: dir creation is lazy, so
+	// binding the session succeeds without touching the filesystem, and the
+	// broken storage only surfaces when a task write needs the directory.
 	home := t.TempDir()
 	if err := os.WriteFile(filepath.Join(home, ".gbot"), []byte("not a dir"), 0644); err != nil {
 		t.Fatal(err)
@@ -17418,8 +17421,11 @@ func TestSetTaskDirForSession_SubEngineAndBrokenDirs(t *testing.T) {
 	eng := New(&Params{Provider: &mockProvider{}, Model: "m", TaskList: task.NewList(""), Logger: silentLogger()})
 	t.Cleanup(func() { eng.Close() })
 	eng.SetSessionID("sess-broken-gbot")
-	if _, ok := logs.find("engine: tasks init failed", func(a map[string]any) bool { return a["sessionID"] == "sess-broken-gbot" }); !ok {
-		t.Error("no tasks init failed log for the unwritable tasks dir")
+	if _, err := os.Stat(filepath.Join(home, ".gbot", "tasks", "sess-broken-gbot")); err == nil {
+		t.Error("session bind created tasks dir despite broken .gbot")
+	}
+	if _, err := eng.TaskList().CreateTask("s", "d", "", nil); err == nil || !strings.Contains(err.Error(), "create tasks dir") {
+		t.Errorf("CreateTask over broken .gbot err = %v, want a create-tasks-dir failure", err)
 	}
 
 	// An unset home makes TasksDir itself fail: warned, and still no panic.

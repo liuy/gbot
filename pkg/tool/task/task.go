@@ -84,21 +84,33 @@ func (l *List) Dir() string {
 	return l.dir
 }
 
-// SetDir updates the storage directory and creates it (idempotent).
-// Use for deferred initialization when sessionID is not available at construction time.
-// The dir is committed before MkdirAll on purpose: on failure the list must
-// still point at the NEW session's (unreadable → empty) directory, never at
-// the previous session's tasks.
+// SetDir updates the storage directory without touching the filesystem; the
+// directory is created lazily on first write (see ensureDir), so a session
+// that never writes tasks leaves no directory behind in ~/.gbot/tasks. Use
+// for deferred initialization when sessionID is not available at construction
+// time. The dir is committed unconditionally on purpose: from this moment on
+// the list must point at the NEW session's (empty) directory, never at the
+// previous session's tasks.
 func (l *List) SetDir(dir string) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.dir = dir
-	return os.MkdirAll(dir, 0o755)
+	return nil
 }
 
 // Init creates the storage directory (idempotent).
 // Source: utils/tasks.ts — ensureTasksDir
 func (l *List) Init() error {
+	if err := os.MkdirAll(l.dir, 0o755); err != nil {
+		return fmt.Errorf("create tasks dir: %w", err)
+	}
+	return nil
+}
+
+// ensureDir creates the storage directory before a write. Only the write
+// helpers call it, so read-only usage (list/get on a fresh session) never
+// leaves directories behind.
+func (l *List) ensureDir() error {
 	if err := os.MkdirAll(l.dir, 0o755); err != nil {
 		return fmt.Errorf("create tasks dir: %w", err)
 	}
@@ -124,6 +136,13 @@ func TasksDir(sessionID string) (string, error) {
 func (l *List) CreateTask(subject, description, activeForm string, metadata map[string]any) (string, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+
+	// Create the dir before the ID scan: a missing dir reads as empty either
+	// way, but a dir that cannot be created (e.g. a file in the path) must
+	// fail as a storage error instead of leaking through the read side.
+	if err := l.ensureDir(); err != nil {
+		return "", err
+	}
 
 	highestID, err := l.findHighestTaskID()
 	if err != nil {
@@ -462,6 +481,9 @@ func (l *List) readTaskLocked(id string) (*Task, error) {
 }
 
 func (l *List) writeTaskLocked(task *Task) error {
+	if err := l.ensureDir(); err != nil {
+		return err
+	}
 	path := l.taskPath(task.ID)
 	data, err := json.MarshalIndent(task, "", "  ")
 	if err != nil {
@@ -564,6 +586,9 @@ func (l *List) readHighWaterMark() (int, error) {
 // writeHighWaterMark writes the high water mark file.
 // Source: utils/tasks.ts — writeHighWaterMark
 func (l *List) writeHighWaterMark(value int) error {
+	if err := l.ensureDir(); err != nil {
+		return err
+	}
 	path := filepath.Join(l.dir, highWaterMarkFile)
 	return atomicWrite(path, []byte(strconv.Itoa(value)))
 }

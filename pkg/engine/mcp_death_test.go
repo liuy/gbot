@@ -32,7 +32,26 @@ func TestMain(m *testing.M) {
 		mcpDeathHelper()
 		return // unreachable: mcpDeathHelper exits the process
 	}
-	os.Exit(m.Run())
+	// Session lifecycle tests (NewSession/SetSessionID/Fork/SwitchSession)
+	// point the task list at ~/.gbot/tasks/<id>; redirect HOME to a throwaway
+	// dir so they cannot litter the developer's real home with per-session
+	// empty dirs.
+	// Linux-only isolation: os.UserHomeDir on Windows reads USERPROFILE,
+	// which stays pointing at the real profile.
+	home, err := os.MkdirTemp("", "gbot-engine-tests-home")
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "engine tests: create temp HOME: %v\n", err)
+		os.Exit(1)
+	}
+	if err := os.Setenv("HOME", home); err != nil {
+		fmt.Fprintf(os.Stderr, "engine tests: set HOME: %v\n", err)
+		os.Exit(1)
+	}
+	code := m.Run()
+	if err := os.RemoveAll(home); err != nil {
+		fmt.Fprintf(os.Stderr, "engine tests: remove temp HOME: %v\n", err)
+	}
+	os.Exit(code)
 }
 
 func mcpDeathHelper() {

@@ -3,6 +3,7 @@ package task
 import (
 	"encoding/json"
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -854,7 +855,7 @@ func TestDir_Empty(t *testing.T) {
 	}
 }
 
-func TestSetDir_CreatesDir(t *testing.T) {
+func TestSetDir_LazyDirCreation(t *testing.T) {
 	dir := t.TempDir()
 	newDir := filepath.Join(dir, "sub", "deep")
 	l := NewList("")
@@ -864,8 +865,52 @@ func TestSetDir_CreatesDir(t *testing.T) {
 	if l.Dir() != newDir {
 		t.Errorf("Dir() = %q, want %q", l.Dir(), newDir)
 	}
-	if _, err := os.Stat(newDir); os.IsNotExist(err) {
-		t.Error("SetDir should create directory")
+	// SetDir only records the path — a session that never writes must leave no
+	// directory behind (session switches would otherwise litter ~/.gbot/tasks).
+	if _, err := os.Stat(newDir); !os.IsNotExist(err) {
+		t.Errorf("SetDir must not create the dir, stat err = %v, want not-exist", err)
+	}
+	id, err := l.CreateTask("s", "d", "", nil)
+	if err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+	if id != "1" {
+		t.Errorf("CreateTask id = %q, want 1", id)
+	}
+	if _, err := os.Stat(newDir); err != nil {
+		t.Errorf("first write must create the dir, stat err = %v", err)
+	}
+}
+
+func TestWritePath_DirCreateFailure(t *testing.T) {
+	// A regular file where the dir should be forces MkdirAll to fail; every
+	// write helper must surface that as a wrapped "create tasks dir" error
+	// instead of a lower-level write error.
+	blocker := filepath.Join(t.TempDir(), "blocker")
+	if err := os.WriteFile(blocker, []byte("x"), 0o644); err != nil {
+		t.Fatalf("setup: %v", err)
+	}
+	l := NewList(filepath.Join(blocker, "sub"))
+	_, err := l.CreateTask("s", "d", "", nil)
+	wantDirCreateErr(t, "CreateTask", err)
+	wantDirCreateErr(t, "writeTaskLocked", l.writeTaskLocked(&Task{ID: "1", Status: StatusPending}))
+	wantDirCreateErr(t, "writeHighWaterMark", l.writeHighWaterMark(1))
+}
+
+// wantDirCreateErr asserts err is exactly the dir-creation failure: message
+// mentions "create tasks dir" and the wrapped MkdirAll error stays reachable
+// through errors.As (a %v wrap would break the chain and fail here).
+func wantDirCreateErr(t *testing.T, caller string, err error) {
+	t.Helper()
+	if err == nil {
+		t.Errorf("%s must fail when the tasks dir cannot be created", caller)
+		return
+	}
+	if !strings.Contains(err.Error(), "create tasks dir") {
+		t.Errorf("%s err = %v, want a create-tasks-dir failure", caller, err)
+	}
+	if _, ok := errors.AsType[*fs.PathError](err); !ok {
+		t.Errorf("%s err = %v, want the MkdirAll error reachable via errors.As", caller, err)
 	}
 }
 
@@ -1389,24 +1434,6 @@ func TestListTasks_DirIsFile(t *testing.T) {
 }
 
 // --- Additional coverage gap tests ---
-
-func TestCreateTask_FindHighestError(t *testing.T) {
-	dir := t.TempDir()
-	// Create a file where the list dir should be — ReadDir fails with ENOTDIR
-	fileAsDir := filepath.Join(dir, "file")
-	if err := os.WriteFile(fileAsDir, []byte("x"), 0o644); err != nil {
-		t.Fatalf("setup: %v", err)
-	}
-	l := NewList(fileAsDir)
-
-	_, err := l.CreateTask("A", "desc", "", nil)
-	if err == nil {
-		t.Fatal("expected error when dir is a file")
-	}
-	if !strings.Contains(err.Error(), "find highest") {
-		t.Errorf("error should mention 'find highest', got: %v", err)
-	}
-}
 
 func TestCreateTask_MarshalError_BadMetadata(t *testing.T) {
 	dir := t.TempDir()
@@ -1947,7 +1974,8 @@ func TestAtomicWrite_TaskFileMode0600(t *testing.T) {
 	}
 }
 
-// Init and SetDir create the session directory; its mode is observable.
+// Init creates the session directory eagerly and SetDir defers it to the
+// first write; both must end up 0755.
 func TestInit_SetDir_DirMode0755(t *testing.T) {
 	root := t.TempDir()
 
@@ -1969,12 +1997,15 @@ func TestInit_SetDir_DirMode0755(t *testing.T) {
 	if err := l2.SetDir(setDir); err != nil {
 		t.Fatalf("SetDir: %v", err)
 	}
+	if _, err := l2.CreateTask("s", "d", "", nil); err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
 	info, err = os.Stat(setDir)
 	if err != nil {
 		t.Fatalf("stat set dir: %v", err)
 	}
 	if got := info.Mode().Perm(); got != 0o755 {
-		t.Errorf("SetDir created %04o, want 0755", got)
+		t.Errorf("lazy dir creation made %04o, want 0755", got)
 	}
 }
 

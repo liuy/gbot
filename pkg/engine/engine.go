@@ -5058,9 +5058,9 @@ func (e *Engine) setTaskDirForSession(sessionID string) {
 		slog.Warn("engine: tasks dir resolve failed", "sessionID", sessionID, "error", err)
 		return
 	}
-	if err := e.taskList.SetDir(dir); err != nil {
-		slog.Warn("engine: tasks init failed", "sessionID", sessionID, "error", err)
-	}
+	// SetDir only records the path now that dir creation is lazy; the error
+	// return stays for interface stability but cannot fire today.
+	_ = e.taskList.SetDir(dir)
 }
 
 // EngineID returns the owning EngineManager ID for this engine.
