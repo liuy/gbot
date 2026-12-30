@@ -170,6 +170,16 @@ export function mount(container, ctx) {
   kbBtn.append(renderIcon('keyboard'))
   const slot = ctx.headerSlot()
   slot.append(kbBtn)
+  // Header status dot (the host bar's pre-painted circle before the slot),
+  // same contract as terminal/apps: the plugin repaints it from local attach
+  // outcomes and bridge control frames; a missing dot leaves the wiring inert.
+  const dotEl = slot.previousElementSibling
+  const dot = dotEl && dotEl.classList.contains('rounded-full') ? dotEl : null
+  const paintDot = (color, title) => {
+    if (!dot) return
+    dot.style.background = color ? 'var(--color-' + color + ')' : ''
+    dot.title = title
+  }
 
   let channel = null
   let cdp = null
@@ -365,6 +375,7 @@ export function mount(container, ctx) {
     channel.setOnClose(() => {
       if (disposed) return
       session = null
+      paintDot('', 'Disconnected')
       setStatus('disconnected — reopen the card')
     })
 
@@ -403,6 +414,10 @@ export function mount(container, ctx) {
           maxWidth: 1920,
           quality: 88,
         }, session)
+        // Green from the LOCAL attach outcome, not the bridge's 'attached'
+        // frame: an already-attached bridge never re-dials, so that frame
+        // never fires on a fresh mount (2026-12-30: dot stayed gray).
+        paintDot('green', 'CDP attached')
         // No 'live' here: the screencast being ENABLED is not the user-facing
         // fact. The first drawn frame flips the status (see drawFrame).
       } catch (e) {
@@ -452,6 +467,7 @@ export function mount(container, ctx) {
         })
     const enterIdle = (label = 'browser not running') => {
       if (disposed) return
+      paintDot('amber', label)
       setStatus(label)
       // A failed probe re-enters here and must re-arm the timer, or the
       // loop dies after one probe and a late chromium never gets picked up.
@@ -464,8 +480,9 @@ export function mount(container, ctx) {
     }
     cdp.onStatus = (s) => {
       if (disposed) return
-      if (s === 'idle') enterIdle()
-      else if (s === 'attached') {
+      if (s === 'idle') {
+        enterIdle('Browser idle — chromium not running')
+      } else if (s === 'attached') {
         if (probeTimer) {
           clearTimeout(probeTimer)
           probeTimer = null
@@ -491,6 +508,9 @@ export function mount(container, ctx) {
     cdp.on('Target.targetCrashed', (params) => {
       if (params.targetId === followTarget) {
         stopSession()
+        // The session died: the green attach dot is stale the moment this
+        // fires — the probe loop re-attaches, repainting as it settles.
+        paintDot('amber', 'Target crashed; waiting…')
         setStatus('target crashed; waiting…')
       }
     })
